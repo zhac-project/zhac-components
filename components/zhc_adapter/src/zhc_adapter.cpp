@@ -1448,6 +1448,10 @@ extern "C" size_t zhac_adapter_build_exposes_json(uint64_t ieee,
     return pos;
 }
 
+// Last unsolicited mcuSyncTime per forceTimeUpdates device (tuya_mcu.hpp). Touched only from decode_frame, which
+// runs on the one Zigbee rx task (zigbee_mgr), so it needs no lock.
+static tuya_mcu::TimePushGate g_time_push;
+
 static bool decode_frame(uint64_t ieee,
                          const char* model_id,
                          const char* manufacturer_name,
@@ -1633,31 +1637,49 @@ static bool decode_frame(uint64_t ieee,
     // schedule on and LCD sensors display, and the gateway connection status
     // (cmd 0x25), which an LCD sensor shows as "connection lost" while it goes
     // unanswered. The epoch comes from the def, or from z2m's timeStart
-    // fingerprints for the generated defs that never carried it.
+    // fingerprints for the generated defs that never carried it. A device z2m
+    // marks forceTimeUpdates (bad clock) is also pushed the time unasked, with
+    // any other frame it sends, at most once an hour.
     if (cluster_id == 0xEF00 && g_cfg_cmd) {
-        const std::uint8_t ts = msg.command_id == 0x24
-            ? zhc::tuya::time_start(*def, manufacturer_name, model_id) : 0;
-        std::uint8_t p[10];
-        std::size_t n = 0;
-        const std::uint8_t cmd = tuya_mcu::reply(zcl, zcl_len, ts, time(nullptr), p, n);
-        if (cmd) {
-            const bool sent = g_cfg_cmd(ieee, ctx.device_nwk, src_endpoint, 0xEF00, cmd, p,
-                                        static_cast<std::uint8_t>(n),
+        const bool sync_req = msg.command_id == 0x24;
+        const std::time_t wall = time(nullptr);
+        const std::uint32_t uptime_ms = now_ms();
+        const std::uint8_t ts = sync_req ? zhc::tuya::time_start(*def, manufacturer_name, model_id) : 0;
+        auto send_mcu = [&](std::uint8_t cmd, const std::uint8_t* body, std::size_t len, std::uint8_t epoch,
+                            const char* how) {
+            const bool sent = g_cfg_cmd(ieee, ctx.device_nwk, src_endpoint, 0xEF00, cmd, body,
+                                        static_cast<std::uint8_t>(len),
                                         zhc::kStepFlagDisableDefaultResponse);
-            auto be32 = [&p](int i) {
-                return static_cast<unsigned long>(p[i]) << 24 | p[i + 1] << 16 | p[i + 2] << 8 | p[i + 3];
+            auto be32 = [body](int i) {
+                return static_cast<unsigned long>(body[i]) << 24 | body[i + 1] << 16 | body[i + 2] << 8 | body[i + 3];
             };
             if (cmd == 0x24) {
-                ESP_LOGI(TAG, "[zhc-lib] mcuSyncTime ieee=0x%016llx epoch=%s utc=%lu local=%lu%s",
-                         static_cast<unsigned long long>(ieee), ts == 2 ? "2000" : "1970",
+                ESP_LOGI(TAG, "[zhc-lib] mcuSyncTime%s ieee=0x%016llx epoch=%s utc=%lu local=%lu%s", how,
+                         static_cast<unsigned long long>(ieee), epoch == 2 ? "2000" : "1970",
                          be32(2), be32(6), sent ? "" : " SEND FAILED");
             } else {
                 ESP_LOGI(TAG, "[zhc-lib] mcuGatewayConnectionStatus ieee=0x%016llx: connected%s",
                          static_cast<unsigned long long>(ieee), sent ? "" : " SEND FAILED");
             }
-        } else if (msg.command_id == 0x24 && ts) {
+        };
+        std::uint8_t p[10];
+        std::size_t n = 0;
+        const std::uint8_t cmd = tuya_mcu::reply(zcl, zcl_len, ts, wall, p, n);
+        if (cmd) {
+            send_mcu(cmd, p, n, ts, "");
+            // The answer is this hour's time: no forced push right behind it.
+            if (cmd == 0x24) (void)g_time_push.take(ieee, uptime_ms);
+        } else if (sync_req && ts) {
             ESP_LOGW(TAG, "[zhc-lib] mcuSyncTime ieee=0x%016llx: clock not synced, not answered",
                      static_cast<unsigned long long>(ieee));
+        }
+        if (!sync_req && zhc::tuya::force_time_updates(*def, manufacturer_name, model_id)) {
+            const std::uint8_t fts = zhc::tuya::time_start(*def, manufacturer_name, model_id);
+            std::uint8_t fp[10];
+            if (tuya_mcu::forced_push_due(g_time_push, ieee, fts, wall, uptime_ms)) {
+                const std::size_t fn = tuya_mcu::sync_frame(fts, wall, fp);
+                if (fn) send_mcu(0x24, fp, fn, fts, " (forced)");
+            }
         }
     }
 

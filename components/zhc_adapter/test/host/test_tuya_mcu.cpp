@@ -73,10 +73,93 @@ static void test_other_frames_ignored() {
     assert(answers(manu, 0, 0, 0x25, want, 3));
 }
 
+// ── z2m forceTimeUpdates: the unsolicited push, at most once an hour ──────────
+
+static const std::uint32_t kHour = 3600000;   // ms
+
+static void gate_first_frame_due() {
+    tuya_mcu::TimePushGate g;
+    assert(g.take(0xA1, 5000));    // no push since boot
+    assert(g.take(0xA2, 5000));    // another device has its own slot
+    assert(!g.take(0xA1, 5001));   // and A1 is now held
+}
+
+static void gate_within_hour_not_due() {
+    tuya_mcu::TimePushGate g;
+    assert(g.take(0xA1, 1000));
+    assert(!g.take(0xA1, 1000 + kHour - 1));   // +3 599 999 ms
+    assert(g.take(0xA1, 1000 + kHour));        // the refusal recorded nothing: still due at +1 h
+}
+
+static void gate_after_hour_due() {
+    tuya_mcu::TimePushGate g;
+    assert(g.take(0xA1, 1000));
+    assert(g.take(0xA1, 1000 + kHour));            // +3 600 000 ms
+    assert(!g.take(0xA1, 1000 + kHour + 1));       // the push re-armed the hour
+    assert(g.take(0xA1, 1000 + 2 * kHour));
+    // The millisecond counter wraps after 49.7 days; the hour is measured across it.
+    tuya_mcu::TimePushGate w;
+    const std::uint32_t late = 0xFFFFFFFFu - 1000;
+    assert(w.take(0xB1, late));
+    assert(!w.take(0xB1, late + kHour - 1));       // wrapped past 0, 3 599 999 ms on
+    assert(w.take(0xB1, late + kHour));
+}
+
+static void gate_full_evicts_oldest() {
+    tuya_mcu::TimePushGate g;
+    for (std::uint64_t i = 1; i <= 16; ++i) assert(g.take(i, static_cast<std::uint32_t>(i)));   // 16 slots full
+    assert(g.take(17, 100));              // the 17th evicts device 1 (pushed at 1 ms, the oldest)
+    assert(!g.take(2, 101));              // device 2 is still held
+    assert(g.take(1, 102));               // device 1 lost its slot: an early push, harmless
+    assert(!g.take(17, 103));             // the newcomer stays held
+}
+
+static void forced_push_waits_for_clock() {
+    tuya_mcu::TimePushGate g;
+    // Boot without NTP: no push and the gate is left alone ...
+    assert(!tuya_mcu::forced_push_due(g, 0xA1, 1, 1000, 5000));
+    assert(!tuya_mcu::forced_push_due(g, 0xA1, 2, 0, 5001));
+    // ... so the first frame after the clock syncs pushes at once, not an hour later.
+    assert(tuya_mcu::forced_push_due(g, 0xA1, 1, kSummer, 5002));
+    assert(!tuya_mcu::forced_push_due(g, 0xA1, 1, kSummer + 1, 5003));   // then hourly
+    assert(tuya_mcu::forced_push_due(g, 0xA1, 1, kSummer + 3600, 5002 + kHour));
+}
+
+static void forced_push_off_without_time_start() {
+    tuya_mcu::TimePushGate g;
+    // z2m pushes only for a timeStart other than "off"; the gate is left alone here too.
+    assert(!tuya_mcu::forced_push_due(g, 0xA1, 0, kSummer, 5000));
+    assert(tuya_mcu::forced_push_due(g, 0xA1, 1, kSummer, 5001));
+}
+
+static void sync_frame_matches_reply_body() {
+    tz(kKyiv);
+    const std::uint8_t epochs[] = {1, 2};
+    for (std::uint8_t ts : epochs) {
+        std::uint8_t want[10];
+        std::size_t want_n = 0;
+        assert(tuya_mcu::reply(kSyncTimeReq, sizeof kSyncTimeReq, ts, kSummer, want, want_n) == 0x24);
+        std::uint8_t got[10] = {};
+        assert(tuya_mcu::sync_frame(ts, kSummer, got) == want_n);
+        assert(want_n == 10 && std::memcmp(got, want, want_n) == 0);
+    }
+    // The same checks as the answer: no timeStart, or a clock that is not set, builds nothing.
+    std::uint8_t out[10];
+    assert(tuya_mcu::sync_frame(0, kSummer, out) == 0);
+    assert(tuya_mcu::sync_frame(1, 1000, out) == 0);
+}
+
 int main() {
     test_gateway_status_is_connected();
     test_sync_time_utc_and_local();
     test_sync_time_not_answered();
     test_other_frames_ignored();
+    gate_first_frame_due();
+    gate_within_hour_not_due();
+    gate_after_hour_due();
+    gate_full_evicts_oldest();
+    forced_push_waits_for_clock();
+    forced_push_off_without_time_start();
+    sync_frame_matches_reply_body();
     return 0;
 }
