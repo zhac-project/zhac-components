@@ -25,6 +25,7 @@
 #include "zhac_task.h"    // zhac_task_create: PSRAM stacks where the target allows
 #include "wake_queue.hpp" // send-when-awake policy for devices that sleep between polls
 #include "meter_poll.hpp" // periodic meter reads for plugs that never report
+#include "readback_queue.hpp" // attribute reads a converter asks for after its command
 #include "def_memo.hpp"   // remembered registry lookups (model, manufacturer) -> def
 #include "tuya_mcu.hpp"   // answers to a Tuya MCU's time / gateway-status requests
 
@@ -1738,6 +1739,51 @@ void wake_seen(uint64_t ieee, uint16_t nwk, const zhc::DispatchResult* result) {
     if (due) xTaskNotifyGive(g_wake_task);
 }
 
+// ── Read-back after a command ────────────────────────────────────────
+// Policy in src/readback_queue.hpp. A converter can ask (TzDispatchResult::read_back) for attributes to be read a
+// moment after its command: a light that moved, stepped or faded reports nothing when it stops. The queue is
+// guarded by g_wake_mtx and drained on the wake task, through the read hook the meter poll uses -- never from a
+// timer callback, as the read may block on the radio. Internal RAM: 8 small entries.
+static_assert(ZHAC_TRANSITION_UNSET == zhc::kTransitionUnset, "the C API's unset value is the library's");
+zhac_readback::Queue g_readback;
+
+void readback_request(uint64_t ieee, uint16_t nwk, uint8_t ep, const zhc::TzReadBack& rb) {
+    if (!rb.count || !g_cfg_read || !g_wake_mtx || !g_wake_task) return;
+    const std::uint32_t due = wake_now_ms() + rb.delay_ms;
+    bool dropped = false;
+    if (xSemaphoreTake(g_wake_mtx, pdMS_TO_TICKS(100)) != pdTRUE) return;
+    for (std::uint8_t i = 0; i < rb.count && i < 2; ++i) {
+        dropped = g_readback.add(ieee, nwk, ep, rb.cluster[i], rb.attr[i], due) ==
+                      zhac_readback::Add::DroppedOldest || dropped;
+    }
+    xSemaphoreGive(g_wake_mtx);
+    if (dropped) ESP_LOGD(TAG, "[readback] queue full -- dropped the oldest request");
+    xTaskNotifyGive(g_wake_task);   // the wake task re-plans its sleep for the new due time
+}
+
+// One read frame per entry that is due: one cluster, all its attributes.
+void readback_drain() {
+    zhac_readback::Entry e{};
+    for (;;) {
+        bool got = false;
+        if (xSemaphoreTake(g_wake_mtx, portMAX_DELAY) == pdTRUE) {
+            got = g_readback.take_due(wake_now_ms(), e);
+            xSemaphoreGive(g_wake_mtx);
+        }
+        if (!got) return;
+        std::uint8_t ids[2 * zhac_readback::kMaxAttrs];
+        for (std::uint8_t i = 0; i < e.count; ++i) {
+            ids[2 * i]     = static_cast<std::uint8_t>(e.attrs[i] & 0xFF);
+            ids[2 * i + 1] = static_cast<std::uint8_t>(e.attrs[i] >> 8);
+        }
+        const bool sent = g_cfg_read && g_cfg_read(e.ieee, e.nwk, e.ep, e.cluster, ids, e.count, 0);
+        ESP_LOGD(TAG, "[readback] 0x%016llx ep %u cl=0x%04x: %u attr(s)%s",
+                 static_cast<unsigned long long>(e.ieee), static_cast<unsigned>(e.ep),
+                 static_cast<unsigned>(e.cluster), static_cast<unsigned>(e.count),
+                 sent ? "" : " -- read not sent");
+    }
+}
+
 // ── Meter polling and availability pings ─────────────────────────────
 // Policy in src/meter_poll.hpp. Runs on the wake task (one tick per
 // kTickMs): the reads go out through the configure read hook, the same
@@ -1925,7 +1971,16 @@ void wake_task(void*) {
         // (NO_MEM retries, ZNP SREQ timeouts) -- exactly when frames are
         // pending for a child that just woke, so they must go out before
         // meter_tick() has a chance to stall behind a bad read.
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(zhac_meter::kTickMs));
+        // The tick, or sooner when a read-back is due before it. At least one tick for a non-zero wait: a rounded-
+        // down zero would spin this task until the entry is due.
+        std::uint32_t wait_ms = zhac_meter::kTickMs;
+        if (g_wake_mtx && xSemaphoreTake(g_wake_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+            wait_ms = g_readback.wait_ms(wake_now_ms(), wait_ms);
+            xSemaphoreGive(g_wake_mtx);
+        }
+        TickType_t wait_ticks = pdMS_TO_TICKS(wait_ms);
+        if (wait_ms && !wait_ticks) wait_ticks = 1;
+        ulTaskNotifyTake(pdTRUE, wait_ticks);
         if (g_wake_mtx) {
             zhac_wake::Frame f{};
             for (;;) {
@@ -1942,6 +1997,7 @@ void wake_task(void*) {
                          static_cast<unsigned long long>(f.ieee), f.key,
                          static_cast<unsigned>(f.tries), sent ? "" : " -- send failed");
             }
+            readback_drain();
         }
         meter_tick();
     }
@@ -1950,7 +2006,8 @@ void wake_task(void*) {
 bool dispatch_and_send(uint64_t ieee,
                         const char* model_id, const char* manu_name,
                         uint16_t nwk_addr, uint8_t dst_ep,
-                        const char* key, const zhc::Value& value) {
+                        const char* key, const zhc::Value& value,
+                        std::uint16_t transition_ds) {
     if (!model_id || !key) return false;
 
     // Reuse the per-ieee cached def that try_decode maintains (def 6)
@@ -1989,6 +2046,10 @@ bool dispatch_and_send(uint64_t ieee,
     ctx.timers       = &g_timer_scheduler;
     ctx.device_index = resolve_device_index(ieee);
     ctx.device_nwk   = nwk_addr;
+    // What the command asks for, and what the platform kept of the device's state (a light's fade reads its
+    // brightness and on/off state through it, as the decode path reads a setting).
+    ctx.transition_ds = transition_ds;
+    ctx.state_text    = g_state_text ? &state_text_bridge : nullptr;
 
     // Multi-endpoint Tz routing. If the def opts in via endpoint_map
     // and `key` ends with `_<label>` matching a registered endpoint,
@@ -2082,6 +2143,9 @@ bool dispatch_and_send(uint64_t ieee,
                                 frame, r.frame_size);
     // Also when the send failed: a device asleep is exactly when it does.
     wake_hold(ieee, key, false, target_ep, r.cluster_id, frame, r.frame_size);
+    // The reads the converter asked for go to the endpoint the command went to. Only after a command that left: a
+    // read of a state nothing changed tells nothing.
+    if (sent) readback_request(ieee, nwk_addr, target_ep, r.read_back);
     return sent;
 }
 }  // namespace
@@ -2157,50 +2221,54 @@ extern "C" bool zhac_adapter_send_bool(uint64_t ieee,
                                         const char* model_id,
                                         const char* manu_name,
                                         uint16_t nwk_addr, uint8_t dst_ep,
-                                        const char* key, bool value) {
+                                        const char* key, bool value,
+                                        uint16_t transition_ds) {
     zhc::Value v{}; v.type = zhc::ValueType::Bool; v.b = value;
     return dispatch_and_send(ieee, model_id, manu_name, nwk_addr, dst_ep,
-                              key, v);
+                              key, v, transition_ds);
 }
 
 extern "C" bool zhac_adapter_send_uint(uint64_t ieee,
                                         const char* model_id,
                                         const char* manu_name,
                                         uint16_t nwk_addr, uint8_t dst_ep,
-                                        const char* key, uint64_t value) {
+                                        const char* key, uint64_t value,
+                                        uint16_t transition_ds) {
     zhc::Value v{}; v.type = zhc::ValueType::Uint; v.u = value;
     return dispatch_and_send(ieee, model_id, manu_name, nwk_addr, dst_ep,
-                              key, v);
+                              key, v, transition_ds);
 }
 
 extern "C" bool zhac_adapter_send_float(uint64_t ieee,
                                          const char* model_id,
                                          const char* manu_name,
                                          uint16_t nwk_addr, uint8_t dst_ep,
-                                         const char* key, double value) {
+                                         const char* key, double value,
+                                         uint16_t transition_ds) {
     if (value != value) return false;   // NaN never reaches a converter
     zhc::Value v{}; v.type = zhc::ValueType::Float; v.f = static_cast<float>(value);
     return dispatch_and_send(ieee, model_id, manu_name, nwk_addr, dst_ep,
-                              key, v);
+                              key, v, transition_ds);
 }
 
 extern "C" bool zhac_adapter_send_number(uint64_t ieee,
                                           const char* model_id,
                                           const char* manu_name,
                                           uint16_t nwk_addr, uint8_t dst_ep,
-                                          const char* key, double value) {
+                                          const char* key, double value,
+                                          uint16_t transition_ds) {
     if (value != value) return false;
     const double whole = std::floor(value);
     if (whole == value && value >= 0.0 && value <= 18446744073709551615.0) {
         return zhac_adapter_send_uint(ieee, model_id, manu_name, nwk_addr, dst_ep,
-                                       key, static_cast<uint64_t>(value));
+                                       key, static_cast<uint64_t>(value), transition_ds);
     }
     if (whole == value && value < 0.0 && value >= -9223372036854775808.0) {
         zhc::Value v{}; v.type = zhc::ValueType::Int; v.i = static_cast<int64_t>(value);
-        return dispatch_and_send(ieee, model_id, manu_name, nwk_addr, dst_ep, key, v);
+        return dispatch_and_send(ieee, model_id, manu_name, nwk_addr, dst_ep, key, v, transition_ds);
     }
     return zhac_adapter_send_float(ieee, model_id, manu_name, nwk_addr, dst_ep,
-                                    key, value);
+                                    key, value, transition_ds);
 }
 
 extern "C" bool zhac_adapter_send_string(uint64_t ieee,
@@ -2208,10 +2276,11 @@ extern "C" bool zhac_adapter_send_string(uint64_t ieee,
                                           const char* manu_name,
                                           uint16_t nwk_addr, uint8_t dst_ep,
                                           const char* key,
-                                          const char* value) {
+                                          const char* value,
+                                          uint16_t transition_ds) {
     zhc::Value v{}; v.type = zhc::ValueType::StringRef; v.str = value;
     return dispatch_and_send(ieee, model_id, manu_name, nwk_addr, dst_ep,
-                              key, v);
+                              key, v, transition_ds);
 }
 
 extern "C" bool zhac_adapter_color_state(uint64_t ieee, const char* model_id,

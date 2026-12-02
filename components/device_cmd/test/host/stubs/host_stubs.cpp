@@ -59,8 +59,9 @@ void zigbee_pool_unlock() { g_send.lock_depth--; }
 ZapDevice* pool_find_by_ieee(uint64_t ieee) { return (s_have_dev && s_dev.ieee_addr == ieee) ? &s_dev : nullptr; }
 
 static bool rec(const char* kind, uint64_t ieee, const char* model, const char* manu,
-                uint16_t nwk, uint8_t ep, const char* key) {
+                uint16_t nwk, uint8_t ep, const char* key, uint16_t transition_ds) {
     g_send.calls++;
+    g_send.transition_ds = transition_ds;
     g_send.locked_during_send = g_send.lock_depth != 0;   // must be false: the lock is released first
     std::snprintf(g_send.kind, sizeof(g_send.kind), "%s", kind);
     g_send.ieee = ieee; g_send.nwk = nwk; g_send.ep = ep;
@@ -69,20 +70,20 @@ static bool rec(const char* kind, uint64_t ieee, const char* model, const char* 
     std::snprintf(g_send.key, sizeof(g_send.key), "%s", key);
     return g_send_result;
 }
-extern "C" bool zhac_adapter_send_bool(uint64_t ieee, const char* m, const char* n, uint16_t nwk, uint8_t ep, const char* key, bool v) {
-    g_send.b = v; return rec("bool", ieee, m, n, nwk, ep, key);
+extern "C" bool zhac_adapter_send_bool(uint64_t ieee, const char* m, const char* n, uint16_t nwk, uint8_t ep, const char* key, bool v, uint16_t td) {
+    g_send.b = v; return rec("bool", ieee, m, n, nwk, ep, key, td);
 }
-extern "C" bool zhac_adapter_send_uint(uint64_t ieee, const char* m, const char* n, uint16_t nwk, uint8_t ep, const char* key, uint64_t v) {
-    g_send.u = v; return rec("uint", ieee, m, n, nwk, ep, key);
+extern "C" bool zhac_adapter_send_uint(uint64_t ieee, const char* m, const char* n, uint16_t nwk, uint8_t ep, const char* key, uint64_t v, uint16_t td) {
+    g_send.u = v; return rec("uint", ieee, m, n, nwk, ep, key, td);
 }
-extern "C" bool zhac_adapter_send_float(uint64_t ieee, const char* m, const char* n, uint16_t nwk, uint8_t ep, const char* key, double v) {
-    g_send.f = v; return rec("float", ieee, m, n, nwk, ep, key);
+extern "C" bool zhac_adapter_send_float(uint64_t ieee, const char* m, const char* n, uint16_t nwk, uint8_t ep, const char* key, double v, uint16_t td) {
+    g_send.f = v; return rec("float", ieee, m, n, nwk, ep, key, td);
 }
-extern "C" bool zhac_adapter_send_number(uint64_t ieee, const char* m, const char* n, uint16_t nwk, uint8_t ep, const char* key, double v) {
-    g_send.f = v; return rec("number", ieee, m, n, nwk, ep, key);
+extern "C" bool zhac_adapter_send_number(uint64_t ieee, const char* m, const char* n, uint16_t nwk, uint8_t ep, const char* key, double v, uint16_t td) {
+    g_send.f = v; return rec("number", ieee, m, n, nwk, ep, key, td);
 }
-extern "C" bool zhac_adapter_send_string(uint64_t ieee, const char* m, const char* n, uint16_t nwk, uint8_t ep, const char* key, const char* v) {
-    std::snprintf(g_send.s, sizeof(g_send.s), "%s", v ? v : ""); return rec("string", ieee, m, n, nwk, ep, key);
+extern "C" bool zhac_adapter_send_string(uint64_t ieee, const char* m, const char* n, uint16_t nwk, uint8_t ep, const char* key, const char* v, uint16_t td) {
+    std::snprintf(g_send.s, sizeof(g_send.s), "%s", v ? v : ""); return rec("string", ieee, m, n, nwk, ep, key, td);
 }
 void device_shadow_update_optimistic(uint64_t ieee, const char* key, uint8_t val_type, int32_t val) {
     g_shadow.writes++; g_shadow.ieee = ieee; g_shadow.vt = val_type; g_shadow.val = val;

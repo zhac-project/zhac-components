@@ -7,6 +7,7 @@ struct StubSend {
     char kind[8] = {}; uint64_t ieee = 0; uint16_t nwk = 0; uint8_t ep = 0;
     char model[64] = {}; char manu[64] = {}; char key[32] = {};
     bool b = false; uint64_t u = 0; double f = 0; char s[64] = {};
+    uint16_t transition_ds = 0;   // what the adapter was handed (0xFFFF = none)
 };
 struct StubShadow {
     int writes = 0; uint64_t ieee = 0; char key[32] = {}; uint8_t vt = 0; int32_t val = 0;

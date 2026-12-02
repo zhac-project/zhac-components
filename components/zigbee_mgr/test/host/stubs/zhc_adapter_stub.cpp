@@ -92,16 +92,16 @@ bool zhac_adapter_configure(uint64_t, uint16_t, const char*, const char*) {
 }
 
 bool zhac_adapter_send_bool(uint64_t, const char*, const char*, uint16_t,
-                            uint8_t, const char*, bool) {
+                            uint8_t, const char*, bool, uint16_t) {
     return false;
 }
 
 bool zhac_adapter_send_uint(uint64_t, const char*, const char*, uint16_t,
-                            uint8_t, const char*, uint64_t) {
+                            uint8_t, const char*, uint64_t, uint16_t) {
     return false;
 }
 
 bool zhac_adapter_send_string(uint64_t, const char*, const char*, uint16_t,
-                              uint8_t, const char*, const char*) {
+                              uint8_t, const char*, const char*, uint16_t) {
     return false;
 }

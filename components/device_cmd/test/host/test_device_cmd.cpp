@@ -8,6 +8,7 @@
 #include "esp_timer.h"
 #include "zap_store.h"
 #include "zcl_attribute.h"
+#include "zhc_adapter.h"   // ZHAC_TRANSITION_UNSET
 #include "test_stubs.h"
 
 static int g_fail = 0;
@@ -32,6 +33,7 @@ int main() {
           std::strcmp(g_send.model, "TS0601") == 0 && std::strcmp(g_send.manu, "_TZE200_abc") == 0,
           "bool reaches the adapter with the device's identity and default endpoint");
     CHECK(!g_send.locked_during_send, "pool lock is released before the radio send");
+    CHECK(g_send.transition_ds == ZHAC_TRANSITION_UNSET, "bool: no transition is handed to the adapter (yet)");
     CHECK(g_shadow.writes == 1 && g_shadow.vt == VAL_BOOL && g_shadow.val == 1 && std::strcmp(g_shadow.key, "state") == 0,
           "bool mirrors into the shadow as VAL_BOOL");
 
@@ -39,6 +41,7 @@ int main() {
     arm(); v = device_cmd_int(128);
     CHECK(device_cmd_set_attr(IEEE, 0, "brightness", &v) == DEVCMD_OK && std::strcmp(g_send.kind, "uint") == 0 && g_send.u == 128,
           "integer 128 -> adapter uint 128");
+    CHECK(g_send.transition_ds == ZHAC_TRANSITION_UNSET, "uint: no transition is handed to the adapter (yet)");
     CHECK(g_shadow.writes == 1 && g_shadow.vt == VAL_INT && g_shadow.val == 128, "integer mirrors as VAL_INT");
     arm(); v = device_cmd_int(0);
     device_cmd_set_attr(IEEE, 0, "state", &v);
@@ -48,12 +51,14 @@ int main() {
     arm(); v = device_cmd_int(-5);
     CHECK(device_cmd_set_attr(IEEE, 0, "offset", &v) == DEVCMD_OK && std::strcmp(g_send.kind, "number") == 0 && g_send.f == -5.0,
           "negative integer -> adapter number -5");
+    CHECK(g_send.transition_ds == ZHAC_TRANSITION_UNSET, "number: no transition is handed to the adapter (yet)");
     CHECK(g_shadow.vt == VAL_INT && g_shadow.val == -5, "negative integer mirrors as VAL_INT -5");
 
     // decimal: float path, shadow VAL_FLOAT x100
     arm(); v = device_cmd_float(21.5);
     CHECK(device_cmd_set_attr(IEEE, 0, "current_heating_setpoint", &v) == DEVCMD_OK &&
           std::strcmp(g_send.kind, "float") == 0 && g_send.f == 21.5, "decimal 21.5 -> adapter float 21.5");
+    CHECK(g_send.transition_ds == ZHAC_TRANSITION_UNSET, "float: no transition is handed to the adapter (yet)");
     CHECK(g_shadow.writes == 1 && g_shadow.vt == VAL_FLOAT && g_shadow.val == 2150, "decimal mirrors as VAL_FLOAT 2150");
 
     // string: string path; offered to the shadow as text, which keeps it only
@@ -61,6 +66,7 @@ int main() {
     arm(); v = device_cmd_str("restore");
     CHECK(device_cmd_set_attr(IEEE, 0, "power_outage_memory", &v) == DEVCMD_OK &&
           std::strcmp(g_send.kind, "string") == 0 && std::strcmp(g_send.s, "restore") == 0, "string -> adapter string");
+    CHECK(g_send.transition_ds == ZHAC_TRANSITION_UNSET, "string: no transition is handed to the adapter (yet)");
     CHECK(g_shadow.writes == 0 && g_shadow.str_writes == 0 && g_shadow.text_writes == 1 &&
           std::strcmp(g_shadow.text_val, "restore") == 0 && std::strcmp(g_shadow.text_key, "power_outage_memory") == 0,
           "string offered to the shadow as text");

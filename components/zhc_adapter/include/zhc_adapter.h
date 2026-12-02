@@ -350,25 +350,36 @@ bool zhac_adapter_configure(uint64_t ieee, uint16_t nwk,
                               const char* model_id,
                               const char* manufacturer_name);
 
+// `transition_ds` of the write-path wrappers: the command's `transition` in
+// tenths of a second (a light's fade), or ZHAC_TRANSITION_UNSET for none.
+// Same value as zhc::kTransitionUnset. A converter that has no use for it
+// ignores it; the frames of a light with none given are what they always were.
+#define ZHAC_TRANSITION_UNSET 0xFFFF
+
 // Write-path wrappers. `model_id` / `manufacturer_name` resolve the
 // PreparedDefinition just like the decode path. Returns false when no
 // TzConverter claims `key`, the encoder fails, or the radio hook isn't
-// registered.
+// registered. A converter may ask for attribute reads after its command (a
+// light's level after a move stops): the adapter queues them and the wake task
+// sends them, one read frame per cluster.
 bool zhac_adapter_send_bool(uint64_t ieee,
                              const char* model_id,
                              const char* manufacturer_name,
                              uint16_t nwk_addr, uint8_t dst_endpoint,
-                             const char* key, bool value);
+                             const char* key, bool value,
+                             uint16_t transition_ds);
 bool zhac_adapter_send_uint(uint64_t ieee,
                              const char* model_id,
                              const char* manufacturer_name,
                              uint16_t nwk_addr, uint8_t dst_endpoint,
-                             const char* key, uint64_t value);
+                             const char* key, uint64_t value,
+                             uint16_t transition_ds);
 bool zhac_adapter_send_string(uint64_t ieee,
                                const char* model_id,
                                const char* manufacturer_name,
                                uint16_t nwk_addr, uint8_t dst_endpoint,
-                               const char* key, const char* value);
+                               const char* key, const char* value,
+                               uint16_t transition_ds);
 // A decimal write (a 21.5 °C setpoint, a 0.5 s delay). Reaches the
 // converter as zhc::ValueType::Float, which scales it itself (a Tuya DP with
 // divisor 10 sends 215; a ZCL setpoint sends 2150); raw attribute writes round
@@ -378,14 +389,16 @@ bool zhac_adapter_send_float(uint64_t ieee,
                               const char* model_id,
                               const char* manufacturer_name,
                               uint16_t nwk_addr, uint8_t dst_endpoint,
-                              const char* key, double value);
+                              const char* key, double value,
+                              uint16_t transition_ds);
 // Any JSON / Lua number: an integral value goes the integer way it always
 // did (Uint, or Int when negative), anything with a fraction as Float.
 bool zhac_adapter_send_number(uint64_t ieee,
                                const char* model_id,
                                const char* manufacturer_name,
                                uint16_t nwk_addr, uint8_t dst_endpoint,
-                               const char* key, double value);
+                               const char* key, double value,
+                               uint16_t transition_ds);
 
 // After a colour write (color_hex, color_xy, color_hs, color_x / color_y,
 // hue, saturation): the light's colour as the hub will publish it, from the

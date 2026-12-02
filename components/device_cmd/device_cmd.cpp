@@ -110,18 +110,20 @@ DevCmdResult device_cmd_set_attr(uint64_t ieee, uint8_t ep, const char* key, con
     bool ok = false;
     switch (v->kind) {
         case DEVCMD_BOOL:
-            ok = zhac_adapter_send_bool(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, v->b);
+            ok = zhac_adapter_send_bool(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, v->b, ZHAC_TRANSITION_UNSET);
             break;
         case DEVCMD_INT:
             ok = v->i >= 0
-                ? zhac_adapter_send_uint(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, static_cast<uint64_t>(v->i))
-                : zhac_adapter_send_number(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, static_cast<double>(v->i));
+                ? zhac_adapter_send_uint(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, static_cast<uint64_t>(v->i),
+                                       ZHAC_TRANSITION_UNSET)
+                : zhac_adapter_send_number(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, static_cast<double>(v->i),
+                                         ZHAC_TRANSITION_UNSET);
             break;
         case DEVCMD_FLOAT:
-            ok = zhac_adapter_send_float(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, v->f);
+            ok = zhac_adapter_send_float(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, v->f, ZHAC_TRANSITION_UNSET);
             break;
         case DEVCMD_STR:
-            ok = zhac_adapter_send_string(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, v->s);
+            ok = zhac_adapter_send_string(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, v->s, ZHAC_TRANSITION_UNSET);
             break;
     }
     if (!ok) return DEVCMD_NO_CONVERTER;

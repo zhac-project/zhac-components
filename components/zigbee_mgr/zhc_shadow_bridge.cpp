@@ -19,6 +19,7 @@
 #include "esp_log.h"
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 static const char* TAG = "zhc_shadow";
@@ -230,9 +231,21 @@ bool zhc_poll_device_at(uint16_t index, zhac_poll_device_t* out) {
 // restart (security review 2026-11-03 F-04). Runs inside the decode on the
 // radio task: device_shadow_get_attr takes only the shadow's leaf lock, which
 // nothing on this path holds; no allocation.
+//
+// A VAL_INT comes back as decimal text and a VAL_BOOL as "1" / "0" (a light's fade needs the brightness and the
+// on/off state, both numbers in the shadow); a VAL_FLOAT, kept x100, is still no text value.
 bool zhc_state_text(uint64_t ieee, const char* key, char* out, size_t cap) {
     ShadowAttr a{};
-    if (!out || !device_shadow_get_attr(ieee, key, &a) || a.val_type != VAL_STR) return false;
+    if (!out || !device_shadow_get_attr(ieee, key, &a)) return false;
+    if (a.val_type == VAL_INT || a.val_type == VAL_BOOL) {
+        const int32_t v = a.val_type == VAL_BOOL ? (a.int_val != 0) : a.int_val;   // a.int_val is packed: copy it
+        char num[12];                                                              // "-2147483648" + NUL
+        const size_t len = static_cast<size_t>(snprintf(num, sizeof(num), "%ld", static_cast<long>(v)));
+        if (len >= cap) return false;   // never cut
+        memcpy(out, num, len + 1);
+        return true;
+    }
+    if (a.val_type != VAL_STR) return false;
     const size_t n = strnlen(a.str_val, sizeof(a.str_val));
     if (n >= cap) return false;   // never cut: a prefix can name another setting
     memcpy(out, a.str_val, n);

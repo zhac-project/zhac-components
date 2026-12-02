@@ -940,14 +940,50 @@ int main() {
         char out[48] = "x";
         CHECK(g_stub_state_text_fn && g_stub_state_text_fn(kIr, "temperature_unit", out, sizeof(out)) &&
               strcmp(out, "fahrenheit") == 0, "a kept text value is handed back");
-        CHECK(g_stub_state_text_fn && !g_stub_state_text_fn(kIr, "humidity", out, sizeof(out)),
-              "a number is not a text value");
+        // A number is handed back as decimal text (R-8c, state_text_int_and_bool below).
+        CHECK(g_stub_state_text_fn && g_stub_state_text_fn(kIr, "humidity", out, sizeof(out)) &&
+              strcmp(out, "40") == 0, "a whole number is handed back as decimal text");
         CHECK(g_stub_state_text_fn && !g_stub_state_text_fn(kIr, "sensor", out, sizeof(out)), "nothing kept: false");
         CHECK(g_stub_state_text_fn && !g_stub_state_text_fn(0xFEEDFACEULL, "temperature_unit", out, sizeof(out)),
               "unknown device: false");
         char small[10];   // "fahrenheit" needs 11: never handed back cut
         CHECK(g_stub_state_text_fn && !g_stub_state_text_fn(kIr, "temperature_unit", small, sizeof(small)),
               "a text that does not fit: false, not a prefix");
+        pool_clear();
+    }
+
+    // ── state_text_int_and_bool (fp-gating-light-parity Task 8, R-8c) ────
+    // A light's encoder reads the brightness and the on/off state it needs for a fade through the same hook; both
+    // are shadow numbers, not text. VAL_INT is decimal, VAL_BOOL is "1" / "0"; a float (stored x100) stays a miss.
+    {
+        printf("\nstate_text_int_and_bool\n");
+        pool_clear();
+        zhc_shadow_bridge_register();
+        const uint64_t kLt = 0x2222000000000018ULL;
+        ZapDevice* lt = pool_add();
+        lt->ieee_addr = kLt;
+        g_stub_shadow_fn(kLt, "brightness", 2 /*Uint*/, 0, 200, 0.0f, false, nullptr);
+        g_stub_shadow_fn(kLt, "offset", 3 /*Int*/, -15, 0, 0.0f, false, nullptr);
+        g_stub_shadow_fn(kLt, "on", 1 /*Bool*/, 0, 0, 0.0f, true, nullptr);
+        g_stub_shadow_fn(kLt, "off", 1 /*Bool*/, 0, 0, 0.0f, false, nullptr);
+        g_stub_shadow_fn(kLt, "temperature", 4 /*Float*/, 0, 0, 21.5f, false, nullptr);
+        g_stub_shadow_fn(kLt, nullptr, ZHAC_SHADOW_KIND_REPORT_END, 0, 0, 0.0f, false, nullptr);   // the report ends
+        char out[16] = "x";
+        CHECK(g_stub_state_text_fn && g_stub_state_text_fn(kLt, "brightness", out, sizeof(out)) &&
+              strcmp(out, "200") == 0, "VAL_INT 200 is \"200\"");
+        CHECK(g_stub_state_text_fn && g_stub_state_text_fn(kLt, "offset", out, sizeof(out)) &&
+              strcmp(out, "-15") == 0, "a negative VAL_INT keeps its sign");
+        CHECK(g_stub_state_text_fn && g_stub_state_text_fn(kLt, "on", out, sizeof(out)) &&
+              strcmp(out, "1") == 0, "VAL_BOOL true is \"1\"");
+        CHECK(g_stub_state_text_fn && g_stub_state_text_fn(kLt, "off", out, sizeof(out)) &&
+              strcmp(out, "0") == 0, "VAL_BOOL false is \"0\"");
+        CHECK(g_stub_state_text_fn && !g_stub_state_text_fn(kLt, "temperature", out, sizeof(out)),
+              "a float (stored x100) is still no text value");
+        char tiny[3];   // "200" needs 4: never handed back cut
+        CHECK(g_stub_state_text_fn && !g_stub_state_text_fn(kLt, "brightness", tiny, sizeof(tiny)),
+              "a number that does not fit: false, not a prefix");
+        CHECK(g_stub_state_text_fn && g_stub_state_text_fn(kLt, "on", tiny, sizeof(tiny)) &&
+              strcmp(tiny, "1") == 0, "a short buffer still takes \"1\"");
         pool_clear();
     }
 

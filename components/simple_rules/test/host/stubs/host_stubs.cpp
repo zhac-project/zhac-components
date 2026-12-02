@@ -360,16 +360,18 @@ int    stub_adapter_float_sends() { return s_float_sends; }
 bool zhac_adapter_send_float(uint64_t ieee, const char* model_id,
                              const char* manufacturer_name,
                              uint16_t nwk_addr, uint8_t dst_endpoint,
-                             const char* key, double value) {
+                             const char* key, double value, uint16_t transition_ds) {
     (void)ieee; (void)model_id; (void)manufacturer_name;
-    (void)nwk_addr; (void)dst_endpoint; (void)key;
+    (void)nwk_addr; (void)dst_endpoint; (void)key; (void)transition_ds;
     s_last_float = value; s_float_sends++;
     return s_send_result;
 }
 
 bool zhac_adapter_send_bool(uint64_t ieee, const char* model_id, const char* manufacturer_name,
-                            uint16_t nwk_addr, uint8_t dst_endpoint, const char* key, bool value) {
+                            uint16_t nwk_addr, uint8_t dst_endpoint, const char* key, bool value,
+                            uint16_t transition_ds) {
     (void)ieee; (void)model_id; (void)manufacturer_name; (void)nwk_addr; (void)dst_endpoint; (void)key; (void)value;
+    (void)transition_ds;
     return s_send_result;
 }
 static char s_last_str_key[32] = "";
@@ -379,24 +381,27 @@ const char* stub_adapter_last_str_key() { return s_last_str_key; }
 const char* stub_adapter_last_str() { return s_last_str; }
 int         stub_adapter_str_sends() { return s_str_sends; }
 bool zhac_adapter_send_string(uint64_t ieee, const char* model_id, const char* manufacturer_name,
-                              uint16_t nwk_addr, uint8_t dst_endpoint, const char* key, const char* value) {
-    (void)ieee; (void)model_id; (void)manufacturer_name; (void)nwk_addr; (void)dst_endpoint;
+                              uint16_t nwk_addr, uint8_t dst_endpoint, const char* key, const char* value,
+                              uint16_t transition_ds) {
+    (void)ieee; (void)model_id; (void)manufacturer_name; (void)nwk_addr; (void)dst_endpoint; (void)transition_ds;
     snprintf(s_last_str_key, sizeof(s_last_str_key), "%s", key ? key : "");
     snprintf(s_last_str, sizeof(s_last_str), "%s", value ? value : "");
     s_str_sends++;
     return s_send_result;
 }
 bool zhac_adapter_send_number(uint64_t ieee, const char* model_id, const char* manufacturer_name,
-                              uint16_t nwk_addr, uint8_t dst_endpoint, const char* key, double value) {
+                              uint16_t nwk_addr, uint8_t dst_endpoint, const char* key, double value,
+                              uint16_t transition_ds) {
     (void)ieee; (void)model_id; (void)manufacturer_name; (void)nwk_addr; (void)dst_endpoint; (void)key; (void)value;
+    (void)transition_ds;
     return s_send_result;
 }
 bool zhac_adapter_send_uint(uint64_t ieee, const char* model_id,
                             const char* manufacturer_name,
                             uint16_t nwk_addr, uint8_t dst_endpoint,
-                            const char* key, uint64_t value) {
+                            const char* key, uint64_t value, uint16_t transition_ds) {
     (void)ieee; (void)model_id; (void)manufacturer_name;
-    (void)nwk_addr; (void)dst_endpoint; (void)key; (void)value;
+    (void)nwk_addr; (void)dst_endpoint; (void)key; (void)value; (void)transition_ds;
     return s_send_result;
 }
 

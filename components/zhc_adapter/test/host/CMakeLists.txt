@@ -26,6 +26,11 @@ target_include_directories(meter_poll_host_test PRIVATE ${CMAKE_CURRENT_SOURCE_D
 target_compile_options(meter_poll_host_test PRIVATE -Wall -Wextra -Werror)
 add_test(NAME meter_poll COMMAND meter_poll_host_test)
 
+add_executable(readback_queue_host_test test_readback_queue.cpp)
+target_include_directories(readback_queue_host_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../src)
+target_compile_options(readback_queue_host_test PRIVATE -Wall -Wextra -Werror)
+add_test(NAME readback_queue COMMAND readback_queue_host_test)
+
 add_executable(def_memo_host_test test_def_memo.cpp)
 target_include_directories(def_memo_host_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../src)
 target_compile_options(def_memo_host_test PRIVATE -Wall -Wextra -Werror)
