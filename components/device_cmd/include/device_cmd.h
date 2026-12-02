@@ -26,7 +26,12 @@
 //     also sets color_hex (the colour at full brightness) and color_mode from
 //     the converter's memory;
 //   * a color_hex that is not "#rrggbb", or is black, is refused as
-//     DEVCMD_BAD_COLOUR before anything is sent or stored.
+//     DEVCMD_BAD_COLOUR before anything is sent or stored;
+//   * a command that is no state (the move / step family: brightness_move,
+//     color_temp_step, hue_move, ...) is sent and never stored, so the shadow
+//     grows no attribute for it; brightness_step / brightness_step_onoff
+//     mirror the brightness it leads to (and, for _onoff, the state), as z2m
+//     computes it from the shadow's brightness and state.
 #pragma once
 
 #include <stdbool.h>
@@ -68,7 +73,19 @@ typedef enum {
 const char* device_cmd_result_str(DevCmdResult r);
 
 // `ep` 0 = the device's first endpoint (its default).
+// = device_cmd_set_attr_ex(..., -1): a light fades by its device option (rules,
+// Lua, Home Assistant, MQTT and the UI's plain writes all come here).
 DevCmdResult device_cmd_set_attr(uint64_t ieee, uint8_t ep, const char* key, const DevCmdValue* v);
+
+// The same with a per-command fade, in tenths of a second as on the wire (z2m
+// `transition`). The converter is told, in this order: `transition_ds` when it
+// is 0..65534 (0 = an instant change, and it beats the option); else -1 =
+// the device's option (device_shadow_set_transition_ds); else "none"
+// (ZHAC_TRANSITION_UNSET). Anything else is DEVCMD_BAD_VALUE and nothing is
+// sent. Converting seconds to tenths and clamping to the user range is the
+// caller's job.
+DevCmdResult device_cmd_set_attr_ex(uint64_t ieee, uint8_t ep, const char* key, const DevCmdValue* v,
+                                    int32_t transition_ds);
 
 // A device on the hub itself (protocol PROTO_LOCAL, the Hub I/O pins) has no
 // radio or converter: set_attr hands it to this handler instead, which drives

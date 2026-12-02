@@ -1132,6 +1132,33 @@ int main() {
         CHECK(!device_shadow_get_attr(0x0DEADULL, "contact", &o), "an unknown device is not created");
     }
 
+    // ── G24 transition_option_roundtrip: the per-device default fade, in tenths ──
+    {
+        printf("\nG24 transition_option_roundtrip\n");
+        const uint64_t T = 0x00158D000A0B0C24ULL;
+        CHECK(device_shadow_get_transition_ds(T) == 0xFFFF, "unknown device: none");
+        CHECK(device_shadow_set_transition_ds(T, 20),
+              "set on a device that has not reported yet (boot-time restore)");
+        CHECK(device_shadow_get_transition_ds(T) == 20, "tenths read back");
+        CHECK(device_shadow_set_transition_ds(T, 0) && device_shadow_get_transition_ds(T) == 0,
+              "0 is a value (an instant change), not 'none'");
+        CHECK(device_shadow_set_transition_ds(T, 0xFFFF) && device_shadow_get_transition_ds(T) == 0xFFFF,
+              "0xFFFF clears it");
+        const uint64_t U = 0x00158D000A0B0C25ULL;
+        ZapDevice ud{};
+        ud.ieee_addr = U;
+        ZclAttribute ua[1]{};
+        zcl_attr_set_int(&ua[0], "state", 1, VAL_BOOL);
+        device_shadow_process(&ud, ua, 1);
+        CHECK(device_shadow_get_transition_ds(U) == 0xFFFF, "a device created by a report has none");
+        device_shadow_set_transition_ds(U, 65534);
+        device_shadow_clear_attrs(U);
+        CHECK(device_shadow_get_transition_ds(U) == 65534, "a rejoin (clear_attrs) keeps the option");
+        device_shadow_remove(U);
+        CHECK(device_shadow_get_transition_ds(U) == 0xFFFF, "a hard remove forgets it");
+        CHECK(device_shadow_get_transition_ds(T) == 0xFFFF, "another device is unaffected");
+    }
+
     printf("\n%s — %d failure(s)\n", s_failures ? "FAILED" : "ALL PASS", s_failures);
     return s_failures ? 1 : 0;
 }

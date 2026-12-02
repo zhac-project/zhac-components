@@ -96,6 +96,10 @@ struct DeviceShadowEntry {
     NoOccupancySince no_occ;
     TimerHandle_t    no_occ_timer;
     volatile bool    no_occ_pending;    // set by timer cb if queue full (fallback)
+    // runtime-only: the light's default transition in tenths of a second
+    // (device_shadow_set_transition_ds); 0xFFFF = none. The firmware's device
+    // options store keeps it and re-applies it at boot.
+    uint16_t         transition_ds;
 };
 
 // ── Public API ────────────────────────────────────────────────────────────
@@ -238,6 +242,15 @@ inline uint16_t device_shadow_occupancy_effective(const DeviceConfig& c, uint16_
 // works before the device has reported.
 bool     device_shadow_set_no_occupancy_since(uint64_t ieee, uint16_t seconds);
 uint16_t device_shadow_get_no_occupancy_since(uint64_t ieee);
+
+// A light's default fade (z2m option transition), in tenths of a second as on
+// the wire: device_cmd takes it for every command that carries no transition of
+// its own. 0 = an instant change, 0xFFFF = none (also the answer for an unknown
+// device). RAM only -- the caller persists it. Creates the entry, so a boot-time
+// restore works before the device has reported; a rejoin keeps it, a hard
+// remove forgets it.
+bool     device_shadow_set_transition_ds(uint64_t ieee, uint16_t ds);
+uint16_t device_shadow_get_transition_ds(uint64_t ieee);
 
 // Set per-device debounce window. 0 = disabled (every attr publishes
 // immediately). Non-zero = coalesce repeated attrs by last-write-wins

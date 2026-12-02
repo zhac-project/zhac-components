@@ -13,6 +13,8 @@ struct StubShadow {
     int writes = 0; uint64_t ieee = 0; char key[32] = {}; uint8_t vt = 0; int32_t val = 0;
     int str_writes = 0; char str_key[4][32] = {}; char str_val[4][48] = {};
     int text_writes = 0; char text_key[32] = {}; char text_val[32] = {}; bool text_create = false;
+    // every device_shadow_update_optimistic call in order (the first four)
+    char log_key[4][32] = {}; uint8_t log_vt[4] = {}; int32_t log_val[4] = {};
 };
 struct StubStore {
     int dirty_marks = 0; int dirty_pri = -1; char dirty_name[30] = {}; uint8_t dirty_flags = 0;
@@ -33,6 +35,10 @@ extern int g_state_calls;
 extern int32_t g_ct_sent; extern double g_ct_asked;
 // What zhac_adapter_key_is_state answers (false by default) and the key it was asked about.
 extern bool g_state_key; extern char g_state_key_asked[32];
+// What the shadow holds for the step mirror (device_shadow_get_attr): brightness as VAL_INT,
+// state as VAL_BOOL; -1 = not there. And the device option device_shadow_get_transition_ds
+// answers (0xFFFF = none).
+extern int32_t g_shadow_brightness; extern int32_t g_shadow_state; extern uint16_t g_option_ds;
 void stub_pool_set(uint64_t ieee, uint16_t nwk, uint8_t ep0, const char* model, const char* manu);
 void stub_pool_clear();
 void stub_pool_set_protocol(uint8_t proto);   // the pool device's NcpProtocol

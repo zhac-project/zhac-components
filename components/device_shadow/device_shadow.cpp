@@ -402,6 +402,7 @@ static DeviceShadowEntry* find_or_create_entry(uint64_t ieee) {
     memset(e, 0, sizeof(DeviceShadowEntry));
     e->ieee = ieee;
     e->config.last_seen_enabled = true;
+    e->transition_ds = 0xFFFF;   // none (memset left 0, which would mean "instant")
     return e;
 }
 
@@ -1526,4 +1527,22 @@ uint16_t device_shadow_get_no_occupancy_since(uint64_t ieee) {
     const uint16_t s = e ? e->no_occ.interval_s : 0;
     xSemaphoreGive(s_mutex);
     return s;
+}
+
+bool device_shadow_set_transition_ds(uint64_t ieee, uint16_t ds) {
+    if (!s_mutex) return false;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    DeviceShadowEntry* e = find_or_create_entry(ieee);
+    if (e) e->transition_ds = ds;
+    xSemaphoreGive(s_mutex);
+    return e != nullptr;
+}
+
+uint16_t device_shadow_get_transition_ds(uint64_t ieee) {
+    if (!s_mutex) return 0xFFFF;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    const DeviceShadowEntry* e = find_entry(ieee);
+    const uint16_t ds = e ? e->transition_ds : 0xFFFF;
+    xSemaphoreGive(s_mutex);
+    return ds;
 }

@@ -72,16 +72,55 @@ void mirror_colour(uint64_t ieee, const char* model, const char* manu, const cha
     if (hex[0]) mirror_str(ieee, "color_hex", suffix, hex);
     if (mode) mirror_str(ieee, "color_mode", suffix, mode);
 }
+// Commands, not states: the shadow must never grow an attribute named after
+// them (the optimistic write upserts). brightness_step(_onoff) is mirrored
+// separately, into brightness (and state).
+bool is_command_only(const char* key) {
+    static constexpr const char* kKeys[] = {
+        "brightness_move", "brightness_move_onoff", "brightness_step", "brightness_step_onoff",
+        "color_temp_move", "colortemp_move", "color_temp_step",
+        "hue_move", "hue_step", "saturation_move", "saturation_step"};
+    for (const char* k : kKeys)
+        if (std::strcmp(key, k) == 0) return true;
+    return false;
+}
+// The brightness (and, for _onoff, the state) a brightness_step of `delta`
+// leads to, as z2m's light_brightness_step computes it from the shadow's
+// brightness and state: it moves a light that is on (always for _onoff),
+// stops at 254, and at 1 unless it may turn off (_onoff, or a light that is
+// off). A state the shadow does not hold counts as on. Nothing is mirrored
+// without a known brightness or for a step of 0 (z2m reads the level back:
+// the encoder queues that read).
+void mirror_brightness_step(uint64_t ieee, bool onoff, int64_t delta) {
+    ShadowAttr b{}, st{};
+    if (delta == 0 || !device_shadow_get_attr(ieee, "brightness", &b) || b.val_type != VAL_INT) return;
+    const bool off = device_shadow_get_attr(ieee, "state", &st) &&
+                     (st.val_type == VAL_STR ? std::strcmp(st.str_val, "OFF") == 0 : st.int_val == 0);
+    int64_t level = b.int_val;
+    if (onoff || !off) level += delta < -1000 ? -1000 : delta > 1000 ? 1000 : delta;   // 254 at most: no overflow
+    if (level > 254) level = 254;
+    const int64_t floor_level = (onoff || off) ? 0 : 1;
+    if (level < floor_level) level = floor_level;
+    device_shadow_update_optimistic(ieee, "brightness", VAL_INT, static_cast<int32_t>(level));
+    if (onoff) device_shadow_update_optimistic(ieee, "state", VAL_BOOL, level != 0 ? 1 : 0);
+}
 }  // namespace
 
 static device_cmd_local_fn s_local = nullptr;
 void device_cmd_set_local_handler(device_cmd_local_fn fn) { s_local = fn; }
 
 DevCmdResult device_cmd_set_attr(uint64_t ieee, uint8_t ep, const char* key, const DevCmdValue* v) {
+    return device_cmd_set_attr_ex(ieee, ep, key, v, -1);
+}
+
+DevCmdResult device_cmd_set_attr_ex(uint64_t ieee, uint8_t ep, const char* key, const DevCmdValue* v,
+                                    int32_t transition_ds) {
     if (!key || !key[0] || !v) return DEVCMD_BAD_ARGS;
     if (v->kind == DEVCMD_STR && !v->s) return DEVCMD_BAD_VALUE;
     if (v->kind > DEVCMD_STR) return DEVCMD_BAD_VALUE;
     if (v->kind == DEVCMD_FLOAT && v->f != v->f) return DEVCMD_BAD_VALUE;   // NaN
+    // 0xFFFF is the adapter's "none", so 65534 is the largest fade.
+    if (transition_ds != -1 && (transition_ds < 0 || transition_ds > 65534)) return DEVCMD_BAD_VALUE;
 
     // A colour is "#rrggbb" and not black (no colour; off is the power's job):
     // refused here, before the pool lookup, the send and the shadow, so garbage
@@ -107,26 +146,40 @@ DevCmdResult device_cmd_set_attr(uint64_t ieee, uint8_t ep, const char* key, con
     zigbee_pool_unlock();
     if (local) return s_local ? s_local(ieee_cp, key, v) : DEVCMD_NO_CONVERTER;
 
+    // The fade: this command's own, else the device's option, else none (the
+    // option answers 0xFFFF for none, the adapter's sentinel).
+    const uint16_t td = transition_ds >= 0 ? static_cast<uint16_t>(transition_ds)
+                                           : device_shadow_get_transition_ds(ieee_cp);
+
     bool ok = false;
     switch (v->kind) {
         case DEVCMD_BOOL:
-            ok = zhac_adapter_send_bool(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, v->b, ZHAC_TRANSITION_UNSET);
+            ok = zhac_adapter_send_bool(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, v->b, td);
             break;
         case DEVCMD_INT:
             ok = v->i >= 0
                 ? zhac_adapter_send_uint(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, static_cast<uint64_t>(v->i),
-                                       ZHAC_TRANSITION_UNSET)
+                                       td)
                 : zhac_adapter_send_number(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, static_cast<double>(v->i),
-                                         ZHAC_TRANSITION_UNSET);
+                                         td);
             break;
         case DEVCMD_FLOAT:
-            ok = zhac_adapter_send_float(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, v->f, ZHAC_TRANSITION_UNSET);
+            ok = zhac_adapter_send_float(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, v->f, td);
             break;
         case DEVCMD_STR:
-            ok = zhac_adapter_send_string(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, v->s, ZHAC_TRANSITION_UNSET);
+            ok = zhac_adapter_send_string(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, v->s, td);
             break;
     }
     if (!ok) return DEVCMD_NO_CONVERTER;
+
+    // A move or step is a command, not a state: no shadow attribute is made
+    // for it (brightness_step still shifts the brightness it leads to).
+    if (is_command_only(key)) {
+        const bool onoff = std::strcmp(key, "brightness_step_onoff") == 0;
+        if ((onoff || std::strcmp(key, "brightness_step") == 0) && v->kind == DEVCMD_INT)
+            mirror_brightness_step(ieee_cp, onoff, v->i);
+        return DEVCMD_OK;
+    }
 
     // Optimistic shadow: many devices (the whole no-report Tuya class) send
     // nothing back after obeying, so without this the UI and the cloud show

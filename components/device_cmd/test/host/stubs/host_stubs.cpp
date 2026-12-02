@@ -33,6 +33,9 @@ double g_ct_asked = 0;
 bool g_state_key = false;
 char g_state_key_asked[32] = {};
 int64_t g_fake_time_us = 0;
+int32_t g_shadow_brightness = -1;
+int32_t g_shadow_state = -1;
+uint16_t g_option_ds = 0xFFFF;
 
 void stub_pool_set(uint64_t ieee, uint16_t nwk, uint8_t ep0, const char* model, const char* manu) {
     std::memset(&s_dev, 0, sizeof(s_dev));
@@ -50,6 +53,7 @@ void stub_reset() {
     g_colour_light = true; g_state_hex = "#45ff74"; g_state_mode = "xy"; g_state_calls = 0;
     g_ct_sent = -1; g_ct_asked = 0;
     g_state_key = false; g_state_key_asked[0] = '\0';
+    g_shadow_brightness = -1; g_shadow_state = -1; g_option_ds = 0xFFFF;
 }
 bool stub_pool_removed_flag() { return s_have_dev && zap_dev_is_removed(&s_dev); }
 bool stub_pool_has_device()   { return s_have_dev; }
@@ -86,9 +90,24 @@ extern "C" bool zhac_adapter_send_string(uint64_t ieee, const char* m, const cha
     std::snprintf(g_send.s, sizeof(g_send.s), "%s", v ? v : ""); return rec("string", ieee, m, n, nwk, ep, key, td);
 }
 void device_shadow_update_optimistic(uint64_t ieee, const char* key, uint8_t val_type, int32_t val) {
+    if (g_shadow.writes < 4) {
+        std::snprintf(g_shadow.log_key[g_shadow.writes], sizeof(g_shadow.log_key[0]), "%s", key);
+        g_shadow.log_vt[g_shadow.writes] = val_type; g_shadow.log_val[g_shadow.writes] = val;
+    }
     g_shadow.writes++; g_shadow.ieee = ieee; g_shadow.vt = val_type; g_shadow.val = val;
     std::snprintf(g_shadow.key, sizeof(g_shadow.key), "%s", key);
 }
+bool device_shadow_get_attr(uint64_t, const char* key, ShadowAttr* out) {
+    const int32_t v = std::strcmp(key, "brightness") == 0 ? g_shadow_brightness
+                    : std::strcmp(key, "state") == 0      ? g_shadow_state : -1;
+    if (v < 0) return false;
+    std::memset(out, 0, sizeof(*out));
+    std::snprintf(out->key, sizeof(out->key), "%s", key);
+    out->val_type = std::strcmp(key, "state") == 0 ? VAL_BOOL : VAL_INT;
+    out->int_val = v;
+    return true;
+}
+uint16_t device_shadow_get_transition_ds(uint64_t) { return g_option_ds; }
 void device_shadow_update_optimistic_text(uint64_t ieee, const char* key, const char* value, bool create) {
     g_shadow.text_writes++; g_shadow.ieee = ieee; g_shadow.text_create = create;
     std::snprintf(g_shadow.text_key, sizeof(g_shadow.text_key), "%s", key);

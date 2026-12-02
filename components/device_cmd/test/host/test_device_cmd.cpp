@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The attribute-set contract, pinned once for every transport.
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include "device_cmd.h"
@@ -33,7 +34,7 @@ int main() {
           std::strcmp(g_send.model, "TS0601") == 0 && std::strcmp(g_send.manu, "_TZE200_abc") == 0,
           "bool reaches the adapter with the device's identity and default endpoint");
     CHECK(!g_send.locked_during_send, "pool lock is released before the radio send");
-    CHECK(g_send.transition_ds == ZHAC_TRANSITION_UNSET, "bool: no transition is handed to the adapter (yet)");
+    CHECK(g_send.transition_ds == ZHAC_TRANSITION_UNSET, "bool: no transition is handed to the adapter when no option is set");
     CHECK(g_shadow.writes == 1 && g_shadow.vt == VAL_BOOL && g_shadow.val == 1 && std::strcmp(g_shadow.key, "state") == 0,
           "bool mirrors into the shadow as VAL_BOOL");
 
@@ -41,7 +42,7 @@ int main() {
     arm(); v = device_cmd_int(128);
     CHECK(device_cmd_set_attr(IEEE, 0, "brightness", &v) == DEVCMD_OK && std::strcmp(g_send.kind, "uint") == 0 && g_send.u == 128,
           "integer 128 -> adapter uint 128");
-    CHECK(g_send.transition_ds == ZHAC_TRANSITION_UNSET, "uint: no transition is handed to the adapter (yet)");
+    CHECK(g_send.transition_ds == ZHAC_TRANSITION_UNSET, "uint: no transition is handed to the adapter when no option is set");
     CHECK(g_shadow.writes == 1 && g_shadow.vt == VAL_INT && g_shadow.val == 128, "integer mirrors as VAL_INT");
     arm(); v = device_cmd_int(0);
     device_cmd_set_attr(IEEE, 0, "state", &v);
@@ -51,14 +52,14 @@ int main() {
     arm(); v = device_cmd_int(-5);
     CHECK(device_cmd_set_attr(IEEE, 0, "offset", &v) == DEVCMD_OK && std::strcmp(g_send.kind, "number") == 0 && g_send.f == -5.0,
           "negative integer -> adapter number -5");
-    CHECK(g_send.transition_ds == ZHAC_TRANSITION_UNSET, "number: no transition is handed to the adapter (yet)");
+    CHECK(g_send.transition_ds == ZHAC_TRANSITION_UNSET, "number: no transition is handed to the adapter when no option is set");
     CHECK(g_shadow.vt == VAL_INT && g_shadow.val == -5, "negative integer mirrors as VAL_INT -5");
 
     // decimal: float path, shadow VAL_FLOAT x100
     arm(); v = device_cmd_float(21.5);
     CHECK(device_cmd_set_attr(IEEE, 0, "current_heating_setpoint", &v) == DEVCMD_OK &&
           std::strcmp(g_send.kind, "float") == 0 && g_send.f == 21.5, "decimal 21.5 -> adapter float 21.5");
-    CHECK(g_send.transition_ds == ZHAC_TRANSITION_UNSET, "float: no transition is handed to the adapter (yet)");
+    CHECK(g_send.transition_ds == ZHAC_TRANSITION_UNSET, "float: no transition is handed to the adapter when no option is set");
     CHECK(g_shadow.writes == 1 && g_shadow.vt == VAL_FLOAT && g_shadow.val == 2150, "decimal mirrors as VAL_FLOAT 2150");
 
     // string: string path; offered to the shadow as text, which keeps it only
@@ -66,7 +67,7 @@ int main() {
     arm(); v = device_cmd_str("restore");
     CHECK(device_cmd_set_attr(IEEE, 0, "power_outage_memory", &v) == DEVCMD_OK &&
           std::strcmp(g_send.kind, "string") == 0 && std::strcmp(g_send.s, "restore") == 0, "string -> adapter string");
-    CHECK(g_send.transition_ds == ZHAC_TRANSITION_UNSET, "string: no transition is handed to the adapter (yet)");
+    CHECK(g_send.transition_ds == ZHAC_TRANSITION_UNSET, "string: no transition is handed to the adapter when no option is set");
     CHECK(g_shadow.writes == 0 && g_shadow.str_writes == 0 && g_shadow.text_writes == 1 &&
           std::strcmp(g_shadow.text_val, "restore") == 0 && std::strcmp(g_shadow.text_key, "power_outage_memory") == 0,
           "string offered to the shadow as text");
@@ -190,6 +191,113 @@ int main() {
         all = all && device_cmd_set_attr(IEEE, 0, "color_hex_l2", &v) == DEVCMD_BAD_COLOUR;
         CHECK(all && g_send.calls == 0 && g_shadow.str_writes == 0, "malformed colours refused, nothing sent or stored");
     }
+
+    // ── transition (R-9a..c): explicit value > the device option > unset ──
+    // explicit_transition_wins: the per-command value travels, over the option, for every value kind
+    arm(); g_option_ds = 20; v = device_cmd_int(128);
+    CHECK(device_cmd_set_attr_ex(IEEE, 0, "brightness", &v, 5) == DEVCMD_OK && g_send.transition_ds == 5,
+          "explicit_transition_wins: an explicit 5 beats the option 20");
+    arm(); g_option_ds = 20; v = device_cmd_int(128);
+    CHECK(device_cmd_set_attr_ex(IEEE, 0, "brightness", &v, 0) == DEVCMD_OK && g_send.transition_ds == 0,
+          "explicit_transition_wins: an explicit 0 (instant) beats the option too");
+    arm(); g_option_ds = 20; v = device_cmd_int(128);
+    CHECK(device_cmd_set_attr_ex(IEEE, 0, "brightness", &v, 65534) == DEVCMD_OK && g_send.transition_ds == 65534,
+          "explicit_transition_wins: 65534 is the largest value");
+    {
+        bool all = true;
+        for (int kind = 0; kind < 5; kind++) {
+            arm(); g_option_ds = 20;
+            DevCmdValue k = kind == 0 ? device_cmd_bool(true) : kind == 1 ? device_cmd_int(7) : kind == 2 ? device_cmd_int(-7)
+                          : kind == 3 ? device_cmd_float(1.5) : device_cmd_str("on");
+            all = all && device_cmd_set_attr_ex(IEEE, 0, "x", &k, 9) == DEVCMD_OK && g_send.transition_ds == 9;
+        }
+        CHECK(all, "explicit_transition_wins: bool, uint, number, float and string all carry it");
+    }
+    // option_used_when_absent: -1, and the old entry point, take the device option
+    arm(); g_option_ds = 20; v = device_cmd_bool(true);
+    CHECK(device_cmd_set_attr_ex(IEEE, 0, "state", &v, -1) == DEVCMD_OK && g_send.transition_ds == 20,
+          "option_used_when_absent: -1 takes the device option");
+    arm(); g_option_ds = 20; v = device_cmd_bool(true);
+    CHECK(device_cmd_set_attr(IEEE, 0, "state", &v) == DEVCMD_OK && g_send.transition_ds == 20,
+          "option_used_when_absent: device_cmd_set_attr (rules, Lua, HA, MQTT) takes it too");
+    arm(); g_option_ds = 0; v = device_cmd_bool(true);
+    CHECK(device_cmd_set_attr(IEEE, 0, "state", &v) == DEVCMD_OK && g_send.transition_ds == 0,
+          "option_used_when_absent: an option of 0 is a value, not 'none'");
+    // unset_passes_sentinel: no explicit value and no option
+    arm(); v = device_cmd_bool(true);
+    CHECK(device_cmd_set_attr_ex(IEEE, 0, "state", &v, -1) == DEVCMD_OK && g_send.transition_ds == ZHAC_TRANSITION_UNSET,
+          "unset_passes_sentinel: nothing given, nothing set: ZHAC_TRANSITION_UNSET");
+    // bad_transition_refused: outside 0..65534 (other than -1): nothing sent, nothing stored
+    {
+        const int32_t bad[] = { -2, -100, 65535, 65536, 100000, INT32_MIN, INT32_MAX };
+        bool all = true;
+        for (int32_t t : bad) {
+            arm(); g_option_ds = 20; v = device_cmd_int(128);
+            all = all && device_cmd_set_attr_ex(IEEE, 0, "brightness", &v, t) == DEVCMD_BAD_VALUE &&
+                  g_send.calls == 0 && g_shadow.writes == 0;
+        }
+        CHECK(all, "bad_transition_refused: -2, 65535, 65536 ... answer BAD_VALUE, nothing sent or stored");
+    }
+
+    // move_step_keys_not_mirrored: a command is not a state; the shadow must not grow an attribute for it
+    arm(); v = device_cmd_int(50);
+    CHECK(device_cmd_set_attr(IEEE, 0, "brightness_move", &v) == DEVCMD_OK && g_send.calls == 1 &&
+          std::strcmp(g_send.key, "brightness_move") == 0 && g_shadow.writes == 0 && g_shadow.str_writes == 0 &&
+          g_shadow.text_writes == 0, "move_step_keys_not_mirrored: brightness_move 50 is sent and creates no shadow attr");
+    {
+        const char* keys[] = { "brightness_move", "brightness_move_onoff", "color_temp_move", "colortemp_move",
+                               "color_temp_step", "hue_move", "saturation_move", "hue_step", "saturation_step" };
+        bool all = true;
+        for (const char* k : keys) {
+            arm(); g_ct_sent = 370; v = device_cmd_int(-3);
+            all = all && device_cmd_set_attr(IEEE, 0, k, &v) == DEVCMD_OK && g_send.calls == 1 &&
+                  g_shadow.writes == 0 && g_shadow.str_writes == 0 && g_shadow.text_writes == 0;
+            arm(); g_state_key = true; v = device_cmd_str("stop");
+            all = all && device_cmd_set_attr(IEEE, 0, k, &v) == DEVCMD_OK && g_send.calls == 1 &&
+                  g_shadow.writes == 0 && g_shadow.str_writes == 0 && g_shadow.text_writes == 0;
+        }
+        CHECK(all, "move_step_keys_not_mirrored: the whole move / step family, numbers and \"stop\"");
+    }
+
+    // brightness_step_mirrors_brightness: z2m's formula, from the shadow's brightness and state
+    arm(); g_shadow_brightness = 100; g_shadow_state = 1; v = device_cmd_int(30);
+    CHECK(device_cmd_set_attr(IEEE, 0, "brightness_step", &v) == DEVCMD_OK && g_shadow.writes == 1 &&
+          std::strcmp(g_shadow.log_key[0], "brightness") == 0 && g_shadow.log_vt[0] == VAL_INT && g_shadow.log_val[0] == 130,
+          "brightness_step_mirrors_brightness: 100 + 30 = 130, brightness only");
+    arm(); g_shadow_brightness = 100; g_shadow_state = 1; v = device_cmd_int(-200);
+    CHECK(device_cmd_set_attr(IEEE, 0, "brightness_step", &v) == DEVCMD_OK && g_shadow.writes == 1 &&
+          g_shadow.log_val[0] == 1, "brightness_step_mirrors_brightness: -200 with the light ON stops at 1");
+    arm(); g_shadow_brightness = 250; g_shadow_state = 1; v = device_cmd_int(30);
+    device_cmd_set_attr(IEEE, 0, "brightness_step", &v);
+    CHECK(g_shadow.log_val[0] == 254, "brightness_step_mirrors_brightness: the top is 254");
+    arm(); g_shadow_brightness = 100; g_shadow_state = 1; v = device_cmd_int(-200);
+    CHECK(device_cmd_set_attr(IEEE, 0, "brightness_step_onoff", &v) == DEVCMD_OK && g_shadow.writes == 2 &&
+          std::strcmp(g_shadow.log_key[0], "brightness") == 0 && g_shadow.log_vt[0] == VAL_INT && g_shadow.log_val[0] == 0 &&
+          std::strcmp(g_shadow.log_key[1], "state") == 0 && g_shadow.log_vt[1] == VAL_BOOL && g_shadow.log_val[1] == 0,
+          "brightness_step_mirrors_brightness: _onoff -200 reaches 0 and the state goes OFF");
+    arm(); g_shadow_brightness = 0; g_shadow_state = 0; v = device_cmd_int(40);
+    CHECK(device_cmd_set_attr(IEEE, 0, "brightness_step_onoff", &v) == DEVCMD_OK && g_shadow.writes == 2 &&
+          g_shadow.log_val[0] == 40 && std::strcmp(g_shadow.log_key[1], "state") == 0 && g_shadow.log_val[1] == 1,
+          "brightness_step_mirrors_brightness: _onoff +40 on an OFF light turns it ON at 40");
+    arm(); g_shadow_brightness = 100; g_shadow_state = 0; v = device_cmd_int(30);
+    CHECK(device_cmd_set_attr(IEEE, 0, "brightness_step", &v) == DEVCMD_OK && g_shadow.writes == 1 &&
+          g_shadow.log_val[0] == 100, "brightness_step_mirrors_brightness: a plain step on an OFF light moves nothing");
+    arm(); g_shadow_brightness = 100; v = device_cmd_int(30);
+    CHECK(device_cmd_set_attr(IEEE, 0, "brightness_step", &v) == DEVCMD_OK && g_shadow.log_val[0] == 130,
+          "brightness_step_mirrors_brightness: a state the shadow does not hold counts as ON");
+    // nothing to build on, or a value the encoder reads back instead: no mirror
+    arm(); v = device_cmd_int(30);
+    CHECK(device_cmd_set_attr(IEEE, 0, "brightness_step", &v) == DEVCMD_OK && g_shadow.writes == 0,
+          "brightness_step_mirrors_brightness: no brightness in the shadow, nothing invented");
+    arm(); g_shadow_brightness = 100; g_shadow_state = 1; v = device_cmd_int(0);
+    CHECK(device_cmd_set_attr(IEEE, 0, "brightness_step", &v) == DEVCMD_OK && g_shadow.writes == 0,
+          "brightness_step_mirrors_brightness: step 0 is a read-back, not a mirror");
+    arm(); g_shadow_brightness = 100; g_shadow_state = 1; g_send_result = false; v = device_cmd_int(30);
+    CHECK(device_cmd_set_attr(IEEE, 0, "brightness_step", &v) == DEVCMD_NO_CONVERTER && g_shadow.writes == 0,
+          "brightness_step_mirrors_brightness: a refused step mirrors nothing");
+    arm(); g_shadow_brightness = 100; g_shadow_state = 1; v = device_cmd_int(INT64_MAX);
+    CHECK(device_cmd_set_attr(IEEE, 0, "brightness_step", &v) == DEVCMD_OK && g_shadow.log_val[0] == 254,
+          "brightness_step_mirrors_brightness: a huge step saturates, no overflow");
 
     // explicit endpoint wins over the device default
     arm(); v = device_cmd_bool(false);

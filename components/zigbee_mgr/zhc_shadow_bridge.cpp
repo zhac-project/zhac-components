@@ -226,14 +226,19 @@ bool zhc_poll_device_at(uint16_t index, zhac_poll_device_t* out) {
     return more;
 }
 
-// The text the shadow keeps for `key` (zhac_adapter_register_state_text): a
-// setting the decoder needs before the device reports it again after a
-// restart (security review 2026-11-03 F-04). Runs inside the decode on the
-// radio task: device_shadow_get_attr takes only the shadow's leaf lock, which
-// nothing on this path holds; no allocation.
+// The text the shadow keeps for `key` (zhac_adapter_register_state_text), read by
+// the converters in two places:
+//   * the decode, on the radio task: a setting it needs before the device
+//     reports it again after a restart (security review 2026-11-03 F-04);
+//   * the send path, on the task of whoever called device_cmd_set_attr*: a
+//     light's fade reads the brightness and the on/off state it starts from.
+// Either way device_shadow_get_attr takes only the shadow's leaf lock (s_mutex),
+// and nothing that holds that lock calls out (no flash, no event bus, no
+// callback), so no send or decode can be inside it: the wait is one entry's RAM
+// work at most, and there is no allocation.
 //
-// A VAL_INT comes back as decimal text and a VAL_BOOL as "1" / "0" (a light's fade needs the brightness and the
-// on/off state, both numbers in the shadow); a VAL_FLOAT, kept x100, is still no text value.
+// A VAL_INT comes back as decimal text and a VAL_BOOL as "1" / "0" (the fade's
+// numbers); a VAL_FLOAT, kept x100, is still no text value.
 bool zhc_state_text(uint64_t ieee, const char* key, char* out, size_t cap) {
     ShadowAttr a{};
     if (!out || !device_shadow_get_attr(ieee, key, &a)) return false;

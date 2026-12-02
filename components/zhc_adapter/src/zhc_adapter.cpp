@@ -993,8 +993,11 @@ void configure_sleep_bridge(std::uint16_t wait_ms) {
     if (g_cfg_sleep) g_cfg_sleep(wait_ms);
 }
 
-// A setting the decoder needs while the device has not reported it since boot
-// (security review 2026-11-03 F-04): the text the platform kept for it.
+// The text the platform kept for a key, for a converter that needs it: a setting
+// the decoder needs while the device has not reported it since boot (security
+// review 2026-11-03 F-04), and the brightness and state a light's encoder
+// starts a fade from (the send path, on the caller's task). The platform reads
+// only the shadow's leaf lock, which nothing that holds it calls out of.
 bool state_text_bridge(std::uint16_t idx, const char* key, char* out, std::size_t cap) {
     const auto a = bridge_addr_for(idx);
     return g_state_text && a.ok && g_state_text(a.ieee, key, out, cap);

@@ -328,6 +328,8 @@ uint8_t     stub_shadow_opt_vt(void)    { return s_opt_vt; }
 int32_t     stub_shadow_opt_val(void)   { return s_opt_val; }
 
 void device_shadow_update_optimistic_text(uint64_t, const char*, const char*, bool) {}
+// device_cmd asks for the device's default fade on every send; no rule test sets one.
+uint16_t device_shadow_get_transition_ds(uint64_t) { return 0xFFFF; }
 void device_shadow_update_optimistic(uint64_t ieee, const char* key,
                                      uint8_t val_type, int32_t int_val) {
     s_opt_count++;
