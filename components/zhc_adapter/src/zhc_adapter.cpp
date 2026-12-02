@@ -1645,6 +1645,9 @@ static bool decode_frame(uint64_t ieee,
         const std::time_t wall = time(nullptr);
         const std::uint32_t uptime_ms = now_ms();
         const std::uint8_t ts = sync_req ? zhc::tuya::time_start(*def, manufacturer_name, model_id) : 0;
+        // Only the devices z2m flags forceTimeUpdates use a gate slot; the other Tuya devices (every TRV and LCD
+        // sensor asking for the time) must not crowd them out of the 16.
+        const bool forced_dev = zhc::tuya::force_time_updates(*def, manufacturer_name, model_id);
         auto send_mcu = [&](std::uint8_t cmd, const std::uint8_t* body, std::size_t len, std::uint8_t epoch,
                             const char* how) {
             const bool sent = g_cfg_cmd(ieee, ctx.device_nwk, src_endpoint, 0xEF00, cmd, body,
@@ -1668,12 +1671,12 @@ static bool decode_frame(uint64_t ieee,
         if (cmd) {
             send_mcu(cmd, p, n, ts, "");
             // The answer is this hour's time: no forced push right behind it.
-            if (cmd == 0x24) (void)g_time_push.take(ieee, uptime_ms);
+            if (cmd == 0x24 && forced_dev) (void)g_time_push.take(ieee, uptime_ms);
         } else if (sync_req && ts) {
             ESP_LOGW(TAG, "[zhc-lib] mcuSyncTime ieee=0x%016llx: clock not synced, not answered",
                      static_cast<unsigned long long>(ieee));
         }
-        if (!sync_req && zhc::tuya::force_time_updates(*def, manufacturer_name, model_id)) {
+        if (!sync_req && forced_dev) {
             const std::uint8_t fts = zhc::tuya::time_start(*def, manufacturer_name, model_id);
             std::uint8_t fp[10];
             if (tuya_mcu::forced_push_due(g_time_push, ieee, fts, wall, uptime_ms)) {

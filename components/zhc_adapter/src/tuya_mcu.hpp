@@ -73,8 +73,9 @@ public:
 
     // True when `ieee` had no push since boot or its last one is at least an
     // hour old; that call records `now_ms` as the push. A refusal records
-    // nothing. The mcuSyncTime answer to the device's own request calls this
-    // too, so a push does not follow it at once.
+    // nothing. The mcuSyncTime answer to a forceTimeUpdates device's own
+    // request calls this too, so a push does not follow it at once. Only such
+    // devices may call it: the slots are for them alone.
     bool take(std::uint64_t ieee, std::uint32_t now_ms) {
         Slot* spare = nullptr;
         Slot* oldest = nullptr;
@@ -89,9 +90,9 @@ public:
                 oldest = &s;
             }
         }
-        // ponytail: 16 slots; a 17th device evicts the oldest, which then gets
-        // an early push on its next frame (harmless). Grow kSlots if a hub
-        // ever carries more forceTimeUpdates devices than that.
+        // ponytail: 16 slots, for forceTimeUpdates devices only; a 17th device
+        // evicts the oldest, which then gets an early push on its next frame
+        // (harmless). Grow kSlots if a hub ever carries more of them than that.
         Slot* dst = spare ? spare : oldest;
         *dst = Slot{ieee, now_ms, true};
         return true;
