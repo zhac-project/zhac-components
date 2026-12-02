@@ -19,7 +19,7 @@ bool holdable(std::uint16_t cluster, const std::uint8_t* zcl, std::size_t len) {
 
 bool Queue::hold(std::uint64_t ieee, const char* key, bool query, std::uint8_t ep,
                  std::uint16_t cluster, const std::uint8_t* bytes, std::size_t len,
-                 std::uint32_t now_ms) {
+                 std::uint32_t now_ms, std::uint8_t sent_tsn) {
     if (!key || len > kFrameMax) return false;
     if (!query && (!bytes || len == 0)) return false;
 
@@ -50,17 +50,33 @@ bool Queue::hold(std::uint64_t ieee, const char* key, bool query, std::uint8_t e
     if (len) std::memcpy(slot->bytes, bytes, len);
     slot->born_ms = now_ms;
     slot->last_ms = now_ms;                             // the first copy went out just now
+    slot->sent_tsn[0] = sent_tsn;
     return true;
 }
 
+void Queue::note_resend(const Frame& taken, std::uint8_t tsn) {
+    if (tsn == 0) return;                               // the send failed: nothing is on the air
+    for (auto& e : slots_) {
+        // `tries` tells the entry take_due copied from one a newer hold replaced under the same key (tries 0).
+        if (!e.used || e.query || e.ieee != taken.ieee || e.tries != taken.tries ||
+            std::strncmp(e.key, taken.key, kKeyMax) != 0) continue;
+        e.sent_tsn[1] = e.sent_tsn[0];
+        e.sent_tsn[0] = tsn;
+        return;
+    }
+}
+
 bool Queue::on_write_rsp(std::uint64_t ieee, std::uint16_t cluster, std::uint8_t tsn) {
+    if (tsn == 0) return false;                         // 0 is the placeholder and "nothing sent", never a reply's TSN
     for (auto& e : slots_) {
         if (!e.used || e.query || e.ieee != ieee || e.cluster != cluster) continue;
+        if (e.sent_tsn[0] != tsn && e.sent_tsn[1] != tsn) continue;
         // The held frame must be a global (frame type 0) Write Attributes (0x02). Same header idiom as holdable():
-        // a manufacturer code adds two bytes, so the sequence number sits at byte 3 instead of byte 1.
+        // a manufacturer code adds two bytes, so the command id sits at byte 4 instead of byte 2. Its TSN byte is
+        // the library's placeholder; the numbers sent are in sent_tsn.
         if (e.len < 3 || (e.bytes[0] & 0x03) != 0x00) continue;
         const std::size_t hdr = (e.bytes[0] & 0x04) ? 5 : 3;
-        if (e.len < hdr || e.bytes[hdr - 1] != 0x02 || e.bytes[hdr - 2] != tsn) continue;
+        if (e.len < hdr || e.bytes[hdr - 1] != 0x02) continue;
         e = Frame{};
         return true;
     }

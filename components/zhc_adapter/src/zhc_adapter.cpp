@@ -896,7 +896,7 @@ namespace {
 // Send-when-awake (defined with the send path below): hold a frame for a
 // device that sleeps between polls; note that a device just transmitted.
 void wake_hold(uint64_t ieee, const char* key, bool query, uint8_t ep,
-               uint16_t cluster, const uint8_t* bytes, size_t len);
+               uint16_t cluster, const uint8_t* bytes, size_t len, uint8_t sent_tsn);
 void wake_seen(uint64_t ieee, uint16_t nwk, const zhc::DispatchResult* result);
 void wake_write_rsp(uint64_t ieee, uint16_t cluster, uint8_t tsn, const uint8_t* rec, size_t n);
 // Meter polling (defined with the send path below): stop polling a device;
@@ -1100,7 +1100,7 @@ extern "C" bool zhac_adapter_configure(uint64_t ieee, uint16_t nwk,
                       static_cast<unsigned long long>(ieee), tuya_ep);
             // A battery valve answering the bind may doze off before it polls
             // for this query; ask again when it next transmits.
-            wake_hold(ieee, "#query", true, tuya_ep, 0xEF00, nullptr, 0);
+            wake_hold(ieee, "#query", true, tuya_ep, 0xEF00, nullptr, 0, 0);
         }
     }
 
@@ -1752,14 +1752,16 @@ std::uint32_t wake_now_ms() {
     return static_cast<std::uint32_t>(esp_timer_get_time() / 1000);
 }
 
+// `sent_tsn`: the TSN the radio hook numbered the first copy with (0: it did not go out), so the device's
+// Write Attributes Response, which echoes it, finds this entry (Queue::on_write_rsp).
 void wake_hold(uint64_t ieee, const char* key, bool query, uint8_t ep,
-               uint16_t cluster, const uint8_t* bytes, size_t len) {
+               uint16_t cluster, const uint8_t* bytes, size_t len, uint8_t sent_tsn) {
     if (!g_is_sleepy || !g_wake_mtx || !g_wake_task) return;
     if (!query && !zhac_wake::holdable(cluster, bytes, len)) return;
     if (!g_is_sleepy(ieee)) return;
     bool held = false;
     if (xSemaphoreTake(g_wake_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
-        held = g_wake.hold(ieee, key, query, ep, cluster, bytes, len, wake_now_ms());
+        held = g_wake.hold(ieee, key, query, ep, cluster, bytes, len, wake_now_ms(), sent_tsn);
         xSemaphoreGive(g_wake_mtx);
     }
     if (held) {
@@ -1778,7 +1780,7 @@ void wake_seen(uint64_t ieee, uint16_t nwk, const zhc::DispatchResult* result) {
     if (due) xTaskNotifyGive(g_wake_task);
 }
 
-// A global Write Attributes Response from the device (decode_frame): the held write with this sequence number is
+// A global Write Attributes Response from the device (decode_frame): the held write sent with this TSN is
 // answered and leaves the queue, whatever the status (a device that refused it will not take a resend). `rec` is the
 // payload after the ZCL header: a lone 0x00 when every write succeeded, else one {status, attribute id} record
 // (3 bytes) for each that did not. The payload is read only within `n`: a cut-off one logs the records it holds.
@@ -2053,9 +2055,18 @@ void wake_task(void*) {
                     xSemaphoreGive(g_wake_mtx);
                 }
                 if (!got) break;
-                const bool sent = f.query
-                    ? (g_cfg_cmd && g_cfg_cmd(f.ieee, f.nwk, f.ep, f.cluster, 0x03, nullptr, 0, 0))
-                    : (g_af_send && g_af_send(f.nwk, f.ep, f.cluster, f.bytes, f.len));
+                bool sent;
+                if (f.query) {
+                    sent = g_cfg_cmd && g_cfg_cmd(f.ieee, f.nwk, f.ep, f.cluster, 0x03, nullptr, 0, 0);
+                } else {
+                    // The hook numbers the copy it sends; the queue keeps the number to match the answer to it.
+                    const uint8_t tsn = g_af_send ? g_af_send(f.nwk, f.ep, f.cluster, f.bytes, f.len) : 0;
+                    sent = tsn != 0;
+                    if (sent && xSemaphoreTake(g_wake_mtx, portMAX_DELAY) == pdTRUE) {
+                        g_wake.note_resend(f, tsn);
+                        xSemaphoreGive(g_wake_mtx);
+                    }
+                }
                 ESP_LOGI(TAG, "[wake] 0x%016llx is awake -- resent %s (try %u)%s",
                          static_cast<unsigned long long>(f.ieee), f.key,
                          static_cast<unsigned>(f.tries), sent ? "" : " -- send failed");
@@ -2202,10 +2213,11 @@ bool dispatch_and_send(uint64_t ieee,
              static_cast<unsigned long long>(ieee), key, shown, target_ep, r.cluster_id,
              static_cast<unsigned>(r.frame_size));
 
-    const bool sent = g_af_send(nwk_addr, target_ep, r.cluster_id,
-                                frame, r.frame_size);
+    const uint8_t sent_tsn = g_af_send(nwk_addr, target_ep, r.cluster_id,
+                                       frame, r.frame_size);
+    const bool sent = sent_tsn != 0;
     // Also when the send failed: a device asleep is exactly when it does.
-    wake_hold(ieee, key, false, target_ep, r.cluster_id, frame, r.frame_size);
+    wake_hold(ieee, key, false, target_ep, r.cluster_id, frame, r.frame_size, sent_tsn);
     // The reads the converter asked for go to the endpoint the command went to. Only after a command that left: a
     // read of a state nothing changed tells nothing.
     if (sent) readback_request(ieee, nwk_addr, target_ep, r.read_back);

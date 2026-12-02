@@ -110,10 +110,13 @@ bool zhac_adapter_try_decode(uint64_t ieee,
 // calls are silent no-ops until one is registered.
 //
 // TSN should be patched by the hook before transmission (byte 1 of
-// `zcl_data`); the encoder writes 0x00 as a placeholder.
-typedef bool (*zhac_af_send_fn_t)(uint16_t nwk_addr, uint8_t dst_ep,
-                                   uint16_t cluster_id,
-                                   const uint8_t* zcl_data, size_t zcl_len);
+// `zcl_data`, byte 3 of a manufacturer-specific frame); the encoder writes
+// 0x00 as a placeholder. The hook returns the TSN it put on the air (1..255),
+// or 0 when nothing was sent: a device's response echoes that number, and the
+// adapter matches it against the writes it holds for a sleeping device.
+typedef uint8_t (*zhac_af_send_fn_t)(uint16_t nwk_addr, uint8_t dst_ep,
+                                      uint16_t cluster_id,
+                                      const uint8_t* zcl_data, size_t zcl_len);
 
 void zhac_adapter_register_send(zhac_af_send_fn_t fn);
 
@@ -123,8 +126,8 @@ void zhac_adapter_register_send(zhac_af_send_fn_t fn);
 // again right after the device next transmits: a frame for a sleeping device
 // waits in its parent's indirect queue for ~7.7 s and is then dropped, so a
 // write made while a battery valve dozed never arrived. A held write ends when
-// the device reports that key, after 3 resends or after an hour (see
-// src/wake_queue.hpp). Without a registered predicate nothing is held.
+// the device reports that key or answers the write with a Write Attributes
+// Response, after 3 resends or after an hour (see src/wake_queue.hpp). Without a registered predicate nothing is held.
 typedef bool (*zhac_is_sleepy_fn_t)(uint64_t ieee);
 void zhac_adapter_register_sleepy(zhac_is_sleepy_fn_t fn);
 

@@ -20,10 +20,12 @@
 
 static const char* TAG = "zhc_send";
 
-extern "C" bool zhc_send_af(uint16_t nwk_addr, uint8_t dst_ep,
-                             uint16_t cluster_id,
-                             const uint8_t* zcl_data, size_t zcl_len) {
-    if (!zcl_data || zcl_len < 3 || zcl_len > 200) return false;
+// Returns the TSN put on the air (zcl_seq_next(): 1..255), or 0 when nothing was sent. The adapter matches a
+// device's Write Attributes Response against it (zhac_af_send_fn_t).
+extern "C" uint8_t zhc_send_af(uint16_t nwk_addr, uint8_t dst_ep,
+                                uint16_t cluster_id,
+                                const uint8_t* zcl_data, size_t zcl_len) {
+    if (!zcl_data || zcl_len < 3 || zcl_len > 200) return 0;
 
     // Patch TSN into the ZCL header (byte 1). Encoder writes 0x00 as a
     // placeholder; we own the global sequence so responses correlate
@@ -35,7 +37,7 @@ extern "C" bool zhc_send_af(uint16_t nwk_addr, uint8_t dst_ep,
     // Standard frames: [fc][tsn][cmd] — tsn at byte 1.
     // Manu-specific:   [fc][mc:2][tsn][cmd] — tsn at byte 3.
     const bool manu_specific = (zcl_local[0] & 0x04) != 0;
-    if (manu_specific && zcl_len < 5) return false;
+    if (manu_specific && zcl_len < 5) return 0;
     zcl_local[manu_specific ? 3 : 1] = seq;
 
     // §4 (FINDINGS.md): this used to hand-assemble the AF_DATA_REQUEST and
@@ -50,12 +52,12 @@ extern "C" bool zhc_send_af(uint16_t nwk_addr, uint8_t dst_ep,
                             /*idempotent=*/false, /*confirm=*/2000)) {
         ESP_LOGE(TAG, "AF_DATA_REQUEST failed nwk=0x%04x cl=0x%04x",
                  nwk_addr, cluster_id);
-        return false;
+        return 0;
     }
     ESP_LOGI(TAG, "zhc send nwk=0x%04x ep=%u cl=0x%04x len=%u seq=%u",
              nwk_addr, dst_ep, cluster_id,
              static_cast<unsigned>(zcl_len), seq);
-    return true;
+    return seq;
 }
 
 // Does this device switch its radio off between polls? ZNP gives us no

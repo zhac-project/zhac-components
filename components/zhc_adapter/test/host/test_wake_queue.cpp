@@ -122,14 +122,15 @@ static void test_refuses_what_does_not_fit() {
     assert(q.pending(kTrv) == 0);
 }
 
-// A global Write Attributes (0x02), sequence number 0x31, on thermostat 0x0201.
-static const std::uint8_t kWrite[7] = {0x00, 0x31, 0x02, 0x00, 0x40, 0x30, 0x01};
-// The same kind of write, manufacturer-specific (code 0x115F, Aqara) on 0xFCC0: the sequence number moves to byte 3.
-static const std::uint8_t kMfgWrite[8] = {0x04, 0x5F, 0x11, 0x7A, 0x02, 0x00, 0x40, 0x20};
+// A global Write Attributes (0x02) on thermostat 0x0201, built the way the library does: TSN byte 0. The radio hook
+// numbers the copy it puts on the air; the adapter holds the unpatched bytes and tells the queue the number sent.
+static const std::uint8_t kWrite[7] = {0x00, 0x00, 0x02, 0x00, 0x40, 0x30, 0x01};
+// The same kind of write, manufacturer-specific (code 0x115F, Aqara) on 0xFCC0: the command id moves to byte 4.
+static const std::uint8_t kMfgWrite[8] = {0x04, 0x5F, 0x11, 0x00, 0x02, 0x00, 0x40, 0x20};
 
 static void test_write_rsp_drops_matching_entry() {
     Queue q;
-    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 1000));
+    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 1000, 0x31));
     assert(q.pending(kTrv) == 1);
     assert(q.on_write_rsp(kTrv, 0x0201, 0x31));
     assert(q.pending(kTrv) == 0);
@@ -138,7 +139,7 @@ static void test_write_rsp_drops_matching_entry() {
 
 static void test_write_rsp_other_tsn_keeps_entry() {
     Queue q;
-    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 1000));
+    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 1000, 0x31));
     assert(!q.on_write_rsp(kTrv, 0x0201, 0x32));                     // a response to another write
     assert(!q.on_write_rsp(kOther, 0x0201, 0x31));                   // another device
     assert(q.pending(kTrv) == 1);
@@ -146,50 +147,127 @@ static void test_write_rsp_other_tsn_keeps_entry() {
 
 static void test_write_rsp_other_cluster_keeps_entry() {
     Queue q;
-    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 1000));
+    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 1000, 0x31));
     assert(!q.on_write_rsp(kTrv, 0x0006, 0x31));
     assert(q.pending(kTrv) == 1);
 }
 
 static void test_write_rsp_ignores_non_write_entry() {
     Queue q;
-    // A held Tuya setData: frame control 0x01 is cluster-specific, and its byte 1 (0x00) is the sequence number
-    // asked for below, so only the frame type keeps it.
-    assert(q.hold(kTrv, "schedule_monday", false, 1, 0xEF00, kTuyaSet, sizeof(kTuyaSet), 1000));
-    assert(!q.on_write_rsp(kTrv, 0xEF00, 0x00));
-    // A held query has no frame to match.
-    assert(q.hold(kTrv, "#query", true, 1, 0xEF00, nullptr, 0, 1000));
-    assert(!q.on_write_rsp(kTrv, 0xEF00, 0x00));
-    // A global frame that is not a write (Read Attributes, 0x00), and frames too short to hold a sequence number.
-    const std::uint8_t read_attr[5] = {0x00, 0x31, 0x00, 0x00, 0x00};
-    const std::uint8_t cut[2]       = {0x00, 0x31};
-    const std::uint8_t cut_mfg[4]   = {0x04, 0x5F, 0x11, 0x31};
-    assert(q.hold(kTrv, "read", false, 1, 0x0201, read_attr, sizeof(read_attr), 1000));
-    assert(q.hold(kTrv, "cut", false, 1, 0x0201, cut, sizeof(cut), 1000));
-    assert(q.hold(kTrv, "cut_mfg", false, 1, 0x0201, cut_mfg, sizeof(cut_mfg), 1000));
+    // A held Tuya setData that went out as TSN 0x31: the response asks for 0x31, and only the frame type keeps it.
+    assert(q.hold(kTrv, "schedule_monday", false, 1, 0xEF00, kTuyaSet, sizeof(kTuyaSet), 1000, 0x31));
+    assert(!q.on_write_rsp(kTrv, 0xEF00, 0x31));
+    // A held query is never answered by a write response.
+    assert(q.hold(kTrv, "#query", true, 1, 0xEF00, nullptr, 0, 1000, 0x31));
+    assert(!q.on_write_rsp(kTrv, 0xEF00, 0x31));
+    // A global frame that is not a write (Read Attributes, 0x00), and frames too short for their header.
+    const std::uint8_t read_attr[5] = {0x00, 0x00, 0x00, 0x00, 0x00};
+    const std::uint8_t cut[2]       = {0x00, 0x00};
+    const std::uint8_t cut_mfg[4]   = {0x04, 0x5F, 0x11, 0x00};
+    assert(q.hold(kTrv, "read", false, 1, 0x0201, read_attr, sizeof(read_attr), 1000, 0x31));
+    assert(q.hold(kTrv, "cut", false, 1, 0x0201, cut, sizeof(cut), 1000, 0x31));
+    assert(q.hold(kTrv, "cut_mfg", false, 1, 0x0201, cut_mfg, sizeof(cut_mfg), 1000, 0x31));
     assert(!q.on_write_rsp(kTrv, 0x0201, 0x31));
     assert(q.pending(kTrv) == 5);
 }
 
 static void test_write_rsp_manuf_specific_tsn() {
     Queue q;
-    assert(q.hold(kTrv, "self_test", false, 1, 0xFCC0, kMfgWrite, sizeof(kMfgWrite), 1000));
-    assert(!q.on_write_rsp(kTrv, 0xFCC0, 0x5F));                     // the manufacturer code is not the sequence number
+    // The command id of a manufacturer-specific frame is byte 4; byte 2 (0x02 here) is the manufacturer code.
+    const std::uint8_t not_write[8] = {0x04, 0x5F, 0x02, 0x00, 0x01, 0x00, 0x40, 0x20};
+    assert(q.hold(kTrv, "other", false, 1, 0xFCC0, not_write, sizeof(not_write), 1000, 0x7A));
+    assert(!q.on_write_rsp(kTrv, 0xFCC0, 0x7A));
+    assert(q.hold(kTrv, "self_test", false, 1, 0xFCC0, kMfgWrite, sizeof(kMfgWrite), 1000, 0x7A));
+    assert(!q.on_write_rsp(kTrv, 0xFCC0, 0x5F));                     // the manufacturer code is not a TSN
     assert(!q.on_write_rsp(kTrv, 0xFCC0, 0x11));
-    assert(q.pending(kTrv) == 1);
+    assert(q.pending(kTrv) == 2);
     assert(q.on_write_rsp(kTrv, 0xFCC0, 0x7A));
-    assert(q.pending(kTrv) == 0);
+    assert(q.pending(kTrv) == 1);
 }
 
 static void test_answered_write_not_resent_on_wake() {
     Queue q;
     Frame f{};
-    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 1000));
+    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 1000, 0x31));
     assert(q.on_write_rsp(kTrv, 0x0201, 0x31));
     // The device wakes after the gap: the answered write is not due again.
     assert(q.on_wake(kTrv, 0x12EC, 1000 + kMinGapMs + 1, none) == 0);
     assert(!q.take_due(1000 + kMinGapMs + 1, f));
     assert(q.pending(kTrv) == 0);
+}
+
+static void test_write_rsp_matches_sent_tsn() {
+    Queue q;
+    // The bytes the adapter holds carry TSN 0; the response echoes the number the hook put on the air.
+    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 1000, 0x31));
+    assert(!q.on_write_rsp(kTrv, 0x0201, kWrite[1]));                // 0: the placeholder byte matches nothing
+    assert(q.pending(kTrv) == 1);
+    assert(q.on_write_rsp(kTrv, 0x0201, 0x31));
+    assert(q.pending(kTrv) == 0);
+}
+
+static void test_write_rsp_matches_resend_tsn() {
+    Queue q;
+    Frame f{};
+    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 1000, 0x31));
+    const std::uint32_t t1 = 1000 + kMinGapMs + 1;
+    assert(q.on_wake(kTrv, 0x12EC, t1, none) == 1 && q.take_due(t1, f));
+    q.note_resend(f, 0x32);                                          // the resend went out as 0x32
+    assert(!q.on_write_rsp(kTrv, 0x0201, 0x33));
+    assert(q.on_write_rsp(kTrv, 0x0201, 0x32));                      // answered
+    assert(q.pending(kTrv) == 0);
+
+    // The first copy may be the one the device answers, late: both numbers are kept.
+    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 2000, 0x31));
+    const std::uint32_t t2 = 2000 + kMinGapMs + 1;
+    assert(q.on_wake(kTrv, 0x12EC, t2, none) == 1 && q.take_due(t2, f));
+    q.note_resend(f, 0x32);
+    assert(q.on_write_rsp(kTrv, 0x0201, 0x31));
+    assert(q.pending(kTrv) == 0);
+
+    // Only the last two are kept: after a second resend the first number is forgotten.
+    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 3000, 0x31));
+    const std::uint32_t t3 = 3000 + kMinGapMs + 1, t4 = t3 + kMinGapMs + 1;
+    assert(q.on_wake(kTrv, 0x12EC, t3, none) == 1 && q.take_due(t3, f));
+    q.note_resend(f, 0x32);
+    assert(q.on_wake(kTrv, 0x12EC, t4, none) == 1 && q.take_due(t4, f));
+    q.note_resend(f, 0x33);
+    assert(!q.on_write_rsp(kTrv, 0x0201, 0x31));
+    assert(q.on_write_rsp(kTrv, 0x0201, 0x32));
+    assert(q.pending(kTrv) == 0);
+}
+
+static void test_write_rsp_resend_tsn_of_replaced_entry_is_ignored() {
+    Queue q;
+    Frame f{};
+    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 1000, 0x31));
+    const std::uint32_t t1 = 1000 + kMinGapMs + 1;
+    assert(q.on_wake(kTrv, 0x12EC, t1, none) == 1 && q.take_due(t1, f));
+    // While the resend is on the air the user writes the key again: that is another write.
+    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), t1 + 1, 0x40));
+    q.note_resend(f, 0x32);                                          // belongs to the replaced write
+    assert(!q.on_write_rsp(kTrv, 0x0201, 0x32));
+    assert(!q.on_write_rsp(kTrv, 0x0201, 0x31));
+    assert(q.pending(kTrv) == 1);
+    assert(q.on_write_rsp(kTrv, 0x0201, 0x40));
+}
+
+static void test_write_rsp_tsn_zero_never_matches() {
+    Queue q;
+    Frame f{};
+    // Nothing went out at hold time (the hook returned 0): no number is recorded, and 0 is not one.
+    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 1000, 0));
+    assert(!q.on_write_rsp(kTrv, 0x0201, 0));
+    // A resend that failed notes nothing either.
+    const std::uint32_t t1 = 1000 + kMinGapMs + 1;
+    assert(q.on_wake(kTrv, 0x12EC, t1, none) == 1 && q.take_due(t1, f));
+    q.note_resend(f, 0);
+    assert(!q.on_write_rsp(kTrv, 0x0201, 0));
+    assert(q.pending(kTrv) == 1);
+    // A held write that did go out is not matched by 0 either.
+    assert(q.hold(kTrv, "other", false, 1, 0x0201, kWrite, sizeof(kWrite), 2000, 0x31));
+    assert(!q.on_write_rsp(kTrv, 0x0201, 0));
+    assert(q.pending(kTrv) == 2);
 }
 
 int main() {
@@ -207,6 +285,10 @@ int main() {
     test_write_rsp_ignores_non_write_entry();
     test_write_rsp_manuf_specific_tsn();
     test_answered_write_not_resent_on_wake();
+    test_write_rsp_matches_sent_tsn();
+    test_write_rsp_matches_resend_tsn();
+    test_write_rsp_resend_tsn_of_replaced_entry_is_ignored();
+    test_write_rsp_tsn_zero_never_matches();
     std::printf("wake_queue host tests: ok\n");
     return 0;
 }
