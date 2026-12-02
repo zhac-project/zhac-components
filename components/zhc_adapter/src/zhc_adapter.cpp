@@ -898,6 +898,7 @@ namespace {
 void wake_hold(uint64_t ieee, const char* key, bool query, uint8_t ep,
                uint16_t cluster, const uint8_t* bytes, size_t len);
 void wake_seen(uint64_t ieee, uint16_t nwk, const zhc::DispatchResult* result);
+void wake_write_rsp(uint64_t ieee, uint16_t cluster, uint8_t tsn, const uint8_t* rec, size_t n);
 // Meter polling (defined with the send path below): stop polling a device;
 // note that a device was heard, so it needs no availability ping yet.
 void meter_forget(uint64_t ieee);
@@ -1549,6 +1550,16 @@ static bool decode_frame(uint64_t ieee,
     }
     if (!zcl || zcl_len == 0) return false;
 
+    // A global Write Attributes Response (0x04) answers the held write with its sequence number: that write leaves
+    // the wake queue now, so the wake_seen() below, run for this very frame, does not send it again.
+    {
+        zhc::ZclHeader wh{}; std::size_t wl = 0;
+        if (zhc::parse_zcl_header(std::span<const std::uint8_t>(zcl, zcl_len), wh, wl) &&
+            (wh.frame_control & 0x03) == 0x00 && wh.command_id == 0x04) {
+            wake_write_rsp(ieee, cluster_id, wh.transaction_sequence, zcl + wl, zcl_len - wl);
+        }
+    }
+
     zhc::InboundApsFrame raw{};
     raw.cluster_id   = cluster_id;
     raw.src_addr     = 0;
@@ -1765,6 +1776,30 @@ void wake_seen(uint64_t ieee, uint16_t nwk, const zhc::DispatchResult* result) {
     });
     xSemaphoreGive(g_wake_mtx);
     if (due) xTaskNotifyGive(g_wake_task);
+}
+
+// A global Write Attributes Response from the device (decode_frame): the held write with this sequence number is
+// answered and leaves the queue, whatever the status (a device that refused it will not take a resend). `rec` is the
+// payload after the ZCL header: a lone 0x00 when every write succeeded, else one {status, attribute id} record
+// (3 bytes) for each that did not. The payload is read only within `n`: a cut-off one logs the records it holds.
+void wake_write_rsp(uint64_t ieee, uint16_t cluster, uint8_t tsn, const uint8_t* rec, size_t n) {
+    const auto id = static_cast<unsigned long long>(ieee);
+    if (g_wake_mtx && g_wake_task && xSemaphoreTake(g_wake_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+        const bool dropped = g_wake.on_write_rsp(ieee, cluster, tsn);
+        xSemaphoreGive(g_wake_mtx);
+        if (dropped) ESP_LOGI(TAG, "[wake] 0x%016llx answered cl=0x%04x, dropped", id, cluster);
+    }
+    if (n == 1 && rec[0] == 0x00) return;                       // all succeeded
+    size_t i = 0;
+    for (; i + 3 <= n; i += 3) {
+        ESP_LOGW(TAG, "[wake] 0x%016llx write rsp cl=0x%04x tsn=%u: status 0x%02x attr 0x%04x", id, cluster,
+                 static_cast<unsigned>(tsn), static_cast<unsigned>(rec[i]),
+                 static_cast<unsigned>(rec[i + 1] | (rec[i + 2] << 8)));
+    }
+    if (n == 0 || i < n) {
+        ESP_LOGW(TAG, "[wake] 0x%016llx write rsp cl=0x%04x tsn=%u: status record cut off (%u of 3 bytes)", id, cluster,
+                 static_cast<unsigned>(tsn), static_cast<unsigned>(n - i));
+    }
 }
 
 // ── Read-back after a command ────────────────────────────────────────

@@ -12,7 +12,8 @@
 //
 // A held write is dropped as soon as the device reports its key (applied, or
 // changed on the device since: a newer value must not be overwritten), after
-// kMaxTries resends, or after kMaxAgeMs. A held query has no key that proves
+// kMaxTries resends, when the device answers it with a Write Attributes Response
+// (on_write_rsp), or after kMaxAgeMs. A held query has no key that proves
 // it arrived and is resent once. Pure C++, no ESP-IDF, so the policy has a
 // host test (test/host); the adapter adds the lock, the task and the radio.
 #pragma once
@@ -78,6 +79,12 @@ public:
         }
         return due;
     }
+
+    // The device answered a Write Attributes (a global 0x04 frame from `ieee` on `cluster`, sequence
+    // number `tsn`): drop the held write it answers -- whatever the status, the device has heard it and
+    // resending a write it refused would not help. Matches the non-query entry whose frame is a global
+    // Write Attributes (0x02) with this sequence number; nothing else is dropped. True if one was.
+    bool on_write_rsp(std::uint64_t ieee, std::uint16_t cluster, std::uint8_t tsn);
 
     // Copy one due frame into `out` and record its resend. False when none is due.
     bool take_due(std::uint32_t now_ms, Frame& out);

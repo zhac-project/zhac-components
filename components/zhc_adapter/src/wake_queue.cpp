@@ -53,6 +53,20 @@ bool Queue::hold(std::uint64_t ieee, const char* key, bool query, std::uint8_t e
     return true;
 }
 
+bool Queue::on_write_rsp(std::uint64_t ieee, std::uint16_t cluster, std::uint8_t tsn) {
+    for (auto& e : slots_) {
+        if (!e.used || e.query || e.ieee != ieee || e.cluster != cluster) continue;
+        // The held frame must be a global (frame type 0) Write Attributes (0x02). Same header idiom as holdable():
+        // a manufacturer code adds two bytes, so the sequence number sits at byte 3 instead of byte 1.
+        if (e.len < 3 || (e.bytes[0] & 0x03) != 0x00) continue;
+        const std::size_t hdr = (e.bytes[0] & 0x04) ? 5 : 3;
+        if (e.len < hdr || e.bytes[hdr - 1] != 0x02 || e.bytes[hdr - 2] != tsn) continue;
+        e = Frame{};
+        return true;
+    }
+    return false;
+}
+
 bool Queue::take_due(std::uint32_t now_ms, Frame& out) {
     for (auto& e : slots_) {
         if (!e.used || !e.due) continue;

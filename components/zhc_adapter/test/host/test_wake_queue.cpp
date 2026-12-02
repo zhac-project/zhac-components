@@ -122,6 +122,76 @@ static void test_refuses_what_does_not_fit() {
     assert(q.pending(kTrv) == 0);
 }
 
+// A global Write Attributes (0x02), sequence number 0x31, on thermostat 0x0201.
+static const std::uint8_t kWrite[7] = {0x00, 0x31, 0x02, 0x00, 0x40, 0x30, 0x01};
+// The same kind of write, manufacturer-specific (code 0x115F, Aqara) on 0xFCC0: the sequence number moves to byte 3.
+static const std::uint8_t kMfgWrite[8] = {0x04, 0x5F, 0x11, 0x7A, 0x02, 0x00, 0x40, 0x20};
+
+static void test_write_rsp_drops_matching_entry() {
+    Queue q;
+    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 1000));
+    assert(q.pending(kTrv) == 1);
+    assert(q.on_write_rsp(kTrv, 0x0201, 0x31));
+    assert(q.pending(kTrv) == 0);
+    assert(!q.on_write_rsp(kTrv, 0x0201, 0x31));                     // gone: nothing left to drop
+}
+
+static void test_write_rsp_other_tsn_keeps_entry() {
+    Queue q;
+    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 1000));
+    assert(!q.on_write_rsp(kTrv, 0x0201, 0x32));                     // a response to another write
+    assert(!q.on_write_rsp(kOther, 0x0201, 0x31));                   // another device
+    assert(q.pending(kTrv) == 1);
+}
+
+static void test_write_rsp_other_cluster_keeps_entry() {
+    Queue q;
+    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 1000));
+    assert(!q.on_write_rsp(kTrv, 0x0006, 0x31));
+    assert(q.pending(kTrv) == 1);
+}
+
+static void test_write_rsp_ignores_non_write_entry() {
+    Queue q;
+    // A held Tuya setData: frame control 0x01 is cluster-specific, and its byte 1 (0x00) is the sequence number
+    // asked for below, so only the frame type keeps it.
+    assert(q.hold(kTrv, "schedule_monday", false, 1, 0xEF00, kTuyaSet, sizeof(kTuyaSet), 1000));
+    assert(!q.on_write_rsp(kTrv, 0xEF00, 0x00));
+    // A held query has no frame to match.
+    assert(q.hold(kTrv, "#query", true, 1, 0xEF00, nullptr, 0, 1000));
+    assert(!q.on_write_rsp(kTrv, 0xEF00, 0x00));
+    // A global frame that is not a write (Read Attributes, 0x00), and frames too short to hold a sequence number.
+    const std::uint8_t read_attr[5] = {0x00, 0x31, 0x00, 0x00, 0x00};
+    const std::uint8_t cut[2]       = {0x00, 0x31};
+    const std::uint8_t cut_mfg[4]   = {0x04, 0x5F, 0x11, 0x31};
+    assert(q.hold(kTrv, "read", false, 1, 0x0201, read_attr, sizeof(read_attr), 1000));
+    assert(q.hold(kTrv, "cut", false, 1, 0x0201, cut, sizeof(cut), 1000));
+    assert(q.hold(kTrv, "cut_mfg", false, 1, 0x0201, cut_mfg, sizeof(cut_mfg), 1000));
+    assert(!q.on_write_rsp(kTrv, 0x0201, 0x31));
+    assert(q.pending(kTrv) == 5);
+}
+
+static void test_write_rsp_manuf_specific_tsn() {
+    Queue q;
+    assert(q.hold(kTrv, "self_test", false, 1, 0xFCC0, kMfgWrite, sizeof(kMfgWrite), 1000));
+    assert(!q.on_write_rsp(kTrv, 0xFCC0, 0x5F));                     // the manufacturer code is not the sequence number
+    assert(!q.on_write_rsp(kTrv, 0xFCC0, 0x11));
+    assert(q.pending(kTrv) == 1);
+    assert(q.on_write_rsp(kTrv, 0xFCC0, 0x7A));
+    assert(q.pending(kTrv) == 0);
+}
+
+static void test_answered_write_not_resent_on_wake() {
+    Queue q;
+    Frame f{};
+    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 1000));
+    assert(q.on_write_rsp(kTrv, 0x0201, 0x31));
+    // The device wakes after the gap: the answered write is not due again.
+    assert(q.on_wake(kTrv, 0x12EC, 1000 + kMinGapMs + 1, none) == 0);
+    assert(!q.take_due(1000 + kMinGapMs + 1, f));
+    assert(q.pending(kTrv) == 0);
+}
+
 int main() {
     test_holdable();
     test_report_of_the_key_confirms();
@@ -131,6 +201,12 @@ int main() {
     test_latest_write_wins_and_devices_are_separate();
     test_full_queue_drops_the_oldest();
     test_refuses_what_does_not_fit();
+    test_write_rsp_drops_matching_entry();
+    test_write_rsp_other_tsn_keeps_entry();
+    test_write_rsp_other_cluster_keeps_entry();
+    test_write_rsp_ignores_non_write_entry();
+    test_write_rsp_manuf_specific_tsn();
+    test_answered_write_not_resent_on_wake();
     std::printf("wake_queue host tests: ok\n");
     return 0;
 }
