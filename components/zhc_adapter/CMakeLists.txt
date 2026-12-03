@@ -155,9 +155,9 @@ idf_component_register(
         esp_timer
         log
         freertos
+        zap_common   # zhc_adapter.h includes zcl_attribute.h; also ZAP_MAX_DEVICES (slot-table capacity)
     PRIV_REQUIRES
         metrics
-        zap_common   # ZAP_MAX_DEVICES — slot-table / runtime-store capacity
 )
 
 # Inherit the IDF defaults; add -Wall -Wextra for a bit more signal
