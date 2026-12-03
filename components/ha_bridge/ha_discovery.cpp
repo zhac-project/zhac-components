@@ -470,11 +470,46 @@ struct Writer {
         }
         if (e.is("text")) return finish(doc, set ? "text" : "sensor", e.name);
     }
+
+    // The hub's timers for one on/off gang, which the device's own exposes do not list (the hub keeps them):
+    // numbers to start one (`on_for`, `on_in`, `off_in`: minutes, 0 cancels; commands only) and the times they
+    // fire (`on_at`, `off_at`: a timestamp, "" or "unknown" otherwise). `gang` is "state" or "state_<label>";
+    // the keys carry the same suffix (`on_for`, `on_for_l2`). The state topics are per key, like every entity's.
+    void timers(const char* gang) {
+        if (strncmp(gang, "state", 5) != 0 || (gang[5] != '\0' && gang[5] != '_')) return;
+        const char* suffix = gang + 5;   // "" or "_<label>"
+        static constexpr struct { const char* prefix; bool number; } kTimers[] = {
+            {"on_for", true}, {"on_in", true}, {"off_in", true}, {"on_at", false}, {"off_at", false}};
+        for (const auto& t : kTimers) {
+            char key[ATTR_KEY_MAX], label[48], topic[160];
+            if (snprintf(key, sizeof(key), "%s%s", t.prefix, suffix) >= static_cast<int>(sizeof(key))) continue;
+            humanize(key, label, sizeof(label));
+            JsonDocument doc;
+            base(doc, key, label);
+            if (t.number) {
+                topic_of(topic, sizeof(topic), key, true);
+                doc["command_topic"]        = topic;
+                doc["min"]                  = 0;
+                doc["max"]                  = 1440;
+                doc["step"]                 = 1;
+                doc["unit_of_measurement"]  = "min";
+                doc["mode"]                 = "box";
+                finish(doc, "number", key);
+            } else {
+                topic_of(topic, sizeof(topic), key, false);
+                doc["state_topic"]    = topic;
+                doc["device_class"]   = "timestamp";
+                doc["value_template"] = "{{ value if value not in ['', 'unknown', None] else None }}";
+                finish(doc, "sensor", key);
+            }
+        }
+    }
 };
 
 }  // namespace
 
-int build_device(const Device& d, const Context& c, EmitFn emit, void* user, bool* passive_out) {
+int build_device(const Device& d, const Context& c, EmitFn emit, void* user, bool* passive_out,
+                 const char (*timer_gangs)[ATTR_KEY_MAX], size_t n_timer_gangs) {
     if (passive_out) *passive_out = false;
     JsonDocument in;
     if (!d.exposes || deserializeJson(in, d.exposes) || !in.is<JsonArrayConst>()) return -1;
@@ -582,6 +617,8 @@ int build_device(const Device& d, const Context& c, EmitFn emit, void* user, boo
         if (ex[i].used || !ex[i].publishes()) continue;
         w.one(ex[i]);
     }
+    // After the exposes, so the 64-expose cap above never takes a timer entity.
+    if (timer_gangs) for (size_t i = 0; i < n_timer_gangs; i++) w.timers(timer_gangs[i]);
     return w.count;
 }
 

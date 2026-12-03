@@ -35,7 +35,8 @@ static bool g_passive = false;
 static int build(const char* name, const char* vendor, const char* model, const char* exposes,
                  uint64_t ieee = 0x00158D0007A1B2C3ULL, bool battery = false) {
     g_out.clear();
-    return ha::build_device({ieee, name, vendor, model, exposes, battery}, kCtx, collect, nullptr, &g_passive);
+    return ha::build_device({ieee, name, vendor, model, exposes, battery}, kCtx, collect, nullptr, &g_passive,
+                            nullptr, 0);
 }
 static bool has(JsonArrayConst a, const char* v) {
     for (JsonVariantConst x : a) if (x.is<const char*>() && std::string(x.as<const char*>()) == v) return true;
@@ -507,6 +508,98 @@ static void test_device_triggers() {
     CHECK(count_component("device_automation") == 0);
 }
 
+// Device timers: five entities per on/off gang, beside the exposes' own.
+static int build_timers(const char* exposes, const char (*gangs)[ATTR_KEY_MAX], size_t n) {
+    g_out.clear();
+    return ha::build_device({0x00158D0007A1B2C3ULL, "plug", "", "", exposes, false}, kCtx, collect, nullptr, nullptr,
+                            gangs, n);
+}
+static const char* kPlug = R"([{"name":"state","type":"binary","access":7}])";
+
+static void test_timer_entities_single_gang() {
+    char gangs[1][ATTR_KEY_MAX] = {"state"};   // non-const, as zhac_adapter_onoff_gangs fills it
+    CHECK(build_timers(kPlug, gangs, 1) == 6);   // the switch + five
+    CHECK(count_component("number") == 3 && count_component("sensor") == 2 && count_component("switch") == 1);
+
+    for (const char* k : {"on_for", "on_in", "off_in"}) {
+        const Entity* n = get((std::string("zhac_00158d0007a1b2c3_") + k).c_str());
+        CHECK(n && n->component == "number");
+        CHECK(n && n->topic == std::string("homeassistant/number/zhac_00158d0007a1b2c3_") + k + "/config");
+        CHECK(n && n->cfg["min"].as<int>() == 0 && n->cfg["max"].as<int>() == 1440 && n->cfg["step"].as<int>() == 1);
+        CHECK(n && std::string(n->cfg["unit_of_measurement"]) == "min");
+        CHECK(n && std::string(n->cfg["mode"]) == "box");
+        CHECK(n && std::string(n->cfg["command_topic"]) == std::string("zhac/devices/00158D0007A1B2C3/") + k + "/set");
+        CHECK(n && n->cfg["state_topic"].isNull());   // commands only: the hub keeps no value to show
+        CHECK(n && std::string(n->cfg["availability"][1]["topic"]) == "zhac/devices/00158D0007A1B2C3/availability");
+        CHECK(n && std::string(n->cfg["device"]["identifiers"][0]) == "zhac_00158d0007a1b2c3");
+    }
+    const Entity* on_for = get("zhac_00158d0007a1b2c3_on_for");
+    const Entity* off_in = get("zhac_00158d0007a1b2c3_off_in");
+    CHECK(on_for && std::string(on_for->cfg["name"]) == "On for");
+    CHECK(off_in && std::string(off_in->cfg["name"]) == "Off in");
+
+    for (const char* k : {"on_at", "off_at"}) {
+        const Entity* s = get((std::string("zhac_00158d0007a1b2c3_") + k).c_str());
+        CHECK(s && s->component == "sensor");
+        CHECK(s && std::string(s->cfg["device_class"]) == "timestamp");
+        CHECK(s && std::string(s->cfg["state_topic"]) == std::string("zhac/devices/00158D0007A1B2C3/") + k);
+        CHECK(s && s->cfg["command_topic"].isNull());
+        // The hub says "" or "unknown" for an idle timer or an unknown clock: HA reads None as unknown.
+        CHECK(s && std::string(s->cfg["value_template"]) ==
+                       "{{ value if value not in ['', 'unknown', None] else None }}");
+    }
+    const Entity* on_at = get("zhac_00158d0007a1b2c3_on_at");
+    CHECK(on_at && std::string(on_at->cfg["name"]) == "On at");
+}
+
+static void test_timer_entities_suffix() {
+    char gangs[2][ATTR_KEY_MAX] = {"state_l2", "state_left"};
+    CHECK(build_timers(R"([{"name":"state_l2","type":"binary","access":7}])", gangs, 1) == 6);
+    for (const char* k : {"on_for_l2", "on_in_l2", "off_in_l2", "on_at_l2", "off_at_l2"})
+        CHECK(get((std::string("zhac_00158d0007a1b2c3_") + k).c_str()));
+    CHECK(!get("zhac_00158d0007a1b2c3_on_for"));   // a labelled gang has no bare names
+    const Entity* n = get("zhac_00158d0007a1b2c3_off_in_l2");
+    CHECK(n && std::string(n->cfg["command_topic"]) == "zhac/devices/00158D0007A1B2C3/off_in_l2/set");
+    const Entity* s = get("zhac_00158d0007a1b2c3_on_at_l2");
+    CHECK(s && std::string(s->cfg["state_topic"]) == "zhac/devices/00158D0007A1B2C3/on_at_l2");
+    CHECK(s && std::string(s->cfg["name"]) == "On at l2");
+
+    // Two gangs: ten entities, no clash.
+    CHECK(build_timers("[]", gangs, 2) == 10);
+    CHECK(get("zhac_00158d0007a1b2c3_off_at_left") && get("zhac_00158d0007a1b2c3_off_at_l2"));
+}
+
+static void test_timer_entities_beyond_cap() {
+    // 70 read-only exposes: the 64-expose cap drops the last six, the timers come on top.
+    std::string ex = "[";
+    for (int i = 0; i < 70; i++) {
+        char one[96];
+        std::snprintf(one, sizeof(one), "%s{\"name\":\"m%02d\",\"type\":\"numeric\",\"access\":1}", i ? "," : "", i);
+        ex += one;
+    }
+    ex += "]";
+    char gangs[1][ATTR_KEY_MAX] = {"state"};
+    CHECK(build_timers(ex.c_str(), gangs, 1) == 64 + 5);
+    CHECK(get("zhac_00158d0007a1b2c3_m63") && !get("zhac_00158d0007a1b2c3_m64"));
+    CHECK(count_component("number") == 3);
+    CHECK(get("zhac_00158d0007a1b2c3_on_for") && get("zhac_00158d0007a1b2c3_off_at"));
+}
+
+static void test_no_gangs_no_entities() {
+    char gangs[1][ATTR_KEY_MAX] = {"state"};
+    CHECK(build_timers(kPlug, nullptr, 0) == 1);
+    CHECK(build_timers(kPlug, gangs, 0) == 1);   // a list with a count of 0 is none
+    CHECK(count_component("number") == 0 && !get("zhac_00158d0007a1b2c3_on_for") && !get("zhac_00158d0007a1b2c3_on_at"));
+    CHECK(build("plug", "", "", kPlug) == 1);   // the plain call, as before
+
+    // Not a gang key: nothing, and no read past a short key.
+    char bad[3][ATTR_KEY_MAX] = {"foo", "st", "statement"};
+    CHECK(build_timers(kPlug, bad, 3) == 1);
+    CHECK(count_component("number") == 0);
+    // Exposes that are no JSON array: -1, no timers.
+    CHECK(build_timers("{}", gangs, 1) == -1 && g_out.empty());
+}
+
 // Home Assistant shows origin.support_url as the integration's support link: it must lead to the repo that takes
 // ZHAC's issues (zhac-docs), not to an archived one.
 static void test_support_url() {
@@ -527,6 +620,10 @@ int main() {
     test_topics_and_payloads();
     test_retain();
     test_device_triggers();
+    test_timer_entities_single_gang();
+    test_timer_entities_suffix();
+    test_timer_entities_beyond_cap();
+    test_no_gangs_no_entities();
     test_support_url();
     if (g_fail) { std::printf("%d check(s) failed\n", g_fail); return 1; }
     std::printf("ha_discovery: all checks passed\n");
