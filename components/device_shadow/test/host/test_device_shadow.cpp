@@ -1059,6 +1059,35 @@ int main() {
         g_fake_now = 0;
     }
 
+    // ── G21b the timers' read keys are not saved: their deadline lives in the timer store ──
+    {
+        printf("\nG21b persistence: on_at / off_at (and per-gang on_at_l2 ...) stay out of the blob\n");
+        nvs_stub_reset();
+        g_fake_now = T0;
+        const uint64_t P = 0x0FA2ULL;
+        ZapDevice pd{};
+        pd.ieee_addr = P;
+        ZclAttribute pa[1]{};
+        zcl_attr_set_int(&pa[0], "state", 1, VAL_BOOL);
+        device_shadow_process(&pd, pa, 1);
+        device_shadow_update_optimistic_str(P, "on_at", "2026-12-03T10:00:00Z");
+        device_shadow_update_optimistic_str(P, "off_at", "2026-12-03T11:00:00Z");
+        device_shadow_update_optimistic_str(P, "on_at_l2", "2026-12-03T12:00:00Z");
+        device_shadow_update_optimistic_str(P, "off_at_l2", "2026-12-03T13:00:00Z");
+        device_shadow_update_optimistic_str(P, "off_at_x", "2026-12-03T14:00:00Z");   // a longer key with the prefix
+        device_shadow_update_optimistic_str(P, "off_ate", "kept");                    // not the prefix: saved
+        ShadowAttr o{};
+        CHECK(device_shadow_get_attr(P, "on_at", &o) && device_shadow_get_attr(P, "off_at_l2", &o),
+              "the timer keys are in the live shadow");
+        device_shadow_flush_now();
+        CHECK(read_attr_blob(P, "state", &o) && o.int_val == 1, "state is still saved");
+        CHECK(read_attr_blob(P, "off_ate", &o), "a key that only starts like off_at is saved");
+        CHECK(!read_attr_blob(P, "on_at", &o) && !read_attr_blob(P, "off_at", &o), "on_at / off_at are not saved");
+        CHECK(!read_attr_blob(P, "on_at_l2", &o) && !read_attr_blob(P, "off_at_l2", &o) &&
+              !read_attr_blob(P, "off_at_x", &o), "on_at_<gang> / off_at_<gang> are not saved");
+        g_fake_now = 0;
+    }
+
     // ── G22 a keypad's code goes out with its press and is never kept ──────
     // Review 2026-10-24 ZR-06: fz_ias_ace_arm decodes the PIN a household
     // member typed as action_code, and it sat in the shadow (device.get) and in

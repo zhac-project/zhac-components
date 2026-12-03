@@ -22,6 +22,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "zcl_attribute.h"   // ATTR_KEY_MAX
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -282,6 +284,13 @@ size_t zhac_adapter_build_exposes_json(uint64_t ieee,
                                          const char* model_id,
                                          const char* manufacturer_name,
                                          char* buf, size_t cap);
+
+// The device's on/off gangs: the state keys of its switchable channels, in expose order ("state", or
+// "state_<label>" for each endpoint-map label; not state_all, a lamp or a buzzer). Writes up to `max`
+// keys into `out` and returns how many, 0 = none. The same lookup as the exposes above (definition,
+// supplement, Tuya datapoint synthesis); the hub's device timers and the UIs list these keys.
+size_t zhac_adapter_onoff_gangs(uint64_t ieee, const char* model_id, const char* manufacturer_name,
+                                char (*out)[ATTR_KEY_MAX], size_t max);
 
 // A device on the hub itself (the Hub I/O pins) has no definition: this hook
 // writes its exposes array. It returns 0 for every other ieee, and the lookup

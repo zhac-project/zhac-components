@@ -28,6 +28,7 @@
 #include "readback_queue.hpp" // attribute reads a converter asks for after its command
 #include "def_memo.hpp"   // remembered registry lookups (model, manufacturer) -> def
 #include "tuya_mcu.hpp"   // answers to a Tuya MCU's time / gateway-status requests
+#include "onoff_gangs.hpp" // which exposes are switchable channels (device timers)
 
 #include "metrics/metrics_macros.h"
 
@@ -1269,6 +1270,25 @@ extern "C" bool zhac_adapter_resolve_labels(const char* model_id,
 static zhac_local_exposes_fn s_local_exposes = nullptr;
 extern "C" void zhac_adapter_set_local_exposes_fn(zhac_local_exposes_fn fn) { s_local_exposes = fn; }
 
+// A Tuya datapoint-map definition without an expose table: derive one from the map. The names point into
+// `labels`, so keep both buffers while reading `out`. 0 = no map (or no memory).
+static std::size_t synth_tuya_exposes(const zhc::PreparedDefinition* def, std::unique_ptr<zhc::Expose[]>& out,
+                                      std::unique_ptr<const char*[]>& labels) {
+    const zhc::tuya::TuyaDatapointMap* map = nullptr;
+    for (std::uint8_t i = 0; def && i < def->from_zigbee_count && !map; i++) {
+        const zhc::FzConverter* fz = def->from_zigbee[i];
+        if (fz && fz->family == zhc::FrameFamily::TuyaDp && fz->user_config &&
+            fz->fn.tuya_fn == &zhc::tuya::fz_tuya_datapoints)
+            map = static_cast<const zhc::tuya::TuyaDatapointMap*>(fz->user_config);
+    }
+    if (!map) return 0;
+    constexpr std::size_t kMaxSynth = 64, kMaxLabels = 192;
+    out.reset(new (std::nothrow) zhc::Expose[kMaxSynth]);
+    labels.reset(new (std::nothrow) const char*[kMaxLabels]);
+    if (!out || !labels) return 0;
+    return zhc::tuya::exposes_from_dp_map(*map, out.get(), kMaxSynth, labels.get(), kMaxLabels);
+}
+
 extern "C" size_t zhac_adapter_build_exposes_json(uint64_t ieee,
                                                     const char* model_id,
                                                     const char* manufacturer_name,
@@ -1288,21 +1308,7 @@ extern "C" size_t zhac_adapter_build_exposes_json(uint64_t ieee,
     std::unique_ptr<const char*[]> synth_labels;
     std::size_t synth_n = 0;
     if (!have_primary && !have_supplement) {
-        const zhc::tuya::TuyaDatapointMap* map = nullptr;
-        for (std::uint8_t i = 0; def && i < def->from_zigbee_count && !map; i++) {
-            const zhc::FzConverter* fz = def->from_zigbee[i];
-            if (fz && fz->family == zhc::FrameFamily::TuyaDp && fz->user_config &&
-                fz->fn.tuya_fn == &zhc::tuya::fz_tuya_datapoints)
-                map = static_cast<const zhc::tuya::TuyaDatapointMap*>(fz->user_config);
-        }
-        if (map) {
-            constexpr std::size_t kMaxSynth = 64, kMaxLabels = 192;
-            synth.reset(new (std::nothrow) zhc::Expose[kMaxSynth]);
-            synth_labels.reset(new (std::nothrow) const char*[kMaxLabels]);
-            if (synth && synth_labels)
-                synth_n = zhc::tuya::exposes_from_dp_map(*map, synth.get(), kMaxSynth,
-                                                         synth_labels.get(), kMaxLabels);
-        }
+        synth_n = synth_tuya_exposes(def, synth, synth_labels);
         if (!synth_n) {
             // Still emit a valid empty array so the UI has a consistent
             // shape (`[]`) instead of `undefined`.
@@ -1447,6 +1453,33 @@ extern "C" size_t zhac_adapter_build_exposes_json(uint64_t ieee,
     if (pos + 1 >= cap) return 0;   // truncated
     buf[pos] = '\0';
     return pos;
+}
+
+// The on/off gangs of a device (onoff_gangs.hpp): the same definition, supplement and Tuya datapoint
+// synthesis as the exposes above, so the keys here are rows of that list. Hub I/O and the other local
+// devices have no definition and no gangs (their outputs are pins, not state_*).
+extern "C" size_t zhac_adapter_onoff_gangs(uint64_t ieee, const char* model_id, const char* manufacturer_name,
+                                           char (*out)[ATTR_KEY_MAX], size_t max) {
+    if (!out || !max) return 0;
+    const zhc::PreparedDefinition* def = resolve_definition(ieee, model_id, manufacturer_name);
+    if (!def) return 0;
+    const zhc::PreparedDefinition* supp = resolve_supplement(ieee, model_id, manufacturer_name, def);
+    const bool have_primary    = def->exposes && def->exposes_count > 0;
+    const bool have_supplement = supp && supp->exposes && supp->exposes_count > 0;
+    std::unique_ptr<zhc::Expose[]> synth;
+    std::unique_ptr<const char*[]> synth_labels;
+    const std::size_t synth_n =
+        (have_primary || have_supplement) ? 0 : synth_tuya_exposes(def, synth, synth_labels);
+    // The labels route a command to its endpoint (zhac_adapter_send_*), whichever list the row came from.
+    const zhc::EndpointLabel* labels = def->endpoint_map;
+    const std::size_t label_n = labels ? def->endpoint_map_count : 0;
+    std::size_t n = 0;
+    if (have_primary)
+        n = zhac_gangs::append_onoff_gangs(def->exposes, def->exposes_count, labels, label_n, out, n, max);
+    n = zhac_gangs::append_onoff_gangs(synth.get(), synth_n, labels, label_n, out, n, max);
+    if (have_supplement)
+        n = zhac_gangs::append_onoff_gangs(supp->exposes, supp->exposes_count, labels, label_n, out, n, max);
+    return n;
 }
 
 // Last unsolicited mcuSyncTime per forceTimeUpdates device (tuya_mcu.hpp). Touched only from decode_frame, which

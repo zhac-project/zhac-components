@@ -184,8 +184,12 @@ static DeviceShadowEntry* find_entry(uint64_t ieee);   // fwd — used by persis
 // Keys a restore does not need, which change with every frame: _last_seen (the
 // device store keeps last_seen) and linkquality. Saving them made every blob
 // differ from the one on flash, so each device was rewritten every 5 min.
+// Also the device timers' read keys on_at / off_at (and on_at_<gang> / off_at_<gang>):
+// the deadline lives in the timer store, and a restart must not show a stale one.
 static bool persisted_key(const char* key) {
-    return strncmp(key, KEY_LAST_SEEN, ATTR_KEY_MAX) != 0 && strncmp(key, "linkquality", ATTR_KEY_MAX) != 0;
+    if (strncmp(key, KEY_LAST_SEEN, ATTR_KEY_MAX) == 0 || strncmp(key, "linkquality", ATTR_KEY_MAX) == 0) return false;
+    if (strncmp(key, "on_at", ATTR_KEY_MAX) == 0 || strncmp(key, "off_at", ATTR_KEY_MAX) == 0) return false;
+    return strncmp(key, "on_at_", 6) != 0 && strncmp(key, "off_at_", 7) != 0;
 }
 
 // Serialize [ShadowBlobHdr][attrs] into `buf` (capacity must be at least

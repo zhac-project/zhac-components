@@ -68,6 +68,16 @@ target_include_directories(adapter_glue_host_test PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/../../src
     ${CMAKE_CURRENT_SOURCE_DIR}/../../include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../zap_common/include   # zhc_adapter.h: ATTR_KEY_MAX
     ${EZHC_INCLUDE})
 target_compile_options(adapter_glue_host_test PRIVATE -Wall -Wextra -Werror)
 add_test(NAME adapter_glue COMMAND adapter_glue_host_test)
+
+# The on/off gang selection (src/onoff_gangs.hpp): pure, over embedded-zhc's Expose / EndpointLabel types.
+add_executable(onoff_gangs_host_test test_onoff_gangs.cpp)
+target_include_directories(onoff_gangs_host_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../src
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../zap_common/include
+    ${EZHC_INCLUDE})
+target_compile_options(onoff_gangs_host_test PRIVATE -Wall -Wextra -Werror)
+add_test(NAME onoff_gangs COMMAND onoff_gangs_host_test)
