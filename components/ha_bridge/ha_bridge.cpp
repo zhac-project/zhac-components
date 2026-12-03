@@ -20,7 +20,7 @@
 #include "freertos/task.h"
 #include "mqtt_gw.h"
 #include "nvs.h"
-#include "zcl_attribute.h"   // kZclSecretKeys
+#include "zcl_attribute.h"   // zcl_attr_key_is_secret, zcl_attr_key_is_timer_read
 #include "zhac_task.h"   // zhac_task_create: PSRAM stacks only where flash access is safe
 
 static const char* TAG = "ha_bridge";
@@ -472,9 +472,7 @@ void ha_bridge_publish_state(uint64_t ieee, const char* key, const char* value_j
     // Heard from, also while the broker is away (else a long outage would publish every battery device offline at
     // the reconnect): the bridge task notices a timed-out device is back. A device timer's on_at / off_at
     // (on_at_<gang>, off_at_<gang>) is the hub's own news, not the device's.
-    const bool timer = !strcmp(key, "on_at") || !strcmp(key, "off_at") || !strncmp(key, "on_at_", 6) ||
-                       !strncmp(key, "off_at_", 7);
-    if (Published* s = timer ? nullptr : slot_for(ieee, false)) s->last_seen_s = now_s();
+    if (Published* s = zcl_attr_key_is_timer_read(key) ? nullptr : slot_for(ieee, false)) s->last_seen_s = now_s();
     if (!mqtt_gw_is_connected()) return;
     publish_value(ieee, key, value_json);
 }

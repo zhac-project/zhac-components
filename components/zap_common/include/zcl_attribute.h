@@ -68,6 +68,14 @@ inline bool zcl_attr_key_is_secret(const char* key) {
     return false;
 }
 
+// The device timers' read keys on_at / off_at and on_at_<gang> / off_at_<gang>: the hub's own news, not the
+// device's (no heard-from), and never persisted (the deadline lives in the timer store).
+inline bool zcl_attr_key_is_timer_read(const char* key) {
+    if (!key) return false;
+    return std::strncmp(key, "on_at", ATTR_KEY_MAX) == 0 || std::strncmp(key, "off_at", ATTR_KEY_MAX) == 0 ||
+           std::strncmp(key, "on_at_", 6) == 0 || std::strncmp(key, "off_at_", 7) == 0;
+}
+
 // Defense in depth — packed-struct rearrangements that preserve sizeof
 // would silently shift the union and corrupt every NVS-loaded blob
 // (SHA-F11). These fail the build the moment the layout drifts.

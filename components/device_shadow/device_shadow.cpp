@@ -188,8 +188,7 @@ static DeviceShadowEntry* find_entry(uint64_t ieee);   // fwd — used by persis
 // the deadline lives in the timer store, and a restart must not show a stale one.
 static bool persisted_key(const char* key) {
     if (strncmp(key, KEY_LAST_SEEN, ATTR_KEY_MAX) == 0 || strncmp(key, "linkquality", ATTR_KEY_MAX) == 0) return false;
-    if (strncmp(key, "on_at", ATTR_KEY_MAX) == 0 || strncmp(key, "off_at", ATTR_KEY_MAX) == 0) return false;
-    return strncmp(key, "on_at_", 6) != 0 && strncmp(key, "off_at_", 7) != 0;
+    return !zcl_attr_key_is_timer_read(key);
 }
 
 // Serialize [ShadowBlobHdr][attrs] into `buf` (capacity must be at least

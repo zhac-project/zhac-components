@@ -16,6 +16,7 @@
 
 #include <cstring>
 #include <cstdio>
+#include <initializer_list>
 
 static int s_failures = 0;
 #define CHECK(cond, msg) do {                                         \
@@ -93,6 +94,15 @@ int main() {
         zcl_attr_set_float(&a, "temperature", 26.5f);
         CHECK(a.val_type == VAL_FLOAT, "float: val_type is VAL_FLOAT (not VAL_INT)");
         CHECK(a.int_val == 2650, "float: 26.5 stored as int_val 2650 (x100)");
+    }
+
+    // ── 9. Device timers' read keys: on_at / off_at, on_at_<gang> / off_at_<gang> ──
+    {
+        for (const char* k : {"on_at", "off_at", "on_at_l1", "off_at_left"})
+            CHECK(zcl_attr_key_is_timer_read(k), k);
+        for (const char* k : {"on_attr", "off_attr", "on_for", "off_in_l1", "state", "", "on_a"})
+            CHECK(!zcl_attr_key_is_timer_read(k), "not a timer read key");
+        CHECK(!zcl_attr_key_is_timer_read(nullptr), "timer read: null key is none");
     }
 
     printf("\n%s — %d failure(s)\n", s_failures ? "FAILED" : "ALL PASS",
