@@ -45,16 +45,52 @@ static void test_pattern_without_a_label_is_not_a_gang() {
     const Expose ex[] = {bin("state_l1"), bin("state_all"), bin("state_led_1"), bin("state_buzzer")};
     char out[8][ATTR_KEY_MAX];
     assert(gangs(ex, kL123, out, 8) == 1 && std::strcmp(out[0], "state_l1") == 0);
-    // No endpoint map at all: only a bare `state` can be a gang.
-    assert(gangs(ex, out, 8) == 0);
+    // No endpoint map (a Tuya datapoint map): state_l<digits> is a gang by its name, the others still are not.
+    assert(gangs(ex, out, 8) == 1 && std::strcmp(out[0], "state_l1") == 0);
 }
 
 static void test_label_must_match_whole_suffix() {
-    const zhc::EndpointLabel labels[] = {{"left_up", 1}, {"l1", 2}};
-    const Expose ex[] = {bin("state_left_up"), bin("state_left"), bin("state_l10"), bin("state_l1x"), bin("state_l1")};
+    const zhc::EndpointLabel labels[] = {{"left", 1}, {"l1", 2}};
+    const Expose ex[] = {bin("state_left"), bin("state_lef"), bin("state_l10"), bin("state_l1x"), bin("state_l1"), bin("state_l2")};
+    char out[8][ATTR_KEY_MAX];
+    // With an endpoint map the labels decide: state_l2 is a gang by name only where there is no map.
+    assert(gangs(ex, labels, out, 8) == 2);
+    assert(std::strcmp(out[0], "state_left") == 0 && std::strcmp(out[1], "state_l1") == 0);
+}
+
+static void test_multiword_label_excluded() {
+    // The send path routes on the text after the last '_' ("up"), so a label with an '_' never reaches its
+    // endpoint: state_left_up is not a gang, whatever the map says. A one-word label and the bare state are.
+    const zhc::EndpointLabel labels[] = {{"left_up", 1}, {"left_down", 2}, {"l1", 3}};
+    const Expose ex[] = {bin("state"), bin("state_left_up"), bin("state_left_down"), bin("state_up"), bin("state_l1")};
     char out[8][ATTR_KEY_MAX];
     assert(gangs(ex, labels, out, 8) == 2);
-    assert(std::strcmp(out[0], "state_left_up") == 0 && std::strcmp(out[1], "state_l1") == 0);
+    assert(std::strcmp(out[0], "state") == 0 && std::strcmp(out[1], "state_l1") == 0);
+}
+
+static void test_dp_map_multi_gang() {
+    // A Tuya datapoint map has no endpoint map; its gangs are the full keys state_l1.. the map routes.
+    const Expose ex[] = {bin("state_l1"), bin("state_l2"), bin("state_l3"), bin("state_l24"), num("power")};
+    char out[8][ATTR_KEY_MAX];
+    assert(gangs(ex, out, 8) == 4);
+    assert(std::strcmp(out[0], "state_l1") == 0 && std::strcmp(out[1], "state_l2") == 0 &&
+           std::strcmp(out[2], "state_l3") == 0 && std::strcmp(out[3], "state_l24") == 0);
+    // A read-only channel (a status DP) is not a gang here either.
+    const Expose ro[] = {bin("state_l1", Access::State), bin("state_l2")};
+    assert(gangs(ro, out, 8) == 1 && std::strcmp(out[0], "state_l2") == 0);
+}
+
+static void test_dp_map_state_all_excluded() {
+    const Expose ex[] = {bin("state_l1"), bin("state_all"), bin("state_l2"), bin("state_led_1"), bin("state_buzzer")};
+    char out[8][ATTR_KEY_MAX];
+    assert(gangs(ex, out, 8) == 2 && std::strcmp(out[0], "state_l1") == 0 && std::strcmp(out[1], "state_l2") == 0);
+}
+
+static void test_dp_map_state_lx_non_digit_excluded() {
+    const Expose ex[] = {bin("state_lamp"), bin("state_l"), bin("state_lx"), bin("state_l1x"), bin("state_l_1"), bin("state_L1"),
+                         bin("state_l7")};
+    char out[8][ATTR_KEY_MAX];
+    assert(gangs(ex, out, 8) == 1 && std::strcmp(out[0], "state_l7") == 0);
 }
 
 static void test_read_only_and_enum_state_excluded() {
@@ -100,6 +136,10 @@ int main() {
     test_labelled_gangs_in_expose_order();
     test_pattern_without_a_label_is_not_a_gang();
     test_label_must_match_whole_suffix();
+    test_multiword_label_excluded();
+    test_dp_map_multi_gang();
+    test_dp_map_state_all_excluded();
+    test_dp_map_state_lx_non_digit_excluded();
     test_read_only_and_enum_state_excluded();
     test_max_is_respected();
     test_append_skips_names_already_taken();
