@@ -24,6 +24,8 @@ const char* device_cmd_result_str(DevCmdResult r) {
         case DEVCMD_RADIO:        return "radio refused";
         case DEVCMD_BAD_COLOUR:   return "colour must be #rrggbb, not black";
         case DEVCMD_LOCAL:        return "hub I/O device: change its pins in Settings > I/O";
+        case DEVCMD_TIMER_ORDER:  return "Turn-off time is before turn-on time";
+        case DEVCMD_TIMER_FULL:   return "Too many timers";
     }
     return "failed";
 }
@@ -108,6 +110,8 @@ void mirror_brightness_step(uint64_t ieee, bool onoff, int64_t delta) {
 
 static device_cmd_local_fn s_local = nullptr;
 void device_cmd_set_local_handler(device_cmd_local_fn fn) { s_local = fn; }
+static device_cmd_pre_fn s_pre = nullptr;
+void device_cmd_set_pre_hook(device_cmd_pre_fn fn) { s_pre = fn; }
 
 DevCmdResult device_cmd_set_attr(uint64_t ieee, uint8_t ep, const char* key, const DevCmdValue* v) {
     return device_cmd_set_attr_ex(ieee, ep, key, v, -1);
@@ -129,6 +133,13 @@ DevCmdResult device_cmd_set_attr_ex(uint64_t ieee, uint8_t ep, const char* key, 
     if (is_channel_suffix(hex_sfx) &&
         (v->kind != DEVCMD_STR || !is_hex_colour(v->s) || std::strcmp(v->s, "#000000") == 0))
         return DEVCMD_BAD_COLOUR;
+
+    // The hub's own keys (device timers) stop here. No lock is held, so the
+    // hook may call set_attr itself.
+    if (device_cmd_pre_fn pre = s_pre) {
+        DevCmdResult out = DEVCMD_OK;
+        if (pre(ieee, ep, key, v, &out)) return out;
+    }
 
     // Copy what the send needs under the pool lock, then let go of it: the
     // radio dispatch blocks, and device reports must not wait on it.

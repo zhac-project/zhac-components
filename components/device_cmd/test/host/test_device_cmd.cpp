@@ -454,6 +454,63 @@ int main() {
           stub_pool_has_device() && !stub_pool_removed_flag() && g_store.deletes == 0 && g_store.leave_reqs == 0,
           "local device: soft and hard remove refused, nothing touched");
 
+    // ── pre-hook: the hub consumes its own keys (timers) before the pool lookup and the radio ──
+    CHECK(std::strcmp(device_cmd_result_str(DEVCMD_TIMER_ORDER), "Turn-off time is before turn-on time") == 0 &&
+          std::strcmp(device_cmd_result_str(DEVCMD_TIMER_FULL), "Too many timers") == 0,
+          "result_str_timer: the two timer results have their words");
+    {
+        static int g_pre_calls; static uint64_t g_pre_ieee; static uint8_t g_pre_ep; static char g_pre_key[32];
+        static DevCmdValue g_pre_v; static bool g_pre_take; static DevCmdResult g_pre_out;
+        static int g_pre_lock_depth;
+        g_pre_calls = 0; g_pre_take = true; g_pre_out = DEVCMD_TIMER_FULL;
+        device_cmd_set_pre_hook([](uint64_t ieee, uint8_t ep, const char* key, const DevCmdValue* hv, DevCmdResult* out) {
+            g_pre_calls++; g_pre_ieee = ieee; g_pre_ep = ep; std::snprintf(g_pre_key, sizeof g_pre_key, "%s", key);
+            g_pre_v = *hv; g_pre_lock_depth = g_send.lock_depth; *out = g_pre_out; return g_pre_take; });
+
+        arm(); v = device_cmd_int(5);
+        CHECK(device_cmd_set_attr(IEEE, 0, "on_for", &v) == DEVCMD_TIMER_FULL && g_pre_calls == 1 && g_send.calls == 0 &&
+              g_shadow.writes == 0 && g_shadow.text_writes == 0 && g_shadow.str_writes == 0,
+              "pre_hook_consumes: true returns *out; nothing is sent or mirrored");
+        CHECK(g_pre_ieee == IEEE && std::strcmp(g_pre_key, "on_for") == 0 && g_pre_v.kind == DEVCMD_INT && g_pre_v.i == 5,
+              "pre_hook_consumes: the hook gets the ieee, key and value");
+        CHECK(g_pre_lock_depth == 0, "pre_hook_consumes: no pool lock is held while the hook runs (it may re-enter set_attr)");
+        g_pre_out = DEVCMD_OK;
+        arm(); v = device_cmd_int(5);
+        CHECK(device_cmd_set_attr(IEEE, 0, "on_for", &v) == DEVCMD_OK && g_send.calls == 0, "pre_hook_consumes: a consumed write can answer OK");
+
+        // consumed before the pool lookup: an unknown device is the hook's business
+        stub_reset(); stub_pool_clear(); g_pre_calls = 0; g_pre_out = DEVCMD_TIMER_ORDER;
+        CHECK(device_cmd_set_attr(IEEE, 0, "off_in", &v) == DEVCMD_TIMER_ORDER && g_pre_calls == 1,
+              "pre_hook_consumes: runs before the pool lookup");
+
+        // false: the hook only observes, the write goes on as before
+        g_pre_take = false; g_pre_calls = 0;
+        arm(); v = device_cmd_bool(true);
+        CHECK(device_cmd_set_attr(IEEE, 0, "state", &v) == DEVCMD_OK && g_pre_calls == 1 && g_send.calls == 1 &&
+              std::strcmp(g_send.kind, "bool") == 0 && g_shadow.writes == 1,
+              "pre_hook_passes_through: false continues to the radio and the shadow");
+
+        // the endpoint is forwarded as the caller gave it (0 stays 0, it is not the device's default)
+        g_pre_calls = 0; arm();
+        device_cmd_set_attr(IEEE, 3, "state", &v);
+        CHECK(g_pre_ep == 3 && g_send.ep == 3, "pre_hook_sees_ep: ep 3 is forwarded unchanged");
+        arm();
+        device_cmd_set_attr(IEEE, 0, "state", &v);
+        CHECK(g_pre_ep == 0 && g_send.ep == 2, "pre_hook_sees_ep: ep 0 is forwarded as 0, not resolved");
+
+        // refused arguments never reach the hook
+        g_pre_calls = 0; g_pre_take = true; arm(); v = device_cmd_str("orange");
+        CHECK(device_cmd_set_attr(IEEE, 0, "color_hex", &v) == DEVCMD_BAD_COLOUR &&
+              device_cmd_set_attr(IEEE, 0, "", &v) == DEVCMD_BAD_ARGS && g_pre_calls == 0,
+              "pre_hook: the argument checks run first");
+
+        // nullptr clears it
+        device_cmd_set_pre_hook(nullptr);
+        arm(); v = device_cmd_bool(true); g_pre_calls = 0;
+        CHECK(device_cmd_set_attr(IEEE, 0, "state", &v) == DEVCMD_OK && g_pre_calls == 0 && g_send.calls == 1,
+              "pre_hook: nullptr clears it");
+    }
+
     if (g_fail) { std::printf("%d check(s) failed\n", g_fail); return 1; }
     std::printf("device_cmd contract: all checks passed\n");
     return 0;

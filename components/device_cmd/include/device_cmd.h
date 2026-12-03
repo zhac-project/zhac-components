@@ -27,6 +27,8 @@
 //     the converter's memory;
 //   * a color_hex that is not "#rrggbb", or is black, is refused as
 //     DEVCMD_BAD_COLOUR before anything is sent or stored;
+//   * a key the hub owns itself (device timers) is taken by the pre-hook
+//     (device_cmd_set_pre_hook) after those checks and before the pool lookup;
 //   * a command that is no state (the move / step family: brightness_move,
 //     color_temp_step, hue_move, ...) is sent and never stored, so the shadow
 //     grows no attribute for it; brightness_step / brightness_step_onoff
@@ -67,6 +69,8 @@ typedef enum {
     DEVCMD_RADIO,          // the radio refused (permit join)
     DEVCMD_BAD_COLOUR,     // color_hex that is not "#rrggbb", or is black (set_attr)
     DEVCMD_LOCAL,          // remove: a device on the hub itself (Hub I/O) goes with its pin config
+    DEVCMD_TIMER_ORDER,    // device timers: the turn-off time is before the turn-on time
+    DEVCMD_TIMER_FULL,     // device timers: no room for one more timer
 } DevCmdResult;
 
 // The words every transport answers with. Stable: the web UI and the docs use them.
@@ -92,6 +96,18 @@ DevCmdResult device_cmd_set_attr_ex(uint64_t ieee, uint8_t ep, const char* key, 
 // the pin and publishes the value itself. None registered: DEVCMD_NO_CONVERTER.
 typedef DevCmdResult (*device_cmd_local_fn)(uint64_t ieee, const char* key, const DevCmdValue* v);
 void device_cmd_set_local_handler(device_cmd_local_fn fn);
+
+// The hub owns some write keys itself (device timers: `on_for` and the like):
+// they never reach the radio. Called by set_attr_ex after its argument checks
+// and before the pool lookup, with the caller's `ep` as given (0 = unresolved).
+// Return true to consume the write: set_attr_ex answers `*out` and sends and
+// mirrors nothing. Return false to let it go on as before (the hook may only
+// look). No device_cmd lock is held while it runs, so a hook may call
+// device_cmd_set_attr again (the timers send ON that way). It runs on the
+// caller's task. `fn` nullptr clears it. Register once at boot.
+typedef bool (*device_cmd_pre_fn)(uint64_t ieee, uint8_t ep, const char* key,
+                                  const DevCmdValue* v, DevCmdResult* out);
+void device_cmd_set_pre_hook(device_cmd_pre_fn fn);
 
 static inline DevCmdValue device_cmd_bool(bool b)         { DevCmdValue v = {DEVCMD_BOOL, b, 0, 0.0, 0}; return v; }
 static inline DevCmdValue device_cmd_int(int64_t i)       { DevCmdValue v = {DEVCMD_INT, false, i, 0.0, 0}; return v; }
