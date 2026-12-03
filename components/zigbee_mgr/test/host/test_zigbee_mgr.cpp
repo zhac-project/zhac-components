@@ -740,6 +740,20 @@ int main() {
         report(kBatIeee, "local_temperature", 4 /*Float*/, 0, 0, -5.05f, false, nullptr);
         CHECK(device_shadow_get_attr(kBatIeee, "local_temperature", &sa) && sa.int_val == -505,
               "float -5.05 is stored as -505");
+
+        // A manual re-interview forgets the cached rows. An interviewed device
+        // takes task_interview's rejoin fast path, which never reaches
+        // do_interview's clear, so a key its definition no longer reports
+        // (BHT-002 `state`, now `system_mode`) would otherwise stay forever.
+        report(kBatIeee, "state", 1 /*Bool*/, 0, 0, 0.0f, true, nullptr);
+        CHECK(device_shadow_get_attr(kBatIeee, "state", &sa), "state row cached before re-interview");
+        CHECK(zigbee_interview_trigger(kBatIeee), "re-interview accepted for a pooled device");
+        CHECK(!device_shadow_get_attr(kBatIeee, "state", &sa) &&
+                  !device_shadow_get_attr(kBatIeee, "local_temperature", &sa),
+              "re-interview clears the cached rows");
+        CHECK(zigbee_pool_snapshot(kBatIeee, &snap) && snap.battery_pct == 100,
+              "and keeps the device record");
+        zigbee_interview_flush_join_queue();
     }
 
     // ── G13: meter-poll device source (zhc_shadow_bridge) ───────────────

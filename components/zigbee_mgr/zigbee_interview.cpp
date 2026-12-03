@@ -879,6 +879,13 @@ bool zigbee_interview_trigger(uint64_t ieee) {
         ESP_LOGW(TAG, "interview_trigger: queue full for 0x%016llx", (unsigned long long)ieee);
         return false;
     }
+    // A re-interview starts from a clean slate. An interviewed device takes
+    // task_interview's rejoin fast path, which never reaches do_interview's
+    // clear, so a key its definition no longer reports (BHT-002 `state`, now
+    // `system_mode`) would stay cached, and read by rules, forever. The
+    // opportunistic retry of a FAILED interview lands here too; do_interview
+    // clears that one on rejoin anyway.
+    device_shadow_clear_attrs(ieee);
     ESP_LOGI(TAG, "interview_trigger: queued 0x%016llx nwk=0x%04x",
              (unsigned long long)ieee, nwk);
     return true;

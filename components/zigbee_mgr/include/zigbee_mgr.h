@@ -58,7 +58,8 @@ bool zigbee_zdo_unbind(uint16_t src_nwk, uint64_t src_ieee, uint8_t src_ep,
 // Send ZDO_MGMT_LEAVE_REQ to remove a device from the network.
 bool zigbee_leave_req(uint16_t nwk_addr, uint64_t ieee);
 
-// Re-run the full interview sequence for a device already in the pool.
+// Re-run the full interview sequence for a device already in the pool, and
+// forget its cached attribute rows (they come back as the device reports).
 // Returns true if the request was accepted (device exists + queued); false
 // on unknown device or full queue. Callers should propagate the bool —
 // callers used to assume scheduling always succeeded (CODEX §7).
