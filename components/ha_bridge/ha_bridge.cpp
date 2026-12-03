@@ -237,7 +237,7 @@ void publish_device(const HaDeviceSnapshot& d, void*) {
     new (col) Collect();
     bool passive = false;
     const int n = ha::build_device({d.ieee, d.name, d.vendor, d.model, d.exposes, d.battery_powered},
-                                   ctx, emit_config, col, &passive, nullptr, 0);
+                                   ctx, emit_config, col, &passive, d.timer_gangs, d.n_timer_gangs);
     if (n < 0) ESP_LOGW(TAG, "0x%016llx: exposes are not a JSON array", (unsigned long long)d.ieee);
     if (col->full) ESP_LOGW(TAG, "0x%016llx: more discovery topics than fit in 8 KB -- the rest stay in Home Assistant "
                                  "after the device is removed", (unsigned long long)d.ieee);
@@ -470,8 +470,11 @@ void ha_bridge_device_online(uint64_t ieee, bool online) {
 void ha_bridge_publish_state(uint64_t ieee, const char* key, const char* value_json) {
     if (!s_enabled || !key || !value_json || key[0] == '_') return;
     // Heard from, also while the broker is away (else a long outage would publish every battery device offline at
-    // the reconnect): the bridge task notices a timed-out device is back.
-    if (Published* s = slot_for(ieee, false)) s->last_seen_s = now_s();
+    // the reconnect): the bridge task notices a timed-out device is back. A device timer's on_at / off_at
+    // (on_at_<gang>, off_at_<gang>) is the hub's own news, not the device's.
+    const bool timer = !strcmp(key, "on_at") || !strcmp(key, "off_at") || !strncmp(key, "on_at_", 6) ||
+                       !strncmp(key, "off_at_", 7);
+    if (Published* s = timer ? nullptr : slot_for(ieee, false)) s->last_seen_s = now_s();
     if (!mqtt_gw_is_connected()) return;
     publish_value(ieee, key, value_json);
 }

@@ -29,6 +29,10 @@ struct HaDeviceSnapshot {
                                    // after 48 h of silence
     bool        offline;           // mains: did not answer its availability ping
                                    // (zhac_adapter_device_offline)
+    // The on/off gangs the hub keeps timers for ("state", "state_<label>"); each gets the timer
+    // entities (ha::build_device). Null / 0: none.
+    const char (*timer_gangs)[ATTR_KEY_MAX] = nullptr;
+    size_t      n_timer_gangs = 0;
 };
 using HaDeviceCb = void (*)(const HaDeviceSnapshot& dev, void* ctx);
 

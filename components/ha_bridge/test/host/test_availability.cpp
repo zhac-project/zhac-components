@@ -138,6 +138,14 @@ int main() {
     expect("a battery device's report while the broker is away restarts its clock",
            took() == "B2=online;" && !sensor.offline && sensor.last_seen_s == g_now);
 
+    // Device timers (SDD ruling R14): on_at / off_at are the hub's own news, so they never count as heard from.
+    const uint32_t heard = sensor.last_seen_s;
+    g_now += 1000;
+    for (const char* k : {"on_at", "off_at", "on_at_l1", "off_at_left"}) ha_bridge_publish_state(0xB2, k, "\"\"");
+    expect("a timer's on_at / off_at keeps the device's silence clock", sensor.last_seen_s == heard);
+    ha_bridge_publish_state(0xB2, "on_attr", "1");   // not a timer key: only the exact name or its _<gang> form
+    expect("  any other key restarts it", sensor.last_seen_s == g_now);
+
     std::printf("%s\n", g_fail ? "FAILED" : "OK");
     return g_fail ? 1 : 0;
 }
