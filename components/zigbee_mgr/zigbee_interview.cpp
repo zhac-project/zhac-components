@@ -33,7 +33,7 @@ static uint64_t le64(const uint8_t* p) {
     return v;
 }
 
-struct JoinEvent { uint64_t ieee; uint16_t nwk; };
+struct JoinEvent { uint64_t ieee; uint16_t nwk; bool reread; };   // reread: zigbee_descriptors_reread_queue
 static QueueHandle_t     s_join_queue = nullptr;
 static SemaphoreHandle_t s_rsp_sem  = nullptr;
 static MtFrame           s_rsp_frame;
@@ -256,6 +256,103 @@ static bool interview_read_basic(ZapDevice* dev, uint16_t nwk) {
     return false;
 }
 
+// ZDO_ACTIVE_EP_REQ to `nwk`: its endpoints into eps[0..8), the count into *n.
+// False = no answer.
+static bool znp_active_ep(uint16_t nwk, uint8_t* eps, uint8_t* n) {
+    uint8_t pl[4];
+    pl[0] = nwk & 0xFF; pl[1] = (nwk >> 8) & 0xFF;
+    pl[2] = pl[0]; pl[3] = pl[1];
+    MtFrame req{};
+    req.cmd0 = MT_SREQ(ZNP_ZDO); req.cmd1 = 0x05;
+    req.payload = pl; req.payload_len = 4;
+    MtFrame rsp{};
+    if (!znp_sreq_retry(req, rsp, 2000, 3) || !wait_rsp(0x85, nwk, 3000) || s_rsp_frame.payload_len < 6)
+        return false;
+    // §4 (FINDINGS.md, :311 SEC): the claimed endpoint count
+    // (payload[5]) was stored as endpoint_count while the memcpy
+    // separately clamped to the bytes actually present. On a
+    // truncated ACTIVE_EP_RSP (claimed N but fewer than N endpoint
+    // bytes on the wire) the trailing ep_list[] entries stayed
+    // UNINITIALISED stack garbage yet were reported as real device
+    // endpoints (then probed via SIMPLE_DESC, registered in the
+    // adapter). Clamp the count to bytes-present (and to 8) BEFORE
+    // anything consumes it, so endpoint_count never exceeds the
+    // bytes we actually copied.
+    const uint8_t claimed   = s_rsp_frame.payload[5];
+    const uint16_t avail    = (s_rsp_frame.payload_len > 6)
+                                ? (s_rsp_frame.payload_len - 6) : 0;
+    uint8_t safe_count = claimed;
+    if (safe_count > 8)     safe_count = 8;
+    if (safe_count > avail) safe_count = static_cast<uint8_t>(avail);
+    *n = safe_count;
+    if (safe_count) memcpy(eps, s_rsp_frame.payload + 6, safe_count);
+    if (safe_count != claimed) {
+        ESP_LOGW(TAG, "ACTIVE_EP_RSP claimed %u eps but only %u bytes "
+                      "present nwk=0x%04x — clamped to %u",
+                 claimed, (unsigned)avail, nwk, safe_count);
+    }
+    return true;
+}
+
+// ZDO_SIMPLE_DESC_REQ to `nwk` for endpoint `ep`, parsed into *out (lists
+// clamped to ZAP_CLUSTERS_PER_EP). False = no answer.
+static bool znp_simple_desc(uint16_t nwk, uint8_t ep, ZdoSimpleDesc* out) {
+    uint8_t pl[5];
+    pl[0] = nwk & 0xFF; pl[1] = (nwk >> 8) & 0xFF;
+    pl[2] = pl[0]; pl[3] = pl[1];
+    pl[4] = ep;
+    MtFrame req{};
+    req.cmd0 = MT_SREQ(ZNP_ZDO); req.cmd1 = 0x04;
+    req.payload = pl; req.payload_len = 5;
+    MtFrame rsp{};
+    if (!znp_sreq_retry(req, rsp, 2000, 3) || !wait_rsp(0x84, nwk, 3000)) return false;
+
+    const uint8_t* p = s_rsp_frame.payload;
+    // TI Z-Stack SIMPLE_DESC_RSP payload (MT spec):
+    //   [0..1] SrcAddr LE
+    //   [2]    Status
+    //   [3..4] NWKAddrOfInterest LE
+    //   [5]    Length (of SimpleDesc that follows)
+    //   [6]    Endpoint
+    //   [7..8] AppProfileId LE
+    //   [9..10] AppDeviceId LE
+    //   [11]   AppDevVer/reserved (nibble/nibble)
+    //   [12]   NumInClusters
+    //   [13..13+2N-1] InClusterList (LE)
+    //   [13+2N] NumOutClusters
+    //   [13+2N+1 .. 13+2N+2M] OutClusterList (LE)
+    constexpr uint8_t kInCntOff   = 12;
+    constexpr uint8_t kInListOff  = 13;
+    if (s_rsp_frame.payload_len < kInCntOff + 1) return false;
+    *out = ZdoSimpleDesc{};
+    out->profile_id = le16(p + 7);
+    out->device_id  = le16(p + 9);
+    const uint8_t in_cnt = p[kInCntOff];
+    for (uint8_t c = 0; c < in_cnt && c < ZAP_CLUSTERS_PER_EP; c++) {
+        if (kInListOff + c * 2 + 1 >= s_rsp_frame.payload_len) break;
+        out->in[c] = le16(p + kInListOff + c * 2);
+        out->n_in  = c + 1;
+    }
+    // §4 (FINDINGS.md, :375 SEC): out_off was computed as a uint8_t, so
+    // for an in-cluster count ≥ 122 the expression 13 + in_cnt*2 wraps
+    // past 255 (e.g. in_cnt=122 → 257 → 1) and the out-cluster list is
+    // parsed from the WRONG offset (back inside the in-cluster bytes).
+    // in_cnt is attacker-influenced wire data, so use size_t math and an
+    // explicit bound against the actual frame length.
+    const size_t out_off = static_cast<size_t>(kInListOff) +
+                           static_cast<size_t>(in_cnt) * 2u;
+    if (out_off < s_rsp_frame.payload_len) {
+        uint8_t out_cnt = p[out_off];
+        for (uint8_t c = 0; c < out_cnt && c < ZAP_CLUSTERS_PER_EP; c++) {
+            const size_t byte_off = out_off + 1u + static_cast<size_t>(c) * 2u;
+            if (byte_off + 1 >= s_rsp_frame.payload_len) break;
+            out->out[c] = le16(p + byte_off);
+            out->n_out  = c + 1;
+        }
+    }
+    return true;
+}
+
 // Returns true on success, false if a ZDO step failed (caller may retry).
 static bool do_interview(uint64_t ieee, uint16_t nwk) {
     // Find-or-create + initial state writes under one lock. Without the
@@ -328,46 +425,10 @@ static bool do_interview(uint64_t ieee, uint16_t nwk) {
     // ever arrives via the wake-triggered retry path.
     uint8_t ep_list[8];
     uint8_t ep_count = 0;
-    {
-        uint8_t pl[4];
-        pl[0] = nwk & 0xFF; pl[1] = (nwk >> 8) & 0xFF;
-        pl[2] = pl[0]; pl[3] = pl[1];
-        MtFrame req{};
-        req.cmd0 = MT_SREQ(ZNP_ZDO); req.cmd1 = 0x05;
-        req.payload = pl; req.payload_len = 4;
-        MtFrame rsp{};
-        bool zdo_ok = znp_sreq_retry(req, rsp, 2000, 3) &&
-                      wait_rsp(0x85, nwk, 3000) &&
-                      s_rsp_frame.payload_len >= 6;
-        if (zdo_ok) {
-            // §4 (FINDINGS.md, :311 SEC): the claimed endpoint count
-            // (payload[5]) was stored as endpoint_count while the memcpy
-            // separately clamped to the bytes actually present. On a
-            // truncated ACTIVE_EP_RSP (claimed N but fewer than N endpoint
-            // bytes on the wire) the trailing ep_list[] entries stayed
-            // UNINITIALISED stack garbage yet were reported as real device
-            // endpoints (then probed via SIMPLE_DESC, registered in the
-            // adapter). Clamp the count to bytes-present (and to 8) BEFORE
-            // anything consumes it, so endpoint_count never exceeds the
-            // bytes we actually copied.
-            const uint8_t claimed   = s_rsp_frame.payload[5];
-            const uint16_t avail    = (s_rsp_frame.payload_len > 6)
-                                        ? (s_rsp_frame.payload_len - 6) : 0;
-            uint8_t safe_count = claimed;
-            if (safe_count > 8)     safe_count = 8;
-            if (safe_count > avail) safe_count = static_cast<uint8_t>(avail);
-            ep_count = safe_count;
-            if (ep_count) memcpy(ep_list, s_rsp_frame.payload + 6, ep_count);
-            if (ep_count != claimed) {
-                ESP_LOGW(TAG, "ACTIVE_EP_RSP claimed %u eps but only %u bytes "
-                              "present nwk=0x%04x — clamped to %u",
-                         claimed, (unsigned)avail, nwk, ep_count);
-            }
-        } else {
-            ESP_LOGW(TAG, "ZDO_ACTIVE_EP_REQ failed nwk=0x%04x — assuming ep=1 (sleepy device fallback)", nwk);
-            ep_list[0] = 1;
-            ep_count = 1;
-        }
+    if (!znp_active_ep(nwk, ep_list, &ep_count)) {
+        ESP_LOGW(TAG, "ZDO_ACTIVE_EP_REQ failed nwk=0x%04x — assuming ep=1 (sleepy device fallback)", nwk);
+        ep_list[0] = 1;
+        ep_count = 1;
     }
 
     work.endpoint_count = ep_count;
@@ -380,80 +441,19 @@ static bool do_interview(uint64_t ieee, uint16_t nwk) {
 
     // 3. ZDO_SIMPLE_DESC_REQ for each endpoint
     for (uint8_t e = 0; e < ep_count && e < 8; e++) {
-        uint8_t pl[5];
-        pl[0] = nwk & 0xFF; pl[1] = (nwk >> 8) & 0xFF;
-        pl[2] = pl[0]; pl[3] = pl[1];
-        pl[4] = ep_list[e];
-        MtFrame req{};
-        req.cmd0 = MT_SREQ(ZNP_ZDO); req.cmd1 = 0x04;
-        req.payload = pl; req.payload_len = 5;
-        MtFrame rsp{};
-        if (!znp_sreq_retry(req, rsp, 2000, 3) || !wait_rsp(0x84, nwk, 3000)) continue;
-
-        const uint8_t* p = s_rsp_frame.payload;
-        // TI Z-Stack SIMPLE_DESC_RSP payload (MT spec):
-        //   [0..1] SrcAddr LE
-        //   [2]    Status
-        //   [3..4] NWKAddrOfInterest LE
-        //   [5]    Length (of SimpleDesc that follows)
-        //   [6]    Endpoint
-        //   [7..8] AppProfileId LE
-        //   [9..10] AppDeviceId LE
-        //   [11]   AppDevVer/reserved (nibble/nibble)
-        //   [12]   NumInClusters
-        //   [13..13+2N-1] InClusterList (LE)
-        //   [13+2N] NumOutClusters
-        //   [13+2N+1 .. 13+2N+2M] OutClusterList (LE)
-        constexpr uint8_t kInCntOff   = 12;
-        constexpr uint8_t kInListOff  = 13;
-        if (s_rsp_frame.payload_len < kInCntOff + 1) continue;
-        const uint16_t profile_id = le16(p + 7);
-        const uint16_t device_id  = le16(p + 9);
-        const uint8_t  in_cnt     = p[kInCntOff];
+        ZdoSimpleDesc sd{};
+        if (!znp_simple_desc(nwk, ep_list[e], &sd)) continue;
         // Zero the slot first so stale positions from a previous device
         // (pool slot recycled on rejoin) don't leak into the fallback.
         for (uint8_t c = 0; c < ZAP_CLUSTERS_PER_EP; c++) {
-            work.clusters[e][c]     = 0;
-            work.clusters_out[e][c] = 0;
-        }
-        uint8_t parsed_in = 0;
-        for (uint8_t c = 0; c < in_cnt && c < ZAP_CLUSTERS_PER_EP; c++) {
-            if (kInListOff + c * 2 + 1 >= s_rsp_frame.payload_len) break;
-            work.clusters[e][c] = le16(p + kInListOff + c * 2);
-            parsed_in = c + 1;
-        }
-        // §4 (FINDINGS.md, :375 SEC): out_off was computed as a uint8_t, so
-        // for an in-cluster count ≥ 122 the expression 13 + in_cnt*2 wraps
-        // past 255 (e.g. in_cnt=122 → 257 → 1) and the out-cluster list is
-        // parsed from the WRONG offset (back inside the in-cluster bytes).
-        // in_cnt is attacker-influenced wire data, so use size_t math and an
-        // explicit bound against the actual frame length.
-        const size_t out_off = static_cast<size_t>(kInListOff) +
-                               static_cast<size_t>(in_cnt) * 2u;
-        uint8_t parsed_out = 0;
-        if (out_off < s_rsp_frame.payload_len) {
-            uint8_t out_cnt = p[out_off];
-            for (uint8_t c = 0; c < out_cnt && c < ZAP_CLUSTERS_PER_EP; c++) {
-                const size_t byte_off = out_off + 1u + static_cast<size_t>(c) * 2u;
-                if (byte_off + 1 >= s_rsp_frame.payload_len) break;
-                work.clusters_out[e][c] = le16(p + byte_off);
-                parsed_out = c + 1;
-            }
+            work.clusters[e][c]     = c < sd.n_in  ? sd.in[c]  : 0;
+            work.clusters_out[e][c] = c < sd.n_out ? sd.out[c] : 0;
         }
         // Feed the cluster list into zhc_adapter so devices without a
         // library match get a cluster-aware fallback definition
-        // (generic exposes + reports + initial reads). Copy through an
-        // aligned local so we don't hand out pointers into the packed
-        // ZapDevice struct (-Werror=address-of-packed-member).
-        uint16_t in_copy[ZAP_CLUSTERS_PER_EP];
-        uint16_t out_copy[ZAP_CLUSTERS_PER_EP];
-        for (uint8_t c = 0; c < parsed_in;  ++c) in_copy[c]  = work.clusters[e][c];
-        for (uint8_t c = 0; c < parsed_out; ++c) out_copy[c] = work.clusters_out[e][c];
-        zhac_adapter_register_endpoint(ieee,
-                                        ep_list[e],
-                                        profile_id, device_id,
-                                        in_copy,  parsed_in,
-                                        out_copy, parsed_out);
+        // (generic exposes + reports + initial reads).
+        zhac_adapter_register_endpoint(ieee, ep_list[e], sd.profile_id, sd.device_id,
+                                        sd.in, sd.n_in, sd.out, sd.n_out);
     }
 
     // 4. Read Basic cluster attributes (modelIdentifier + manufacturerName).
@@ -598,6 +598,14 @@ static void task_interview(void*) {
     JoinEvent ev;
     for (;;) {
         if (xQueueReceive(s_join_queue, &ev, portMAX_DELAY) != pdTRUE) continue;
+
+        // An endpoint-0 row's descriptor re-read: only the missing ZDO
+        // descriptors, no interview, no rejoin fast path, no shadow clear.
+        if (ev.reread) {
+            static constexpr ZdoDescriptorOps kZnpZdo{znp_active_ep, znp_simple_desc};
+            zigbee_descriptors_reread_run(ev.ieee, kZnpZdo);
+            continue;
+        }
 
         // Rejoin fast-path: if the pool already has a fully-interviewed
         // record for this IEEE, skip the ZDO dance. Otherwise the second
@@ -811,6 +819,7 @@ static void on_tc_dev_ind(const MtFrame& f) {
     if (cleared_removed) {
         ESP_LOGI(TAG, "Rejoin clears ZAP_DEV_REMOVED ieee=0x%016llx",
                  (unsigned long long)ev.ieee);
+        zigbee_descriptors_reread_reset(ev.ieee);   // paired again: re-reads may be asked afresh
     }
     // Rejoin is itself a wake signal — kicks task_interview if it's
     // currently sleeping between attempts for this device.
@@ -857,6 +866,16 @@ void zigbee_interview_flush_join_queue() {
     size_t dropped = 0;
     while (xQueueReceive(s_join_queue, &tmp, 0) == pdTRUE) dropped++;
     if (dropped) ESP_LOGW(TAG, "reinit: flushed %u stale join events", (unsigned)dropped);
+}
+
+// A descriptor re-read on the interview task (zigbee_configure_queue.h). Sent at
+// once: this backend has no wake queue for ZDO requests; each one retries for
+// about nine seconds (znp_sreq_retry + wait_rsp).
+bool zigbee_descriptors_reread_queue(uint64_t ieee) {
+    ZapDevice d{};
+    if (!s_join_queue || !zigbee_pool_snapshot(ieee, &d)) return false;
+    const JoinEvent ev{ieee, d.nwk_addr, true};
+    return xQueueSend(s_join_queue, &ev, 0) == pdTRUE;
 }
 
 bool zigbee_interview_trigger(uint64_t ieee) {
