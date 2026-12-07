@@ -5,9 +5,8 @@
 // on_in, off_in) hang off a gang, and the web UI and Home Assistant discovery list the same keys.
 //
 // A gang is a binary expose with set access named `state` (the first endpoint, or the only channel), or
-//   * with an endpoint map: `state_<label>` where <label> is one of the map's labels (state_l1). A label
-//     with an '_' (left_up) is no gang: the send path routes on the text after the last '_', so the
-//     command would not reach its endpoint;
+//   * with an endpoint map: `state_<label>`, a key the send path routes to <label>'s endpoint (state_l1,
+//     state_left_up; match_endpoint_label below);
 //   * without one (a Tuya datapoint map): `state_l<digits>` (state_l1 .. state_l24), one full key the map
 //     routes.
 // What the pattern state_* also matches but is not a channel: state_all (one command for every gang),
@@ -15,17 +14,46 @@
 // or a lock's `state` is an enum, a sensor's is read-only: neither is a gang.
 //
 // Pure C++ over the library's Expose / EndpointLabel, no ESP-IDF, so it has a host test (test/host);
-// zhac_adapter_onoff_gangs does the definition lookup and calls it.
+// zhac_adapter_onoff_gangs does the definition lookup and calls it, dispatch_and_send routes by route_write.
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <string_view>
 
 #include "zcl_attribute.h"             // ATTR_KEY_MAX
-#include "zhc/runtime/definition.hpp"  // zhc::EndpointLabel
+#include "zhc/runtime/definition.hpp"  // zhc::EndpointLabel, zhc::PreparedDefinition
 #include "zhc/types.hpp"               // zhc::Expose
 
 namespace zhac_gangs {
+
+// The endpoint_map label `key` ends with, as `<base>_<label>`: the longest label L such that the key ends
+// with '_' + L after a non-empty base, as z2m matches the full endpoint name (state_R4_5 is R4_5's state, not
+// label 5's state_R4). Null for none.
+inline const zhc::EndpointLabel* match_endpoint_label(std::string_view key, const zhc::EndpointLabel* labels, std::size_t n) {
+    const zhc::EndpointLabel* best = nullptr;
+    std::size_t best_len = 0;
+    for (std::size_t i = 0; labels && i < n; i++) {
+        if (!labels[i].label) continue;
+        const std::string_view l(labels[i].label);
+        if (l.size() > best_len && key.size() > l.size() + 1 && key.ends_with(l) && key[key.size() - l.size() - 1] == '_') {
+            best = &labels[i];
+            best_len = l.size();
+        }
+    }
+    return best;
+}
+
+// Where the send path sends a write for `key`: a matched label's endpoint, with `key` cut to its base;
+// else the definition's default_endpoint, else `dst_ep` (the caller's).
+inline std::uint8_t route_write(std::string_view& key, const zhc::PreparedDefinition& def, std::uint8_t dst_ep) {
+    if (const auto* l = match_endpoint_label(key, def.endpoint_map, def.endpoint_map_count)) {
+        key.remove_suffix(std::strlen(l->label) + 1);
+        return l->endpoint;
+    }
+    return def.default_endpoint ? def.default_endpoint : dst_ep;
+}
 
 // state_l<digits>: the name of a datapoint-map channel.
 inline bool is_state_l_digits(const char* s) {
@@ -47,10 +75,8 @@ inline std::size_t append_onoff_gangs(const zhc::Expose* ex, std::size_t ex_n,
         if (std::strlen(name) >= ATTR_KEY_MAX) continue;
         bool gang = std::strcmp(name, "state") == 0;
         if (!gang && labels && label_n) {
-            if (std::strncmp(name, "state_", 6) == 0)
-                for (std::size_t j = 0; j < label_n && !gang; j++)
-                    gang = labels[j].label && !std::strchr(labels[j].label, '_') &&
-                           std::strcmp(name + 6, labels[j].label) == 0;
+            const zhc::EndpointLabel* l = match_endpoint_label(name, labels, label_n);
+            gang = l && std::strncmp(name, "state_", 6) == 0 && std::strcmp(name + 6, l->label) == 0;
         } else if (!gang) {
             gang = is_state_l_digits(name);
         }

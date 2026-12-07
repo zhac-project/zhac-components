@@ -2165,37 +2165,12 @@ bool dispatch_and_send(uint64_t ieee,
     ctx.transition_ds = transition_ds;
     ctx.state_text    = g_state_text ? &state_text_bridge : nullptr;
 
-    // Multi-endpoint Tz routing. If the def opts in via endpoint_map
-    // and `key` ends with `_<label>` matching a registered endpoint,
-    // strip the suffix and route the outbound frame to that endpoint
-    // instead of the caller-supplied `dst_ep`. Single-EP devices
-    // (default null map) keep their original key + dst_ep.
+    // Multi-endpoint Tz routing: `<key>_<label>` for a whole endpoint_map
+    // label (R4_5 too) goes to that endpoint as `<key>`; any other key to
+    // the def's default_endpoint (z2m's `endpoint:{default:N}`), else to
+    // the caller's dst_ep (onoff_gangs.hpp, host-tested).
     std::string_view dispatch_key(key);
-    std::uint8_t     target_ep = dst_ep;
-    bool             suffix_matched = false;
-    if (def->endpoint_map && def->endpoint_map_count > 0) {
-        const auto pos = dispatch_key.find_last_of('_');
-        if (pos != std::string_view::npos) {
-            const std::string_view suffix = dispatch_key.substr(pos + 1);
-            for (std::uint8_t i = 0; i < def->endpoint_map_count; ++i) {
-                const auto& lbl = def->endpoint_map[i];
-                const std::size_t lbl_len = std::strlen(lbl.label);
-                if (suffix.size() == lbl_len &&
-                    std::memcmp(suffix.data(), lbl.label, lbl_len) == 0) {
-                    dispatch_key   = dispatch_key.substr(0, pos);
-                    target_ep      = lbl.endpoint;
-                    suffix_matched = true;
-                    break;
-                }
-            }
-        }
-    }
-    // No endpoint_map suffix matched but the def declared a non-1
-    // default endpoint (z2m's `endpoint:{default:N}` shape) — route
-    // to that endpoint instead of the caller-supplied dst_ep.
-    if (!suffix_matched && def->default_endpoint != 0) {
-        target_ep = def->default_endpoint;
-    }
+    std::uint8_t     target_ep = zhac_gangs::route_write(dispatch_key, *def, dst_ep);
 
     std::uint8_t frame[64] = {};
     auto r = zhc::dispatch_to_zigbee(*def, dispatch_key, value, ctx,

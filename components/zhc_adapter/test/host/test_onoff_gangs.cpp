@@ -4,10 +4,12 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 #include "onoff_gangs.hpp"
 
 using zhac_gangs::append_onoff_gangs;
+using zhac_gangs::route_write;
 using zhc::Access;
 using zhc::Expose;
 using zhc::ExposeType;
@@ -58,14 +60,90 @@ static void test_label_must_match_whole_suffix() {
     assert(std::strcmp(out[0], "state_left") == 0 && std::strcmp(out[1], "state_l1") == 0);
 }
 
-static void test_multiword_label_excluded() {
-    // The send path routes on the text after the last '_' ("up"), so a label with an '_' never reaches its
-    // endpoint: state_left_up is not a gang, whatever the map says. A one-word label and the bare state are.
-    const zhc::EndpointLabel labels[] = {{"left_up", 1}, {"left_down", 2}, {"l1", 3}};
-    const Expose ex[] = {bin("state"), bin("state_left_up"), bin("state_left_down"), bin("state_up"), bin("state_l1")};
+static void test_multiword_label_is_a_gang() {
+    // The send path matches whole labels, so state_left_up reaches left_up's endpoint: a gang. state_up names
+    // no label (only the tail of one), and state_R4 is not R4_5.
+    const zhc::EndpointLabel labels[] = {{"left_up", 1}, {"left_down", 2}, {"l1", 3}, {"R4_5", 4}};
+    const Expose ex[] = {bin("state"), bin("state_left_up"), bin("state_left_down"), bin("state_up"), bin("state_l1"),
+                         bin("state_R4_5"), bin("state_R4"), bin("state_5")};
     char out[8][ATTR_KEY_MAX];
-    assert(gangs(ex, labels, out, 8) == 2);
-    assert(std::strcmp(out[0], "state") == 0 && std::strcmp(out[1], "state_l1") == 0);
+    assert(gangs(ex, labels, out, 8) == 5);
+    assert(std::strcmp(out[0], "state") == 0 && std::strcmp(out[1], "state_left_up") == 0 &&
+           std::strcmp(out[2], "state_left_down") == 0 && std::strcmp(out[3], "state_l1") == 0 &&
+           std::strcmp(out[4], "state_R4_5") == 0);
+    // Overlapping labels: state_x_l1 is x_l1's (a gang), not l1's state_x.
+    const zhc::EndpointLabel overlap[] = {{"l1", 1}, {"x_l1", 2}};
+    const Expose ox[] = {bin("state_x_l1"), bin("state_l1")};
+    assert(gangs(ox, overlap, out, 8) == 2);
+}
+
+// ── The send path: which endpoint a write for <key>_<label> goes to (route_write) ──
+
+static zhc::PreparedDefinition def_with(const zhc::EndpointLabel* labels, std::uint8_t n, std::uint8_t default_ep = 0) {
+    zhc::PreparedDefinition d{};
+    d.endpoint_map = labels;
+    d.endpoint_map_count = n;
+    d.default_endpoint = default_ep;
+    return d;
+}
+// The endpoint a write for `key` goes to, the caller having asked for endpoint 9; `base` gets the key the
+// converters see.
+static std::uint8_t route(const char* key, const zhc::PreparedDefinition& d, std::string* base) {
+    std::string_view k(key);
+    const std::uint8_t ep = route_write(k, d, 9);
+    *base = k;
+    return ep;
+}
+
+static void test_route_label_with_underscore() {
+    // z2m routes by the full endpoint name: state_R4_5 is R4_5's state, not label 5's state_R4.
+    const zhc::EndpointLabel labels[] = {{"l1", 1}, {"5", 5}, {"R4_5", 4}};
+    const auto d = def_with(labels, 3);
+    std::string base;
+    assert(route("state_R4_5", d, &base) == 4 && base == "state");
+    assert(route("power_on_behavior_R4_5", d, &base) == 4 && base == "power_on_behavior");
+    assert(route("state_5", d, &base) == 5 && base == "state");
+    // DIYRuZ R4_5's own labels.
+    const zhc::EndpointLabel diy[] = {{"bottom_left", 1}, {"bottom_right", 2}, {"top_left", 3}, {"top_right", 4}, {"center", 5}};
+    assert(route("state_top_left", def_with(diy, 5), &base) == 3 && base == "state");
+    assert(route("state_center", def_with(diy, 5), &base) == 5 && base == "state");
+}
+
+static void test_route_overlapping_labels_longest_wins() {
+    const zhc::EndpointLabel a[] = {{"l1", 1}, {"x_l1", 2}};
+    const zhc::EndpointLabel b[] = {{"x_l1", 2}, {"l1", 1}};   // the map's order does not matter
+    for (const auto& d : {def_with(a, 2), def_with(b, 2)}) {
+        std::string base;
+        assert(route("state_x_l1", d, &base) == 2 && base == "state");
+        assert(route("state_l1", d, &base) == 1 && base == "state");
+        assert(route("power_on_behavior_l1", d, &base) == 1 && base == "power_on_behavior");
+        assert(route("power_on_behavior_x_l1", d, &base) == 2 && base == "power_on_behavior");
+    }
+}
+
+static void test_route_unknown_suffix_falls_back() {
+    std::string base;
+    const auto d = def_with(kL123, 3);
+    assert(route("state_l9", d, &base) == 9 && base == "state_l9");   // the caller's endpoint, key untouched
+    assert(route("state", d, &base) == 9 && base == "state");
+    assert(route("xl1", d, &base) == 9 && base == "xl1");             // no '_' before the label
+    assert(route("_l1", d, &base) == 9 && base == "_l1");             // no key before the label
+    const auto dflt = def_with(kL123, 3, 7);
+    assert(route("state_l9", dflt, &base) == 7 && base == "state_l9");   // default_endpoint, as before
+    assert(route("state_l2", dflt, &base) == 2 && base == "state");       // a label wins over it
+    assert(route("state_l1", def_with(nullptr, 0, 0), &base) == 9 && base == "state_l1");   // no map
+    assert(route("state_l1", def_with(nullptr, 0, 6), &base) == 6 && base == "state_l1");
+    const zhc::EndpointLabel with_null[] = {{nullptr, 1}, {"l2", 2}};
+    assert(route("state_l2", def_with(with_null, 2), &base) == 2 && base == "state");
+}
+
+static void test_route_label_without_underscore_unchanged() {
+    std::string base;
+    const auto d = def_with(kL123, 3);
+    assert(route("state_l2", d, &base) == 2 && base == "state");
+    assert(route("brightness_l3", d, &base) == 3 && base == "brightness");
+    assert(route("power_on_behavior_l1", d, &base) == 1 && base == "power_on_behavior");
+    assert(route("state_led_1", d, &base) == 9 && base == "state_led_1");
 }
 
 static void test_dp_map_multi_gang() {
@@ -136,7 +214,11 @@ int main() {
     test_labelled_gangs_in_expose_order();
     test_pattern_without_a_label_is_not_a_gang();
     test_label_must_match_whole_suffix();
-    test_multiword_label_excluded();
+    test_route_label_with_underscore();
+    test_route_overlapping_labels_longest_wins();
+    test_route_unknown_suffix_falls_back();
+    test_route_label_without_underscore_unchanged();
+    test_multiword_label_is_a_gang();
     test_dp_map_multi_gang();
     test_dp_map_state_all_excluded();
     test_dp_map_state_lx_non_digit_excluded();
