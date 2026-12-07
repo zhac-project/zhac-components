@@ -122,7 +122,7 @@ extern "C" void zhc_shadow_update_cb(uint64_t ieee,
     // F6/F35 (FINDINGS.md): pool_find_by_ieee returns a raw pointer whose
     // array slot a concurrent swap-with-last pool_remove can relocate, so
     // copy under the lock. Only what is needed (review ZR-04: this runs on
-    // the radio task's stack): the identity, for the occupancy default; the
+    // the radio task's stack): the identity, for the occupancy / vibration defaults; the
     // shadow takes the IEEE.
     struct Ident { char model[sizeof(ZapDevice::model_id)]; char manuf[sizeof(ZapDevice::manufacturer_name)]; };
     Ident id;
@@ -186,6 +186,12 @@ extern "C" void zhc_shadow_update_cb(uint64_t ieee,
     if (std::strcmp(attr.key, "occupancy") == 0) {
         device_shadow_set_occupancy_default(
             ieee, zhac_adapter_occupancy_timeout_default(id.model, id.manuf));
+    }
+    // Likewise a sensor that reports vibration but never its end: its def's
+    // reset (z2m option vibration_timeout) before the report arms it.
+    if (std::strcmp(attr.key, "vibration") == 0) {
+        device_shadow_set_vibration_default(
+            ieee, zhac_adapter_vibration_timeout_default(id.model, id.manuf));
     }
     if (s_report.count != 0 && (s_report.ieee != ieee || s_report.count == kReportMax)) hand_over_report();
     s_report.ieee = ieee;

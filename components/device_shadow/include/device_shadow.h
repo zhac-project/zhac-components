@@ -96,6 +96,11 @@ struct DeviceShadowEntry {
     NoOccupancySince no_occ;
     TimerHandle_t    no_occ_timer;
     volatile bool    no_occ_pending;    // set by timer cb if queue full (fallback)
+    // runtime-only: vibration reset (z2m option vibration_timeout), the
+    // definition's interval (device_shadow_set_vibration_default).
+    TimerHandle_t    vibration_timer;
+    volatile bool    vibration_pending; // set by timer cb if queue full (fallback)
+    uint16_t         vibration_default_s;
     // runtime-only: the light's default transition in tenths of a second
     // (device_shadow_set_transition_ds); 0xFFFF = none. The firmware's device
     // options store keeps it and re-applies it at boot.
@@ -227,6 +232,15 @@ bool device_shadow_set_occupancy_default(uint64_t ieee, uint16_t timeout_s);
 // The interval in force for `ieee`: the user's choice, else the default above
 // (0 = none, or unknown device).
 uint16_t device_shadow_get_occupancy_timeout(uint64_t ieee);
+
+// Vibration reset of a sensor that reports vibration but never its end (z2m
+// option vibration_timeout): the shadow synthesizes vibration = false this many
+// seconds after the last vibration = true. `timeout_s` is the device
+// definition's value (0 = none); no user choice. RAM only: the decode path
+// (zhc_shadow_bridge) passes it with each vibration report. Creates the entry.
+bool device_shadow_set_vibration_default(uint64_t ieee, uint16_t timeout_s);
+// The vibration reset in force for `ieee` (0 = none, or unknown device).
+uint16_t device_shadow_get_vibration_timeout(uint64_t ieee);
 
 // The rule both of the above apply: the user's value once chosen (0 = never),
 // else `default_s`. For callers that hold a config and know the default.

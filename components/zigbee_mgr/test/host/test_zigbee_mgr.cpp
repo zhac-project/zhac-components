@@ -722,6 +722,19 @@ int main() {
         CHECK(device_shadow_get_occupancy_timeout(kPlainIeee) == 0,
               "a def without the option gets no interval (reports no-motion itself)");
 
+        // Vibration reset: a vibration report carries the matched def's
+        // vibration_timeout into the shadow (the stub adapter gives DJT11LM 90 s).
+        const uint64_t kVibIeee = 0x2222000000000016ULL;
+        ZapDevice* vib = pool_add();
+        vib->ieee_addr = kVibIeee;
+        vib->nwk_addr  = 0x2016;
+        std::snprintf(vib->model_id, sizeof(vib->model_id), "%s", "lumi.vibration.aq1");
+        report(kVibIeee, "vibration", 1 /*Bool*/, 0, 0, 0.0f, true, nullptr);
+        CHECK(device_shadow_get_vibration_timeout(kVibIeee) == 90,
+              "a vibration report passes the def's 90 s vibration_timeout to the shadow");
+        report(kPlainIeee, "vibration", 1 /*Bool*/, 0, 0, 0.0f, true, nullptr);
+        CHECK(device_shadow_get_vibration_timeout(kPlainIeee) == 0, "a def without the option gets none");
+
         // A raw `dp_<id>` the definition now decodes: zhc_adapter sends
         // ZHAC_SHADOW_KIND_REMOVE and the saved value goes.
         report(kBatIeee, "dp_20", 3 /*Int*/, 5, 0, 0.0f, false, nullptr);

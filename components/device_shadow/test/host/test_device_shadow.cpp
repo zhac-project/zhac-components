@@ -1188,6 +1188,38 @@ int main() {
         CHECK(device_shadow_get_transition_ds(T) == 0xFFFF, "another device is unaffected");
     }
 
+    // ── G25 vibration reset: the definition's vibration_timeout (z2m option) ──
+    {
+        printf("\nG25 vibration reset\n");
+        const uint64_t V = 0x00158D000A0B0C26ULL;
+        CHECK(device_shadow_get_vibration_timeout(V) == 0, "unknown device: 0");
+        CHECK(device_shadow_set_vibration_default(V, 90), "set_vibration_default creates the entry");
+        CHECK(device_shadow_get_vibration_timeout(V) == 90, "the definition's interval read back");
+        ZapDevice vd{};
+        vd.ieee_addr = V;
+        ZclAttribute va[1]{};
+        zcl_attr_set_int(&va[0], "vibration", 1, VAL_BOOL);
+        const int arms0 = g_stub_change_period_calls;
+        device_shadow_process(&vd, va, 1);
+        CHECK(g_stub_change_period_calls == arms0 + 1 && g_stub_last_period == pdMS_TO_TICKS(90000),
+              "vibration=1 arms the reset with the default (90 s)");
+        device_shadow_process(&vd, va, 1);
+        CHECK(g_stub_change_period_calls == arms0 + 2, "every vibration=1 restarts it");
+        zcl_attr_set_int(&va[0], "vibration", 0, VAL_BOOL);
+        device_shadow_process(&vd, va, 1);
+        CHECK(g_stub_change_period_calls == arms0 + 2, "vibration=0 does not arm it");
+
+        const uint64_t W = 0x00158D000A0B0C27ULL;   // a definition without the option
+        ZapDevice wd{};
+        wd.ieee_addr = W;
+        zcl_attr_set_int(&va[0], "vibration", 1, VAL_BOOL);
+        device_shadow_process(&wd, va, 1);
+        CHECK(g_stub_change_period_calls == arms0 + 2 && device_shadow_get_vibration_timeout(W) == 0,
+              "no default: no timer");
+        device_shadow_remove(V);
+        CHECK(device_shadow_get_vibration_timeout(V) == 0, "a hard remove forgets it");
+    }
+
     printf("\n%s — %d failure(s)\n", s_failures ? "FAILED" : "ALL PASS", s_failures);
     return s_failures ? 1 : 0;
 }

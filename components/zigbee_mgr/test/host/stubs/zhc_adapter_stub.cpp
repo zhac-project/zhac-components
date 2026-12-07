@@ -70,6 +70,10 @@ uint8_t zhac_adapter_power_source_override(const char*, const char*) { return 0;
 uint16_t zhac_adapter_occupancy_timeout_default(const char* model_id, const char*) {
     return (model_id && std::strcmp(model_id, "lumi.sensor_motion.aq2") == 0) ? 90 : 0;
 }
+// And one with a vibration reset (z2m vibration_timeout): DJT11LM, 90 s.
+uint16_t zhac_adapter_vibration_timeout_default(const char* model_id, const char*) {
+    return (model_id && std::strcmp(model_id, "lumi.vibration.aq1") == 0) ? 90 : 0;
+}
 
 bool zhac_adapter_try_decode(uint64_t, const char*, const char*, uint16_t,
                              uint16_t, uint8_t, uint8_t, const uint8_t*,
