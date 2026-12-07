@@ -21,7 +21,8 @@
 struct __attribute__((packed)) ShadowAttr {
     char     key[ATTR_KEY_MAX];   // 0-47    null-terminated attribute name
     uint8_t  val_type;            // 48      ValType
-    uint8_t  flags;               // 49      reserved (0)
+    uint8_t  flags;               // 49      bit 0: maybe cut (a 27-character key from the old firmware's
+                                  //         record, device_shadow.cpp); other bits 0
     uint16_t _pad;                // 50-51
     union {
         int32_t int_val;                // 52-55  when val_type==VAL_INT/BOOL

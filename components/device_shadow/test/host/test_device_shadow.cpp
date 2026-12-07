@@ -1618,6 +1618,37 @@ int main() {
         device_shadow_remove(H);
     }
 
+    // ── G29b late_load_drops_cut_key: the whole key arrived while the old record was held ──
+    // The late merge must not bring back the 27-character key the old firmware cut (review N3).
+    {
+        printf("\nG29b late_load_drops_cut_key\n");
+        nvs_stub_reset();
+        const uint64_t H = 0x00158D000A0B0C39ULL;
+        ShadowAttr saved[2] = { make_attr("local_temperature_calibrati", VAL_INT, -15, 0), make_attr("mode", VAL_INT, 2, 0) };
+        seed_attr_blob(H, saved, 2, false);   // the old 84-byte records
+        ZapDevice hd{};
+        hd.ieee_addr = H;
+        g_stub_spiram_fail = true;     // PSRAM is out at boot: the record does not load
+        device_shadow_restore_from_pool(&hd, 1);
+        g_stub_spiram_fail = false;
+        ZclAttribute full{};
+        zcl_attr_set_int(&full, "local_temperature_calibration", -20, VAL_INT);
+        device_shadow_process(&hd, &full, 1);   // the whole key, while the record is held
+        g_stub_ticks = pdMS_TO_TICKS(61000);
+        run_one_sweep();               // memory again: the record loads late and merges
+        g_stub_ticks = 0;
+        ShadowAttr o{};
+        CHECK(device_shadow_get_attr(H, "mode", &o) && o.int_val == 2, "fixture: the held record merged");
+        CHECK(!device_shadow_get_attr(H, "local_temperature_calibrati", &o) &&
+                  device_shadow_get_attr(H, "local_temperature_calibration", &o) && o.int_val == -20,
+              "the cut key does not come back beside the whole one");
+        device_shadow_flush_now();
+        CHECK(!read_attr_blob(H, "local_temperature_calibrati", &o) &&
+                  read_attr_blob(H, "local_temperature_calibration", &o) && read_attr_blob(H, "mode", &o),
+              "  nor in the record written after the merge");
+        device_shadow_remove(H);
+    }
+
     printf("\n%s — %d failure(s)\n", s_failures ? "FAILED" : "ALL PASS", s_failures);
     return s_failures ? 1 : 0;
 }

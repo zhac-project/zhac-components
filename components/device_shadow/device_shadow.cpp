@@ -84,6 +84,7 @@ static_assert(sizeof(ShadowAttrV1) == 84);
 // key it was cut from, which retires it (drop_cut_key). Kept in v2 records.
 static constexpr uint8_t SHADOW_ATTR_MAYBE_CUT = 0x01;
 static constexpr size_t  SHADOW_V1_KEY_CUT     = sizeof(ShadowAttrV1::key) - 1;   // 27
+static_assert(ATTR_KEY_MAX <= 128, "bit 7 of a v2 record's key-length byte is SHADOW_ATTR_MAYBE_CUT");
 // The longest blob either version can hold: v2 with every slot at the longest key and text.
 static constexpr size_t SHADOW_ATTR_BLOB_MAX =
     sizeof(ShadowBlobHdr) + DEVICE_SHADOW_ATTR_MAX * (size_t)(1 + (ATTR_KEY_MAX - 1) + 1 + 1 + (ATTR_STR_MAX - 1));
@@ -1037,9 +1038,12 @@ static void load_held(uint64_t ieee) {
     bool all = true;
     for (uint8_t i = 0; e && e->nvs_hold && i < n; i++) {
         if (zcl_attr_key_is_secret(loaded[i].key)) continue;
+        // A cut key (drop_cut_key) whose whole key arrived during the hold: it retires here too.
+        const bool cut = (loaded[i].flags & SHADOW_ATTR_MAYBE_CUT) &&
+                         strnlen(loaded[i].key, ATTR_KEY_MAX) == SHADOW_V1_KEY_CUT;
         bool known = false;
         for (uint8_t j = 0; j < e->attr_count && !known; j++)
-            known = strncmp(e->attrs[j].key, loaded[i].key, ATTR_KEY_MAX) == 0;   // RAM is newer
+            known = strncmp(e->attrs[j].key, loaded[i].key, cut ? SHADOW_V1_KEY_CUT : ATTR_KEY_MAX) == 0;   // RAM is newer
         if (known) continue;
         ShadowAttr* sa = attr_slot_append(e);
         if (!sa) { all = false; break; }   // no memory again: hold on, merge the rest later

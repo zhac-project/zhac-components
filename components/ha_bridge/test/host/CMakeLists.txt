@@ -61,3 +61,20 @@ target_include_directories(ha_availability_host_test PRIVATE ${CMAKE_CURRENT_BIN
     ${COMPONENTS_DIR}/zap_common/include)
 target_compile_options(ha_availability_host_test PRIVATE -Wall -Wextra -Werror)
 add_test(NAME ha_availability COMMAND ha_availability_host_test)
+
+# publish_attrs() and its PSRAM JSON allocator, cut out of ha_bridge.cpp at build time like the slices above: a
+# 255-key device's attrs document lives in PSRAM, and a parse that runs out of memory publishes nothing.
+set(PA_SLICE ${CMAKE_CURRENT_BINARY_DIR}/publish_attrs.inc)
+add_custom_command(
+    OUTPUT ${PA_SLICE}
+    COMMAND sh -c "sed -n -e '/^struct PsramJson /,/^};/p' -e '/^void publish_attrs(.*) {$/,/^}/p' \"$0\" > \"$1\"" ${HA_BRIDGE_CPP} ${PA_SLICE}
+    DEPENDS ${HA_BRIDGE_CPP}
+    VERBATIM)
+add_executable(ha_publish_attrs_host_test test_publish_attrs.cpp ${PA_SLICE})
+target_include_directories(ha_publish_attrs_host_test PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${COMPONENTS_DIR}/arduinojson/src
+    ${COMPONENTS_DIR}/zap_common/include
+)
+target_compile_options(ha_publish_attrs_host_test PRIVATE -Wall -Wextra -Werror)
+add_test(NAME ha_publish_attrs COMMAND ha_publish_attrs_host_test)

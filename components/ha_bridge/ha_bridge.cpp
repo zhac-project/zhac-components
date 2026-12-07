@@ -80,6 +80,14 @@ void* ext_alloc(size_t n) {
     return p ? p : malloc(n);
 }
 
+// ArduinoJson nodes and strings in PSRAM, as wired's main/psram_json.h. On the S31 (SPIRAM_MALLOC_ALWAYSINTERNAL=4096)
+// the default allocator takes them all from internal RAM: about 40 KB for a 255-key device's attrs.
+struct PsramJson : ArduinoJson::Allocator {
+    void* allocate(size_t n) override { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
+    void  deallocate(void* p) override { heap_caps_free(p); }
+    void* reallocate(void* p, size_t n) override { return heap_caps_realloc(p, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
+};
+
 char* dup_str(const char* s) {
     const size_t n = strlen(s) + 1;
     char* p = static_cast<char*>(ext_alloc(n));
@@ -371,8 +379,14 @@ void publish_value(uint64_t ieee, const char* key, const char* value_json) {
 
 void publish_attrs(uint64_t ieee, const char* attrs_json) {
     if (!attrs_json || !attrs_json[0]) return;
-    JsonDocument doc;
-    if (deserializeJson(doc, attrs_json) || !doc.is<JsonObjectConst>()) return;
+    static PsramJson psram;
+    JsonDocument doc(&psram);
+    if (const DeserializationError err = deserializeJson(doc, attrs_json)) {
+        // NoMemory included: none of them, never the keys parsed so far.
+        ESP_LOGW(TAG, "0x%016llx: attributes not published: %s", (unsigned long long)ieee, err.c_str());
+        return;
+    }
+    if (!doc.is<JsonObjectConst>()) return;
     for (JsonPairConst kv : doc.as<JsonObjectConst>()) {
         const char* key = kv.key().c_str();
         if (!key || key[0] == '_') continue;          // internal keys
