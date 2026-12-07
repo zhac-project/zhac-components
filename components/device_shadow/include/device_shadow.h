@@ -195,6 +195,11 @@ ShadowAttr* device_shadow_copy_attrs(uint64_t ieee, uint8_t* count);
 // event-drain task. `out` must be non-null.
 bool device_shadow_get_attr(uint64_t ieee, const char* key, ShadowAttr* out);
 
+// Each attr of `ieee` read in place under the same leaf lock: no copy, no allocation, so it cannot fail for want of
+// memory (the alarm's seeds). `fn` runs under that lock: it must take no lock, do no I/O and not call the shadow.
+// False when the device is unknown, `fn` is null or the shadow is not up.
+bool device_shadow_visit_attrs(uint64_t ieee, void (*fn)(const ShadowAttr& a, void* ctx), void* ctx);
+
 // Per-device config CRUD.
 bool device_shadow_set_config(uint64_t ieee, const DeviceConfig* cfg);
 bool device_shadow_get_config(uint64_t ieee, DeviceConfig* out);

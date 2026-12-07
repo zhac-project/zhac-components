@@ -1000,6 +1000,27 @@ int main() {
         CHECK(fire_ttl() && device_shadow_get_attr(B, "occupancy", &o) && o.int_val == 0, "the bare key: occupancy=0 at the TTL's end");
     }
 
+    // ── G13c: visit_attrs reads every attr in place, with no copy (the alarm's seeds; C7 fix round 2) ──
+    {
+        printf("\nG13c visit_attrs\n");
+        const uint64_t V = 0x0F54ULL;
+        ZapDevice vdev{};
+        vdev.ieee_addr = V;
+        ZclAttribute va[2]{};
+        zcl_attr_set_int(&va[0], "contact_l1", 0, VAL_BOOL);
+        zcl_attr_set_int(&va[1], "contact_l2", 1, VAL_BOOL);
+        device_shadow_process(&vdev, va, 2);
+        std::string seen;
+        auto collect = [](const ShadowAttr& a, void* ctx) {
+            *static_cast<std::string*>(ctx) += std::string(a.key) + "=" + std::to_string(a.int_val) + ";";
+        };
+        CHECK(device_shadow_visit_attrs(V, collect, &seen) && seen.find("contact_l1=0;") != std::string::npos &&
+              seen.find("contact_l2=1;") != std::string::npos, "each attr, with its value");
+        seen.clear();
+        CHECK(!device_shadow_visit_attrs(0xDEAD0ULL, collect, &seen) && seen.empty(), "an unknown device: false, nothing visited");
+        CHECK(!device_shadow_visit_attrs(V, nullptr, nullptr), "no visitor: false");
+    }
+
     // ── G14: restore puts the persisted _last_seen back on the device ──────
     // The shadow saves the time of each device's last report with its attrs.
     // Restore used to copy it into a stack ZapDevice handed to

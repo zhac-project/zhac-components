@@ -1576,6 +1576,15 @@ bool device_shadow_get_attr(uint64_t ieee, const char* key, ShadowAttr* out) {
     return found;
 }
 
+bool device_shadow_visit_attrs(uint64_t ieee, void (*fn)(const ShadowAttr& a, void* ctx), void* ctx) {
+    if (!fn || !s_mutex) return false;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    const DeviceShadowEntry* e = find_entry(ieee);
+    for (uint8_t i = 0; e && i < e->attr_count; i++) fn(e->attrs[i], ctx);
+    xSemaphoreGive(s_mutex);
+    return e != nullptr;
+}
+
 bool device_shadow_set_config(uint64_t ieee, const DeviceConfig* cfg) {
     FlashOrder flash_order;   // its flash write or erase, in order with the sweep's (M5)
     CfgPersist cp;
