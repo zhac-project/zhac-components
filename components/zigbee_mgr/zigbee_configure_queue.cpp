@@ -243,7 +243,54 @@ void zigbee_configure_enqueue(uint64_t ieee) {
     }
 }
 
+// The endpoints a node lists `cluster` on as an input cluster, from the simple
+// descriptors the interview stored (zhac_adapter_register_node_endpoints): where
+// a definition's bind / report row with endpoint 0 goes. -1 when they are not
+// known: an unknown node, or one with no input cluster on any endpoint (both
+// interviews go on past a failed Simple_Desc, so a sleepy device reaches
+// configure with empty lists).
+// ponytail: the pool keeps ZAP_CLUSTERS_PER_EP (12) input clusters an endpoint;
+// a cluster past the 12th is not seen.
+static int node_endpoints(uint64_t ieee, uint16_t cluster, uint8_t* out, size_t cap) {
+    int  n     = 0;
+    bool known = false;
+    zigbee_pool_lock();
+    if (const ZapDevice* d = pool_find_by_ieee(ieee)) {
+        for (uint8_t e = 0; e < d->endpoint_count && e < sizeof(d->endpoints); ++e) {
+            bool listed = false;
+            for (uint8_t c = 0; c < ZAP_CLUSTERS_PER_EP; ++c) {
+                known  |= d->clusters[e][c] != 0;
+                listed |= d->clusters[e][c] == cluster;
+            }
+            if (listed && static_cast<size_t>(n) < cap) out[n++] = d->endpoints[e];
+        }
+    }
+    zigbee_pool_unlock();
+    return known ? n : -1;
+}
+
+// Read a node's simple descriptors again for an endpoint-0 row that found them
+// missing: a fresh interview, which re-reads the topology (identity is kept)
+// and queues configure when it is done. At most MAX_ATTEMPTS a device a boot,
+// whatever the interview does to configure_attempts (the ZNP one resets it), so
+// a node that never answers Simple_Desc cannot loop interview -> configure. The
+// table only grows; when it is full no more re-reads are asked. Called from
+// zhac_adapter_configure, so on the configure task only: no lock.
+static uint64_t s_redesc_ieee[RETRY_POOL]  = {};
+static uint8_t  s_redesc_count[RETRY_POOL] = {};
+static bool node_redescribe(uint64_t ieee) {
+    int slot = -1;
+    for (int i = 0; i < RETRY_POOL && slot < 0; ++i)
+        if (s_redesc_ieee[i] == ieee || s_redesc_ieee[i] == 0) slot = i;
+    if (slot < 0 || s_redesc_count[slot] >= MAX_ATTEMPTS) return false;
+    if (!zigbee_interview_trigger(ieee)) return false;
+    s_redesc_ieee[slot] = ieee;
+    s_redesc_count[slot]++;
+    return true;
+}
+
 void zigbee_configure_init() {
+    zhac_adapter_register_node_endpoints(&node_endpoints, &node_redescribe);
     if (s_q) return;  // idempotent
     s_q = zhac_queue_create(CONFIGURE_QUEUE_DEPTH, sizeof(uint64_t));
     configASSERT(s_q);

@@ -119,6 +119,7 @@ extern zhac_poll_device_fn_t g_stub_poll_source;
 extern zhac_seen_fn_t g_stub_seen_fn;
 extern zhac_seen_fn_t g_stub_offline_fn;
 extern zhac_node_endpoints_fn_t g_stub_node_endpoints;
+extern zhac_node_redescribe_fn_t g_stub_node_redescribe;
 extern "C" void zhc_shadow_bridge_register(void);
 
 int main() {
@@ -1083,14 +1084,16 @@ int main() {
         pool_clear();
     }
 
-    // ── G17: the endpoints a node lists a cluster on (round 2026-12-07 C5 fix 1) ──
+    // ── G17: the endpoints a node lists a cluster on (round 2026-12-07 C5 fix 1, fix 2) ──
     // A definition's bind / report row with endpoint 0 goes to them, as z2m configures every endpoint it finds with
-    // the cluster (Develco sensors carry theirs on vendor endpoints).
+    // the cluster (Develco sensors carry theirs on vendor endpoints). Descriptors the interview never got (-1) are
+    // re-read by a fresh interview, a few times a boot at most.
     {
         printf("\nG17 endpoints that list a cluster\n");
         pool_clear();
-        zhc_shadow_bridge_register();
-        CHECK(g_stub_node_endpoints != nullptr, "shadow bridge registers the endpoint lookup");
+        zigbee_configure_init();
+        CHECK(g_stub_node_endpoints != nullptr && g_stub_node_redescribe != nullptr,
+              "configure queue registers the endpoint lookup and the re-read");
         const uint64_t kDev = 0x0015BC0000000201ULL;
         ZapDevice* d = pool_add();
         d->ieee_addr      = kDev;
@@ -1104,15 +1107,27 @@ int main() {
         d->clusters[1][0] = 0x0402;
         d->clusters[2][0] = 0x0400;
         d->clusters[2][1] = 0x0402;
+        // A sleepy sensor whose Simple_Desc failed at the interview: endpoint 1 assumed, no cluster lists.
+        const uint64_t kAsleep = 0x0015BC0000000202ULL;
+        ZapDevice* a = pool_add();
+        a->ieee_addr      = kAsleep;
+        a->nwk_addr       = 0x2202;
+        a->endpoint_count = 1;
+        a->endpoints[0]   = 1;
         uint8_t eps[8] = {};
         auto lookup = [&](uint64_t ieee, uint16_t cluster, size_t cap) {
-            return g_stub_node_endpoints ? g_stub_node_endpoints(ieee, cluster, eps, cap) : 0;
+            return g_stub_node_endpoints ? g_stub_node_endpoints(ieee, cluster, eps, cap) : -2;
         };
         CHECK(lookup(kDev, 0x0402, 8) == 2 && eps[0] == 38 && eps[1] == 39, "temperature: endpoints 38 and 39");
         CHECK(lookup(kDev, 0x0400, 8) == 1 && eps[0] == 39, "illuminance: endpoint 39");
-        CHECK(lookup(kDev, 0x0006, 8) == 0, "a cluster no endpoint lists: none");
-        CHECK(lookup(0xDEADULL, 0x0402, 8) == 0, "an unknown node: none");
+        CHECK(lookup(kDev, 0x0006, 8) == 0, "known descriptors without the cluster: none");
+        CHECK(lookup(kAsleep, 0x0402, 8) == -1, "descriptors never read: not known (-1)");
+        CHECK(lookup(0xDEADULL, 0x0402, 8) == -1, "an unknown node: not known (-1)");
         CHECK(lookup(kDev, 0x0402, 1) == 1 && eps[0] == 38, "no more than the room given");
+        int asked = 0;
+        while (g_stub_node_redescribe && g_stub_node_redescribe(kAsleep) && asked < 10) asked++;
+        CHECK(asked == 5, "the re-read is queued, five times a boot at most");
+        CHECK(g_stub_node_redescribe && !g_stub_node_redescribe(0xDEADULL), "an unknown node: no re-read");
         pool_clear();
     }
 

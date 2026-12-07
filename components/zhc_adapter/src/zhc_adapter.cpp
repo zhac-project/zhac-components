@@ -929,6 +929,7 @@ zhac_configure_write_fn_t  g_cfg_write  = nullptr;
 zhac_configure_sleep_fn_t  g_cfg_sleep  = nullptr;
 zhac_state_text_fn_t       g_state_text = nullptr;
 zhac_node_endpoints_fn_t   g_node_endpoints = nullptr;
+zhac_node_redescribe_fn_t  g_node_redescribe = nullptr;
 
 // Per-call addressing (P2-T13, defs 3+4). The zhc library's bridge
 // function-pointer types carry (device_index, ep, cluster, ...) but NOT
@@ -952,15 +953,39 @@ BridgeAddr bridge_addr_for(std::uint16_t idx) {
 // endpoint 0 goes to every endpoint the node lists the cluster on as an input
 // cluster, in turn (z2m binds and reports on each endpoint
 // getEndpointsWithCluster(device, cluster, "input") finds; Develco sensors
-// carry theirs on vendor endpoints). None found, no lookup registered, or one
-// that fails: the row fails, as z2m's configure throws.
+// carry theirs on vendor endpoints). The row fails, as z2m's configure throws,
+// when the node's known descriptors list the cluster nowhere, or when one
+// endpoint fails; the others are still tried, since the bridge cannot tell an
+// optional row (whose failure configure skips) from a mandatory one. When the
+// interview never got the descriptors (a sleepy device's failed Simple_Desc)
+// the row also asks the backend to read them again (review 2026-12-08 N-1):
+// the fresh interview queues configure again when it has them. genBasic
+// (0x0000) is refused: the pool cannot tell it from an empty cluster slot.
 template <class Send> bool on_row_endpoints(std::uint64_t ieee, std::uint8_t ep, std::uint16_t cluster, Send send) {
     if (ep != 0) return send(ep);
+    if (cluster == 0x0000) {
+        ESP_LOGW(TAG, "[configure] 0x%016llx endpoint-0 row for cluster 0x0000 refused: genBasic matches every endpoint",
+                 static_cast<unsigned long long>(ieee));
+        return false;
+    }
     std::uint8_t eps[8];
-    const std::size_t n = g_node_endpoints ? g_node_endpoints(ieee, cluster, eps, sizeof(eps)) : 0;
-    for (std::size_t i = 0; i < n && i < sizeof(eps); ++i)
-        if (!send(eps[i])) return false;
-    return n > 0;
+    const int n = g_node_endpoints ? g_node_endpoints(ieee, cluster, eps, sizeof(eps)) : -1;
+    if (n < 0) {
+        const bool again = g_node_redescribe && g_node_redescribe(ieee);
+        ESP_LOGW(TAG, "[configure] 0x%016llx cluster 0x%04x: endpoint-0 row, but the node's simple descriptors "
+                      "are not known; %s",
+                 static_cast<unsigned long long>(ieee), cluster,
+                 again ? "reading them again, configure follows" : "re-interview the device");
+        return false;
+    }
+    if (n == 0) {
+        ESP_LOGW(TAG, "[configure] 0x%016llx cluster 0x%04x: endpoint-0 row, but no endpoint lists the cluster",
+                 static_cast<unsigned long long>(ieee), cluster);
+        return false;
+    }
+    bool ok = true;
+    for (int i = 0; i < n && i < static_cast<int>(sizeof(eps)); ++i) ok = send(eps[i]) && ok;
+    return ok;
 }
 
 bool configure_bind_bridge(std::uint16_t idx, std::uint8_t ep,
@@ -1055,8 +1080,10 @@ extern "C" void zhac_adapter_register_state_text(zhac_state_text_fn_t fn) {
     g_state_text = fn;
 }
 
-extern "C" void zhac_adapter_register_node_endpoints(zhac_node_endpoints_fn_t fn) {
-    g_node_endpoints = fn;
+extern "C" void zhac_adapter_register_node_endpoints(zhac_node_endpoints_fn_t  lookup,
+                                                     zhac_node_redescribe_fn_t redescribe) {
+    g_node_endpoints  = lookup;
+    g_node_redescribe = redescribe;
 }
 
 extern "C" void zhac_adapter_register_configure(

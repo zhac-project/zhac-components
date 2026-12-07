@@ -266,13 +266,20 @@ void zhac_adapter_register_configure(zhac_configure_bind_fn_t   bind,
 
 // The endpoints of node `ieee` whose simple descriptor lists `cluster_id` as
 // an input (server) cluster, in descriptor order, into out[0..cap); returns
-// how many. A definition's bind or report row with endpoint 0 goes to each
-// of them, as z2m configures every endpoint it finds with the cluster
-// (getEndpointsWithCluster(device, cluster, "input")); with none, or with no
-// lookup registered, the row fails like any other.
-typedef size_t (*zhac_node_endpoints_fn_t)(uint64_t ieee, uint16_t cluster_id,
-                                           uint8_t* out, size_t cap);
-void zhac_adapter_register_node_endpoints(zhac_node_endpoints_fn_t fn);
+// how many, or -1 when the node's simple descriptors are not known (an
+// unknown node, or an interview whose Simple_Desc failed: no endpoint lists
+// any input cluster). A definition's bind or report row with endpoint 0 goes
+// to each of them, as z2m configures every endpoint it finds with the cluster
+// (getEndpointsWithCluster(device, cluster, "input")). With none the row
+// fails like any other; with descriptors not known it also calls
+// `redescribe`, which asks the backend to read them again (a fresh
+// interview, which queues configure again when it is done) and returns
+// whether it did.
+typedef int (*zhac_node_endpoints_fn_t)(uint64_t ieee, uint16_t cluster_id,
+                                        uint8_t* out, size_t cap);
+typedef bool (*zhac_node_redescribe_fn_t)(uint64_t ieee);
+void zhac_adapter_register_node_endpoints(zhac_node_endpoints_fn_t  lookup,
+                                          zhac_node_redescribe_fn_t redescribe);
 
 // Look up a device's ZHC definition by (model_id, manufacturer_name)
 // and copy the friendly vendor + model labels into the supplied

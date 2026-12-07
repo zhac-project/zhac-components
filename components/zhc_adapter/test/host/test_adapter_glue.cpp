@@ -59,14 +59,25 @@ const std::size_t kLivoloRegistryCount = 1;
 }  // namespace zhc::devices::livolo
 
 // The node's simple descriptors, for a bind / report row with endpoint 0: a Develco sensor with temperature on its
-// vendor endpoints 35 and 38.
-static size_t develco_endpoints(uint64_t, uint16_t cluster, uint8_t* out, size_t cap) {
+// vendor endpoints 35 and 38; kAsleep, whose descriptors the interview never got (-1); and the re-read the row asks
+// for then.
+constexpr std::uint64_t kAsleep = 0x0015BC00000000AAULL;
+static int g_lookups = 0;
+static int develco_endpoints(uint64_t ieee, uint16_t cluster, uint8_t* out, size_t cap) {
+    g_lookups++;
+    if (ieee == kAsleep) return -1;
     if (cluster != 0x0402 || cap < 2) return 0;
     out[0] = 35;
     out[1] = 38;
     return 2;
 }
-static zhac_node_endpoints_fn_t g_node_endpoints = nullptr;
+static std::vector<std::uint64_t> g_redescribed;
+static bool redescribe(uint64_t ieee) {
+    g_redescribed.push_back(ieee);
+    return true;
+}
+static zhac_node_endpoints_fn_t  g_node_endpoints  = nullptr;
+static zhac_node_redescribe_fn_t g_node_redescribe = nullptr;
 
 // What the exposes list and the gang list are built from: the definition, the supplement next to it, and the rows
 // a Tuya datapoint map yields (stand-ins for the adapter's lookups).
@@ -240,17 +251,29 @@ int main() {
     // cluster on as an input cluster (z2m getEndpointsWithCluster(device, cluster, "input")).
     std::vector<int> sent;
     auto send = [&](std::uint8_t ep) { sent.push_back(ep); return true; };
-    g_node_endpoints = develco_endpoints;
+    g_node_endpoints  = develco_endpoints;
+    g_node_redescribe = redescribe;
     expect("a row with its own endpoint goes there", on_row_endpoints(kPlug, 3, 0x0402, send) && sent == std::vector<int>{3});
     sent.clear();
     expect("a row with endpoint 0 goes to every endpoint the node lists the cluster on",
            on_row_endpoints(kPlug, 0, 0x0402, send) && sent == std::vector<int>{35, 38});
     sent.clear();
-    expect("  and fails when the node lists it on none", !on_row_endpoints(kPlug, 0, 0x0400, send) && sent.empty());
-    expect("  or when one of them fails",
+    expect("  and fails when the node's known descriptors list it on none, with no re-read (as z2m)",
+           !on_row_endpoints(kPlug, 0, 0x0400, send) && sent.empty() && g_redescribed.empty());
+    // Fix round 2: every endpoint is tried even after one fails (an optional row must reach the others); the row
+    // still fails, so a mandatory one still stops configure.
+    expect("  one that fails: the others are still tried, and the row fails",
            !on_row_endpoints(kPlug, 0, 0x0402, [&](std::uint8_t ep) { sent.push_back(ep); return ep != 35; }) &&
-               sent == std::vector<int>{35});
+               sent == std::vector<int>{35, 38});
     sent.clear();
+    // Fix round 2 (review N-1): the interview never got the node's simple descriptors (a sleepy device's failed
+    // Simple_Desc). The row fails and asks for them again; the fresh interview queues configure when it has them.
+    expect("descriptors never read: the row fails and asks for a re-read",
+           !on_row_endpoints(kAsleep, 0, 0x0402, send) && sent.empty() && g_redescribed == std::vector<std::uint64_t>{kAsleep});
+    // Fix round 2: genBasic (0x0000) cannot be told from an empty cluster slot, so it would match every endpoint.
+    g_lookups = 0;
+    expect("an endpoint-0 row for cluster 0x0000 is refused before the lookup",
+           !on_row_endpoints(kPlug, 0, 0x0000, send) && sent.empty() && g_lookups == 0);
     g_node_endpoints = nullptr;
     expect("  or when nothing can read the node's endpoints", !on_row_endpoints(kPlug, 0, 0x0402, send) && sent.empty());
 
