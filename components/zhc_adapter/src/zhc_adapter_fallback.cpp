@@ -19,6 +19,7 @@
 #include "zhc/types.hpp"
 
 #include "definitions/_generic/_shared.hpp"
+#include "definitions/tuya/_shared.hpp"   // TuyaDatapointMap, fz_tuya_datapoints
 
 #include "zhc_adapter_internal.hpp"
 
@@ -209,10 +210,11 @@ std::uint8_t first_endpoint_with_cluster(const FallbackSlot& s,
 // leaves it alone: the definition binds it, decodes it (a from-zigbee
 // converter on that cluster, any endpoint), or already exposes one of the
 // supplement's `keys` for it, plain or as `<key>_<endpoint-map label>`
-// (color_temp_l1). The one test behind every supplement row — its exposes,
-// the binds / reports / reads it runs at configure, the frames it decodes
-// and the writes it takes. Binds alone are not enough: definitions bind
-// only where z2m does (round 2026-12-07 C5).
+// (color_temp_l1) — in its expose table or among the keys its Tuya
+// datapoint map yields (review 2026-12-08 M-1). The one test behind every
+// supplement row — its exposes, the binds / reports / reads it runs at
+// configure, the frames it decodes and the writes it takes. Binds alone are
+// not enough: definitions bind only where z2m does (round 2026-12-07 C5).
 bool base_handles_cluster(const zhc::PreparedDefinition* base,
                            std::uint16_t cluster,
                            std::initializer_list<const char*> keys) {
@@ -225,18 +227,30 @@ bool base_handles_cluster(const zhc::PreparedDefinition* base,
         const zhc::FzConverter* fz = base->from_zigbee[i];
         if (fz && fz->cluster && name && std::strcmp(fz->cluster, name) == 0) return true;
     }
-    for (std::uint8_t i = 0; i < base->exposes_count; ++i) {
-        const char* n = base->exposes[i].name;
-        if (!n) continue;
+    auto is_key = [&](const char* n) {
         for (const char* key : keys) {
             const std::size_t len = std::strlen(key);
-            if (std::strncmp(n, key, len) != 0) continue;
+            if (!n || std::strncmp(n, key, len) != 0) continue;
             if (n[len] == '\0') return true;
             if (n[len] != '_') continue;
             for (std::uint8_t j = 0; j < base->endpoint_map_count; ++j) {
                 const char* label = base->endpoint_map[j].label;
                 if (label && std::strcmp(n + len + 1, label) == 0) return true;
             }
+        }
+        return false;
+    };
+    for (std::uint8_t i = 0; i < base->exposes_count; ++i) {
+        if (is_key(base->exposes[i].name)) return true;
+    }
+    // The same map the adapter derives a datapoint definition's exposes from.
+    for (std::uint8_t i = 0; i < base->from_zigbee_count; ++i) {
+        const zhc::FzConverter* fz = base->from_zigbee[i];
+        if (!fz || fz->family != zhc::FrameFamily::TuyaDp || !fz->user_config ||
+            fz->fn.tuya_fn != &zhc::tuya::fz_tuya_datapoints) continue;
+        const auto* map = static_cast<const zhc::tuya::TuyaDatapointMap*>(fz->user_config);
+        for (std::uint8_t j = 0; j < map->count; ++j) {
+            if (is_key(map->entries[j].out_key)) return true;
         }
     }
     return false;

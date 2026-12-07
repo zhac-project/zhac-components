@@ -118,6 +118,7 @@ extern zhac_state_text_fn_t g_stub_state_text_fn;
 extern zhac_poll_device_fn_t g_stub_poll_source;
 extern zhac_seen_fn_t g_stub_seen_fn;
 extern zhac_seen_fn_t g_stub_offline_fn;
+extern zhac_node_endpoints_fn_t g_stub_node_endpoints;
 extern "C" void zhc_shadow_bridge_register(void);
 
 int main() {
@@ -1067,6 +1068,39 @@ int main() {
         char big[128];
         CHECK(g_stub_state_text_fn && g_stub_state_text_fn(kSr, "schedule_settings", big, sizeof(big)) &&
               text90 == big, "and the decoder reads it back whole");
+        pool_clear();
+    }
+
+    // ── G17: the endpoints a node lists a cluster on (round 2026-12-07 C5 fix 1) ──
+    // A definition's bind / report row with endpoint 0 goes to them, as z2m configures every endpoint it finds with
+    // the cluster (Develco sensors carry theirs on vendor endpoints).
+    {
+        printf("\nG17 endpoints that list a cluster\n");
+        pool_clear();
+        zhc_shadow_bridge_register();
+        CHECK(g_stub_node_endpoints != nullptr, "shadow bridge registers the endpoint lookup");
+        const uint64_t kDev = 0x0015BC0000000201ULL;
+        ZapDevice* d = pool_add();
+        d->ieee_addr      = kDev;
+        d->endpoint_count = 3;
+        d->endpoints[0] = 35;
+        d->endpoints[1] = 38;
+        d->endpoints[2] = 39;
+        d->clusters[0][0] = 0x0000;
+        d->clusters[0][1] = 0x0001;
+        d->clusters[0][2] = 0x0500;
+        d->clusters[1][0] = 0x0402;
+        d->clusters[2][0] = 0x0400;
+        d->clusters[2][1] = 0x0402;
+        uint8_t eps[8] = {};
+        auto lookup = [&](uint64_t ieee, uint16_t cluster, size_t cap) {
+            return g_stub_node_endpoints ? g_stub_node_endpoints(ieee, cluster, eps, cap) : 0;
+        };
+        CHECK(lookup(kDev, 0x0402, 8) == 2 && eps[0] == 38 && eps[1] == 39, "temperature: endpoints 38 and 39");
+        CHECK(lookup(kDev, 0x0400, 8) == 1 && eps[0] == 39, "illuminance: endpoint 39");
+        CHECK(lookup(kDev, 0x0006, 8) == 0, "a cluster no endpoint lists: none");
+        CHECK(lookup(0xDEADULL, 0x0402, 8) == 0, "an unknown node: none");
+        CHECK(lookup(kDev, 0x0402, 1) == 1 && eps[0] == 38, "no more than the room given");
         pool_clear();
     }
 

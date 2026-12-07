@@ -928,6 +928,7 @@ zhac_configure_read_fn_t   g_cfg_read   = nullptr;
 zhac_configure_write_fn_t  g_cfg_write  = nullptr;
 zhac_configure_sleep_fn_t  g_cfg_sleep  = nullptr;
 zhac_state_text_fn_t       g_state_text = nullptr;
+zhac_node_endpoints_fn_t   g_node_endpoints = nullptr;
 
 // Per-call addressing (P2-T13, defs 3+4). The zhc library's bridge
 // function-pointer types carry (device_index, ep, cluster, ...) but NOT
@@ -947,10 +948,27 @@ BridgeAddr bridge_addr_for(std::uint16_t idx) {
     return { 0, 0, false };
 }
 
+// A definition's bind / report row on its own endpoint goes there. A row with
+// endpoint 0 goes to every endpoint the node lists the cluster on as an input
+// cluster, in turn (z2m binds and reports on each endpoint
+// getEndpointsWithCluster(device, cluster, "input") finds; Develco sensors
+// carry theirs on vendor endpoints). None found, no lookup registered, or one
+// that fails: the row fails, as z2m's configure throws.
+template <class Send> bool on_row_endpoints(std::uint64_t ieee, std::uint8_t ep, std::uint16_t cluster, Send send) {
+    if (ep != 0) return send(ep);
+    std::uint8_t eps[8];
+    const std::size_t n = g_node_endpoints ? g_node_endpoints(ieee, cluster, eps, sizeof(eps)) : 0;
+    for (std::size_t i = 0; i < n && i < sizeof(eps); ++i)
+        if (!send(eps[i])) return false;
+    return n > 0;
+}
+
 bool configure_bind_bridge(std::uint16_t idx, std::uint8_t ep,
                             std::uint16_t cluster) {
     const auto a = bridge_addr_for(idx);
-    return (g_cfg_bind && a.ok) ? g_cfg_bind(a.ieee, ep, cluster) : false;
+    return g_cfg_bind && a.ok &&
+           on_row_endpoints(a.ieee, ep, cluster,
+                            [&](std::uint8_t e) { return g_cfg_bind(a.ieee, e, cluster); });
 }
 
 bool configure_report_bridge(std::uint16_t idx, std::uint8_t ep,
@@ -959,10 +977,10 @@ bool configure_report_bridge(std::uint16_t idx, std::uint8_t ep,
                               std::uint16_t mx, std::uint32_t change,
                               std::uint16_t manu_code) {
     const auto a = bridge_addr_for(idx);
-    return (g_cfg_report && a.ok)
-        ? g_cfg_report(a.ieee, ep, cluster, attr,
-                        type, mn, mx, change, manu_code)
-        : false;
+    return g_cfg_report && a.ok &&
+           on_row_endpoints(a.ieee, ep, cluster, [&](std::uint8_t e) {
+               return g_cfg_report(a.ieee, e, cluster, attr, type, mn, mx, change, manu_code);
+           });
 }
 
 bool configure_cmd_bridge(std::uint16_t idx, std::uint8_t ep,
@@ -1020,10 +1038,25 @@ bool state_text_bridge(std::uint16_t idx, const char* key, char* out, std::size_
     const auto a = bridge_addr_for(idx);
     return g_state_text && a.ok && g_state_text(a.ieee, key, out, cap);
 }
+
+// Where the Tuya MCU dataQuery goes at configure, 0 for none: the endpoint a
+// definition binds manuSpecificTuya on (endpoint 0 there means 1), else
+// endpoint 1 when z2m queries the device at configure (tuyaBase
+// queryOnConfigure, `tuya_query_on_configure`). z2m binds no 0xEF00, so the
+// bind alone missed most of those (review 2026-12-08 I-2).
+std::uint8_t tuya_query_endpoint(const zhc::PreparedDefinition& def) {
+    for (std::uint8_t i = 0; i < def.bindings_count; ++i)
+        if (def.bindings[i].cluster_id == 0xEF00) return def.bindings[i].endpoint ? def.bindings[i].endpoint : 1;
+    return def.tuya_query_on_configure ? 1 : 0;
+}
 }  // namespace
 
 extern "C" void zhac_adapter_register_state_text(zhac_state_text_fn_t fn) {
     g_state_text = fn;
+}
+
+extern "C" void zhac_adapter_register_node_endpoints(zhac_node_endpoints_fn_t fn) {
+    g_node_endpoints = fn;
 }
 
 extern "C" void zhac_adapter_register_configure(
@@ -1098,19 +1131,10 @@ extern "C" bool zhac_adapter_configure(uint64_t ieee, uint16_t nwk,
     // dataQuery (cluster 0xEF00, cmd 0x03, empty payload) on configure
     // and on device-announce so the device dumps all DPs. Without it,
     // many sleepy sensors (ZTH05 etc.) join, sit silent, and never
-    // report. Detect by manuSpecificTuya (0xEF00) cluster being bound.
+    // report. Which devices, on which endpoint: tuya_query_endpoint.
     if (g_cfg_cmd) {
-        bool has_tuya_cluster = false;
-        std::uint8_t tuya_ep = 1;
-        for (std::uint8_t i = 0; i < def->bindings_count; ++i) {
-            if (def->bindings[i].cluster_id == 0xEF00) {
-                has_tuya_cluster = true;
-                if (def->bindings[i].endpoint != 0)
-                    tuya_ep = def->bindings[i].endpoint;
-                break;
-            }
-        }
-        if (has_tuya_cluster) {
+        const std::uint8_t tuya_ep = tuya_query_endpoint(*def);
+        if (tuya_ep) {
             (void)g_cfg_cmd(ieee, nwk, tuya_ep, 0xEF00,
                              0x03, nullptr, 0, 0);
             ESP_LOGI(TAG, "[configure] Tuya DATA_QUERY sent ieee=0x%016llx ep=%u",
@@ -1326,13 +1350,14 @@ extern "C" size_t zhac_adapter_build_exposes_json(uint64_t ieee,
     const bool have_primary    = def  && def->exposes  && def->exposes_count > 0;
     const bool have_supplement = supp && supp->exposes && supp->exposes_count > 0;
     // Generated Tuya definitions ship a datapoint map and no expose table;
-    // derive one so the web UI and Home Assistant see the device.
+    // derive one so the web UI and Home Assistant see the device — also when
+    // a supplement fills in a cluster next to it (review 2026-12-08 M-1).
     std::unique_ptr<zhc::Expose[]> synth;
     std::unique_ptr<const char*[]> synth_labels;
     std::size_t synth_n = 0;
-    if (!have_primary && !have_supplement) {
+    if (!have_primary) {
         synth_n = synth_tuya_exposes(def, synth, synth_labels);
-        if (!synth_n) {
+        if (!synth_n && !have_supplement) {
             // Still emit a valid empty array so the UI has a consistent
             // shape (`[]`) instead of `undefined`.
             if (cap < 3) return 0;
@@ -1450,13 +1475,18 @@ extern "C" size_t zhac_adapter_build_exposes_json(uint64_t ieee,
         }
     }
     for (std::size_t i = 0; i < synth_n; i++) emit_one(synth[i]);
+    auto synthesized = [&](const char* name) {
+        for (std::size_t i = 0; name && i < synth_n; i++)
+            if (synth[i].name && std::strcmp(synth[i].name, name) == 0) return true;
+        return false;
+    };
     if (have_supplement) {
-        // Drop names already emitted by the primary def so the UI
-        // doesn't show duplicate "state"/"battery"/etc. rows when a
-        // DIY fork extends a registry-matched device.
+        // Drop names already emitted by the primary def (or its datapoint
+        // map) so the UI doesn't show duplicate "state"/"battery"/etc. rows
+        // when a DIY fork extends a registry-matched device.
         for (std::uint8_t i = 0; i < supp->exposes_count; i++) {
             const auto& e = supp->exposes[i];
-            if (already_emitted_name(e.name, def)) continue;
+            if (already_emitted_name(e.name, def) || synthesized(e.name)) continue;
             emit_one(e);
         }
     }
@@ -1491,8 +1521,7 @@ extern "C" size_t zhac_adapter_onoff_gangs(uint64_t ieee, const char* model_id, 
     const bool have_supplement = supp && supp->exposes && supp->exposes_count > 0;
     std::unique_ptr<zhc::Expose[]> synth;
     std::unique_ptr<const char*[]> synth_labels;
-    const std::size_t synth_n =
-        (have_primary || have_supplement) ? 0 : synth_tuya_exposes(def, synth, synth_labels);
+    const std::size_t synth_n = have_primary ? 0 : synth_tuya_exposes(def, synth, synth_labels);
     // The labels route a command to its endpoint (zhac_adapter_send_*), whichever list the row came from.
     const zhc::EndpointLabel* labels = def->endpoint_map;
     const std::size_t label_n = labels ? def->endpoint_map_count : 0;

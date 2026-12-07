@@ -16,6 +16,13 @@
 #include "zhc_adapter_internal.hpp"
 #include "zhc/runtime/definition.hpp"
 #include "definitions/_generic/_shared.hpp"
+#include "definitions/tuya/_shared.hpp"
+
+// The datapoint-map decoder, only for its address (the mark of a definition's map).
+bool zhc::tuya::fz_tuya_datapoints(std::span<const TuyaDpRecord>, const DecodedMessage&, const FzConverter&,
+                                   const PreparedDefinition&, RuntimeContext&, FixedPayload<ZHC_FIXED_PAYLOAD_CAP>&) {
+    return false;
+}
 
 namespace zhc_adapter_internal {
 void invalidate_cached_defs_in(const void*, const void*) {}
@@ -163,6 +170,35 @@ static void exposes_only() {
     expect("exposes state_l1 / state_l2 + temperature: no supplement at all", s == nullptr);
 }
 
+// A Tuya datapoint-map definition without an expose table (review 2026-12-08 M-1): the keys its map yields are
+// keys it exposes, so a device that also lists msTemperatureMeasurement / genPowerCfg gets no generic temperature
+// or battery next to the map's; genOnOff, which the map does not yield, is still filled in.
+static void datapoint_map_keys() {
+    static const zhc::tuya::TuyaDpMapEntry kEntries[] = {{1, "temperature", zhc::TuyaDpType::Numeric, 10, nullptr, 0},
+                                                         {4, "battery", zhc::TuyaDpType::Numeric, 1, nullptr, 0}};
+    static const zhc::tuya::TuyaDatapointMap kMap{kEntries, 2};
+    static zhc::FzConverter kFzDp = [] {
+        zhc::FzConverter f = fz("manuSpecificTuya");
+        f.family     = zhc::FrameFamily::TuyaDp;
+        f.fn.tuya_fn = &zhc::tuya::fz_tuya_datapoints;
+        f.user_config = &kMap;
+        return f;
+    }();
+    static const zhc::FzConverter* fzs[] = {&kFzDp};
+    zhc::PreparedDefinition d{};
+    d.model = "TS0601_temperature_humidity_sensor_1"; d.vendor = "Tuya";
+    d.from_zigbee = fzs; d.from_zigbee_count = 1;
+    const auto* s = supplement(d, 1, {0x0000, 0x0001, 0x0006, 0x0402, 0xEF00});
+    expect("DP map yields temperature + battery: no generic temperature / battery / voltage",
+           !exposes(s, "temperature") && !exposes(s, "battery") && !exposes(s, "voltage"));
+    expect("DP map yields temperature + battery: no msTemperatureMeasurement / genPowerCfg bind",
+           touches(s, 0x0001) == 0 && [&] {
+               for (std::uint8_t i = 0; s && i < s->bindings_count; i++) if (s->bindings[i].cluster_id == 0x0402) return false;
+               return true;
+           }());
+    expect("DP map without state: genOnOff still filled in", exposes(s, "state"));
+}
+
 // A definition that neither binds, decodes nor exposes genOnOff gets the supplement exactly as before. A key that
 // only starts like one (state_led, not an endpoint label; battery_low) does not count.
 static void untouched_cluster_still_supplemented() {
@@ -210,6 +246,7 @@ int main() {
     livolo_decoding_powercfg();
     halemeier_per_endpoint_colour();
     exposes_only();
+    datapoint_map_keys();
     untouched_cluster_still_supplemented();
     if (g_fail) std::printf("%d FAILED\n", g_fail);
     return g_fail ? 1 : 0;

@@ -58,6 +58,39 @@ const PreparedDefinition* const kLivoloRegistry[] = {&kLivolo2Gang};
 const std::size_t kLivoloRegistryCount = 1;
 }  // namespace zhc::devices::livolo
 
+// The node's simple descriptors, for a bind / report row with endpoint 0: a Develco sensor with temperature on its
+// vendor endpoints 35 and 38.
+static size_t develco_endpoints(uint64_t, uint16_t cluster, uint8_t* out, size_t cap) {
+    if (cluster != 0x0402 || cap < 2) return 0;
+    out[0] = 35;
+    out[1] = 38;
+    return 2;
+}
+static zhac_node_endpoints_fn_t g_node_endpoints = nullptr;
+
+// What the exposes list and the gang list are built from: the definition, the supplement next to it, and the rows
+// a Tuya datapoint map yields (stand-ins for the adapter's lookups).
+#include <memory>
+#include "definitions/_generic/_shared.hpp"
+#include "zhc/runtime/expose_range.hpp"
+#include "onoff_gangs.hpp"
+namespace zhc::generic {
+ColorHexSupport color_hex_support(const PreparedDefinition&) { return {}; }
+}  // namespace zhc::generic
+static zhac_local_exposes_fn s_local_exposes = nullptr;
+static const zhc::PreparedDefinition* g_def  = nullptr;
+static const zhc::PreparedDefinition* g_supp = nullptr;
+static const zhc::PreparedDefinition* resolve_definition(uint64_t, const char*, const char*) { return g_def; }
+static const zhc::PreparedDefinition* resolve_supplement(uint64_t, const char*, const char*,
+                                                         const zhc::PreparedDefinition*) { return g_supp; }
+static std::size_t synth_tuya_exposes(const zhc::PreparedDefinition*, std::unique_ptr<zhc::Expose[]>& out,
+                                      std::unique_ptr<const char*[]>& labels) {
+    out.reset(new zhc::Expose[2]{{"temperature", zhc::ExposeType::Numeric, zhc::Access::State, "°C", nullptr, nullptr, 0},
+                                 {"state_l1", zhc::ExposeType::Binary, zhc::Access::StateSet, nullptr, nullptr, nullptr, 0}});
+    labels.reset(new const char*[1]);
+    return 2;
+}
+
 #include "adapter_glue.inc"
 
 static int g_fail = 0;
@@ -191,6 +224,61 @@ int main() {
     expect("no supplement for an Aqara definition", no_supplement(&kAqara));
     expect("no supplement for a Livolo definition", no_supplement(&kLivolo2Gang));
     expect("  but one for the others", !no_supplement(&kOther));
+
+    // Review 2026-12-08 I-2: the dataQuery at configure, where a definition binds manuSpecificTuya (as before) or
+    // z2m queries at configure (tuyaBase queryOnConfigure, on endpoint 1; z2m binds no 0xEF00).
+    static const zhc::BindingSpec kTuyaBind[] = {{1, 0x0006}, {2, 0xEF00}};
+    zhc::PreparedDefinition bound{}, flagged{};
+    bound.bindings       = kTuyaBind;
+    bound.bindings_count = 2;
+    flagged.tuya_query_on_configure = true;
+    expect("dataQuery at configure: on the endpoint a definition binds 0xEF00 on", tuya_query_endpoint(bound) == 2);
+    expect("  on endpoint 1 for a definition z2m queries at configure", tuya_query_endpoint(flagged) == 1);
+    expect("  none for the others", tuya_query_endpoint(kOther) == 0);
+
+    // Round 2026-12-07 C5 fix 1: a bind / report row with endpoint 0 goes to every endpoint the node lists the
+    // cluster on as an input cluster (z2m getEndpointsWithCluster(device, cluster, "input")).
+    std::vector<int> sent;
+    auto send = [&](std::uint8_t ep) { sent.push_back(ep); return true; };
+    g_node_endpoints = develco_endpoints;
+    expect("a row with its own endpoint goes there", on_row_endpoints(kPlug, 3, 0x0402, send) && sent == std::vector<int>{3});
+    sent.clear();
+    expect("a row with endpoint 0 goes to every endpoint the node lists the cluster on",
+           on_row_endpoints(kPlug, 0, 0x0402, send) && sent == std::vector<int>{35, 38});
+    sent.clear();
+    expect("  and fails when the node lists it on none", !on_row_endpoints(kPlug, 0, 0x0400, send) && sent.empty());
+    expect("  or when one of them fails",
+           !on_row_endpoints(kPlug, 0, 0x0402, [&](std::uint8_t ep) { sent.push_back(ep); return ep != 35; }) &&
+               sent == std::vector<int>{35});
+    sent.clear();
+    g_node_endpoints = nullptr;
+    expect("  or when nothing can read the node's endpoints", !on_row_endpoints(kPlug, 0, 0x0402, send) && sent.empty());
+
+    // Review 2026-12-08 M-1: a datapoint-map definition without an expose table keeps the rows its map yields when a
+    // supplement fills in an unrelated cluster (genOnOff here); the supplement's rows follow.
+    static const zhc::Expose kSuppRows[] = {{"state", zhc::ExposeType::Binary, zhc::Access::StateSet, nullptr, nullptr,
+                                             nullptr, 0},
+                                            {"temperature", zhc::ExposeType::Numeric, zhc::Access::State, "°C", nullptr,
+                                             nullptr, 0}};
+    zhc::PreparedDefinition dp_def{}, supp{};
+    supp.exposes       = kSuppRows;
+    supp.exposes_count = 2;
+    g_def  = &dp_def;
+    g_supp = &supp;
+    char json[512];
+    const std::string list(json, zhac_adapter_build_exposes_json(kPlug, "TS0601", "_TZE200_x", json, sizeof(json)));
+    auto count = [&](const char* name) {
+        std::size_t n = 0;
+        for (std::size_t at = list.find(name); at != std::string::npos; at = list.find(name, at + 1)) n++;
+        return n;
+    };
+    expect("DP rows stay next to a supplement", count("\"name\":\"state_l1\"") == 1);
+    expect("  the supplement's own rows follow", count("\"name\":\"state\"") == 1);
+    expect("  and a row both have is listed once", count("\"name\":\"temperature\"") == 1);
+    char gangs[4][ATTR_KEY_MAX];
+    const size_t ng = zhac_adapter_onoff_gangs(kPlug, "TS0601", "_TZE200_x", gangs, 4);
+    expect("the gang list keeps the DP gang next to the supplement's",
+           ng == 2 && std::strcmp(gangs[0], "state_l1") == 0 && std::strcmp(gangs[1], "state") == 0);
 
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail;

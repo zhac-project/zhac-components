@@ -264,6 +264,16 @@ typedef bool (*zhac_configure_report_fn_t)(uint64_t ieee,
 void zhac_adapter_register_configure(zhac_configure_bind_fn_t   bind,
                                        zhac_configure_report_fn_t report);
 
+// The endpoints of node `ieee` whose simple descriptor lists `cluster_id` as
+// an input (server) cluster, in descriptor order, into out[0..cap); returns
+// how many. A definition's bind or report row with endpoint 0 goes to each
+// of them, as z2m configures every endpoint it finds with the cluster
+// (getEndpointsWithCluster(device, cluster, "input")); with none, or with no
+// lookup registered, the row fails like any other.
+typedef size_t (*zhac_node_endpoints_fn_t)(uint64_t ieee, uint16_t cluster_id,
+                                           uint8_t* out, size_t cap);
+void zhac_adapter_register_node_endpoints(zhac_node_endpoints_fn_t fn);
+
 // Look up a device's ZHC definition by (model_id, manufacturer_name)
 // and copy the friendly vendor + model labels into the supplied
 // buffers. Returns true when a def was found. On false the buffers

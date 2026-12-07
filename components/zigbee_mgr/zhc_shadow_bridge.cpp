@@ -290,9 +290,29 @@ void zhc_device_offline(uint64_t ieee) {
     event_bus_publish(ev);
 }
 
+// The endpoints a node lists `cluster` on as an input cluster, from the simple
+// descriptors the interview stored (zhac_adapter_register_node_endpoints): where
+// a definition's bind / report row with endpoint 0 goes.
+// ponytail: the pool keeps ZAP_CLUSTERS_PER_EP (12) input clusters an endpoint;
+// a cluster past the 12th is not seen.
+size_t zhc_node_endpoints(uint64_t ieee, uint16_t cluster, uint8_t* out, size_t cap) {
+    size_t n = 0;
+    zigbee_pool_lock();
+    if (const ZapDevice* d = pool_find_by_ieee(ieee)) {
+        for (uint8_t e = 0; e < d->endpoint_count && e < sizeof(d->endpoints) && n < cap; ++e) {
+            for (uint8_t c = 0; c < ZAP_CLUSTERS_PER_EP; ++c) {
+                if (d->clusters[e][c] == cluster) { out[n++] = d->endpoints[e]; break; }
+            }
+        }
+    }
+    zigbee_pool_unlock();
+    return n;
+}
+
 }  // namespace
 
 extern "C" void zhc_shadow_bridge_register(void) {
+    zhac_adapter_register_node_endpoints(&zhc_node_endpoints);
     zhac_adapter_register_shadow(&zhc_shadow_update_cb);
     zhac_adapter_register_state_text(&zhc_state_text);
     zhac_adapter_register_poll_source(&zhc_poll_device_at);
