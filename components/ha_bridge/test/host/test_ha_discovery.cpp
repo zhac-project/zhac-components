@@ -100,6 +100,37 @@ static void test_sensors_and_binary() {
     CHECK(lux && std::string(lux->cfg["unit_of_measurement"]) == "lux");
 }
 
+// A channel of a binary key (z2m's `_alarm_<n>`, an endpoint label) takes the base key's class, one entity per
+// channel; a different property that starts with the base takes none.
+static void test_channel_binary_classes() {
+    const char* exposes = R"([
+        {"name":"water_leak_alarm_1","type":"binary","access":1},
+        {"name":"water_leak_alarm_2","type":"binary","access":1},
+        {"name":"contact_l1","type":"binary","access":1},
+        {"name":"occupancy_left","type":"binary","access":1},
+        {"name":"battery_low_1","type":"binary","access":1},
+        {"name":"water_leak_alarm_control","type":"binary","access":1},
+        {"name":"vibration_detection","type":"binary","access":1},
+        {"name":"smoke_alarm_silenced","type":"binary","access":1}
+    ])";
+    CHECK(build("leak_ctrl", "Pulsar", "LPC-V1", exposes) == 8);
+    const Entity* w1 = get("zhac_00158d0007a1b2c3_water_leak_alarm_1");
+    const Entity* w2 = get("zhac_00158d0007a1b2c3_water_leak_alarm_2");
+    CHECK(w1 && w1->component == "binary_sensor" && std::string(w1->cfg["device_class"]) == "moisture");
+    CHECK(w2 && std::string(w2->cfg["device_class"]) == "moisture" && std::string(w2->cfg["payload_on"]) == "1");
+    const Entity* c1 = get("zhac_00158d0007a1b2c3_contact_l1");
+    CHECK(c1 && std::string(c1->cfg["device_class"]) == "door" && std::string(c1->cfg["payload_on"]) == "0");
+    const Entity* left = get("zhac_00158d0007a1b2c3_occupancy_left");
+    CHECK(left && std::string(left->cfg["device_class"]) == "occupancy");
+    const Entity* bl = get("zhac_00158d0007a1b2c3_battery_low_1");
+    CHECK(bl && std::string(bl->cfg["device_class"]) == "battery");
+    for (const char* uid : {"zhac_00158d0007a1b2c3_water_leak_alarm_control", "zhac_00158d0007a1b2c3_vibration_detection",
+                            "zhac_00158d0007a1b2c3_smoke_alarm_silenced"}) {
+        const Entity* e = get(uid);
+        CHECK(e && e->cfg["device_class"].isNull() && std::string(e->cfg["payload_on"]) == "1");
+    }
+}
+
 static void test_light() {
     const char* exposes = R"([
         {"name":"state","type":"binary","access":3},
@@ -117,6 +148,30 @@ static void test_light() {
     CHECK(l && l->cfg["min_mireds"].as<int>() == 250);
     CHECK(l && l->cfg["max_mireds"].as<int>() == 454);
     CHECK(l && l->cfg["xy_command_topic"].isNull() && l->cfg["hs_command_topic"].isNull());
+
+    // A light per channel (a 2-gang dimmer: state_l1 + brightness_l1, ...), each on its own topics; a channel
+    // with no brightness stays a switch, a setting that starts with brightness stays a number.
+    const char* gangs = R"([
+        {"name":"state_l1","type":"binary","access":3},
+        {"name":"brightness_l1","type":"numeric","access":3,"value_min":0,"value_max":254},
+        {"name":"color_temp_l1","type":"numeric","access":3,"unit":"mired","value_min":153,"value_max":370},
+        {"name":"state_l2","type":"binary","access":3},
+        {"name":"brightness_l2","type":"numeric","access":3,"value_min":0,"value_max":100},
+        {"name":"state_l3","type":"binary","access":3},
+        {"name":"brightness_min_1","type":"numeric","access":3}
+    ])";
+    CHECK(build("dimmer", "Schneider Electric", "E8332DST350ZB", gangs) == 4);   // light_l1, light_l2, state_l3, brightness_min_1
+    l = get("zhac_00158d0007a1b2c3_light_l1");
+    CHECK(l && l->component == "light" && std::string(l->cfg["name"]) == "Light l1");
+    CHECK(l && std::string(l->cfg["command_topic"]) == "zhac/devices/00158D0007A1B2C3/state_l1/set");
+    CHECK(l && std::string(l->cfg["brightness_command_topic"]) == "zhac/devices/00158D0007A1B2C3/brightness_l1/set");
+    CHECK(l && std::string(l->cfg["color_temp_command_topic"]) == "zhac/devices/00158D0007A1B2C3/color_temp_l1/set");
+    CHECK(l && l->cfg["min_mireds"].as<int>() == 153 && l->cfg["xy_command_topic"].isNull());
+    l = get("zhac_00158d0007a1b2c3_light_l2");
+    CHECK(l && l->cfg["brightness_scale"].as<int>() == 100 && l->cfg["color_temp_command_topic"].isNull());
+    CHECK(get("zhac_00158d0007a1b2c3_state_l3") && get("zhac_00158d0007a1b2c3_state_l3")->component == "switch");
+    CHECK(get("zhac_00158d0007a1b2c3_brightness_min_1") && get("zhac_00158d0007a1b2c3_brightness_min_1")->component == "number");
+    CHECK(!get("zhac_00158d0007a1b2c3_state_l1") && !get("zhac_00158d0007a1b2c3_brightness_l2"));
 
     // colour: xy from color_x/color_y, hs from hue/saturation; the axes are consumed
     const char* rgb = R"([
@@ -393,6 +448,36 @@ static void test_cover_lock_fan() {
     CHECK(build("x", "", "", R"([{"name":"state","type":"enum","access":3,"values":["a","b"]}])") == 1);
     CHECK(get("zhac_00158d0007a1b2c3_state") && get("zhac_00158d0007a1b2c3_state")->component == "select");
 
+    // A cover per channel (Schneider Wiser E8332SCN300ZB: position_l1 / state_l1, _l2), each on its own topics.
+    const char* wiser = R"([
+        {"name":"state_l1","type":"enum","access":3,"values":["OPEN","CLOSE","STOP"]},
+        {"name":"position_l1","type":"numeric","access":7,"unit":"%","value_min":0,"value_max":100},
+        {"name":"transition_l1","type":"numeric","access":7,"unit":"s","value_min":0,"value_max":300},
+        {"name":"state_l2","type":"enum","access":3,"values":["OPEN","CLOSE","STOP"]},
+        {"name":"position_l2","type":"numeric","access":7,"unit":"%","value_min":0,"value_max":100},
+        {"name":"tilt_l2","type":"numeric","access":3,"value_min":0,"value_max":90},
+        {"name":"curtain_status_1","type":"enum","access":1,"values":["stop","opening","closing"]},
+        {"name":"position_limit","type":"numeric","access":3,"value_min":0,"value_max":100}
+    ])";
+    CHECK(build("curtains", "Schneider Electric", "E8332SCN300ZB", wiser) == 5);   // 2 covers, transition_l1, status, limit
+    const Entity* c1 = get("zhac_00158d0007a1b2c3_cover_l1");
+    CHECK(c1 && c1->component == "cover" && std::string(c1->cfg["name"]) == "Cover l1");
+    CHECK(c1 && std::string(c1->cfg["command_topic"]) == "zhac/devices/00158D0007A1B2C3/state_l1/set");
+    CHECK(c1 && std::string(c1->cfg["state_topic"]) == "zhac/devices/00158D0007A1B2C3/state_l1");
+    CHECK(c1 && std::string(c1->cfg["set_position_topic"]) == "zhac/devices/00158D0007A1B2C3/position_l1/set");
+    CHECK(c1 && std::string(c1->cfg["position_topic"]) == "zhac/devices/00158D0007A1B2C3/position_l1");
+    CHECK(c1 && std::string(c1->cfg["payload_stop"]) == "STOP" && c1->cfg["tilt_command_topic"].isNull());
+    const Entity* c2 = get("zhac_00158d0007a1b2c3_cover_l2");
+    CHECK(c2 && std::string(c2->cfg["set_position_topic"]) == "zhac/devices/00158D0007A1B2C3/position_l2/set");
+    CHECK(c2 && std::string(c2->cfg["tilt_command_topic"]) == "zhac/devices/00158D0007A1B2C3/tilt_l2/set" && c2->cfg["tilt_max"].as<int>() == 90);
+    CHECK(!get("zhac_00158d0007a1b2c3_cover") && !get("zhac_00158d0007a1b2c3_state_l1") && !get("zhac_00158d0007a1b2c3_position_l2"));
+    CHECK(get("zhac_00158d0007a1b2c3_transition_l1") && get("zhac_00158d0007a1b2c3_transition_l1")->component == "number");
+    CHECK(get("zhac_00158d0007a1b2c3_position_limit") && get("zhac_00158d0007a1b2c3_position_limit")->component == "number");
+    // A channel position alone is a cover; the bare cover and a channel's sit side by side.
+    CHECK(build("blind", "", "", R"([{"name":"position_left","type":"numeric","access":3},
+        {"name":"position","type":"numeric","access":3}])") == 2);
+    CHECK(get("zhac_00158d0007a1b2c3_cover_left") && get("zhac_00158d0007a1b2c3_cover"));
+
     const char* lock = R"([
         {"name":"lock_state","type":"binary","access":3},
         {"name":"battery","type":"numeric","access":1,"unit":"%"}
@@ -611,6 +696,7 @@ static void test_support_url() {
 
 int main() {
     test_sensors_and_binary();
+    test_channel_binary_classes();
     test_climate();
     test_cover_lock_fan();
     test_light();

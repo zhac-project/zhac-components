@@ -80,6 +80,36 @@ inline bool zcl_attr_key_is_timer_read(const char* key) {
            std::strncmp(key, "on_at_", 6) == 0 || std::strncmp(key, "off_at_", 7) == 0;
 }
 
+// Is `key` one channel of the property `base`? z2m names a property per channel `<base>_<label>` (an endpoint-map
+// label: occupancy_1, contact_l1, occupancy_left) and the IAS zone's two alarm bits `<base>_alarm_1` / `_alarm_2`
+// (LPC-V1's water_leak_alarm_1). The definition, which knows its labels, is not at hand where keys are matched
+// (an attribute report, the exposes JSON), so the suffix is judged by its shape alone: alarm_<n>, <n>, l<n>
+// (n: 1 to 3 digits), left, right. That covers every channel name of the safety and Home Assistant binary keys
+// in z2m and in embedded-zhc, and no other property starting with such a base (water_leak_alarm_delay,
+// occupancy_timeout, presence_sensitivity_3: test/host/test_zcl_attribute.cpp holds z2m's whole list).
+// Returns the channel: 0 for `base` itself, n for the shapes with a number (so `<base>_0` is 0 too), 1 for left,
+// 2 for right; -1 when `key` is something else.
+inline int zcl_attr_key_channel(const char* key, const char* base) {
+    if (!key || !base) return -1;
+    const std::size_t n = std::strlen(base);
+    if (std::strncmp(key, base, n) != 0) return -1;
+    const char* s = key + n;
+    if (!*s) return 0;
+    if (*s++ != '_') return -1;
+    if (std::strcmp(s, "left") == 0) return 1;
+    if (std::strcmp(s, "right") == 0) return 2;
+    if (std::strncmp(s, "alarm_", 6) == 0) s += 6;
+    else if (*s == 'l') s++;
+    const std::size_t digits = std::strlen(s);
+    if (digits < 1 || digits > 3) return -1;
+    int ch = 0;
+    for (; *s; s++) {
+        if (*s < '0' || *s > '9') return -1;
+        ch = ch * 10 + (*s - '0');
+    }
+    return ch;
+}
+
 // Defense in depth — packed-struct rearrangements that preserve sizeof
 // would silently shift the union and corrupt every NVS-loaded blob
 // (SHA-F11). These fail the build the moment the layout drifts.

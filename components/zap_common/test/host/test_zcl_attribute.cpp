@@ -105,6 +105,66 @@ int main() {
         CHECK(!zcl_attr_key_is_timer_read(nullptr), "timer read: null key is none");
     }
 
+    // ── 10. Per-channel keys: zcl_attr_key_channel(key, base) ──
+    {
+        struct Want { const char* key; const char* base; int ch; };
+        for (const Want& w : {Want{"water_leak", "water_leak", 0}, {"water_leak_alarm_1", "water_leak", 1},
+                              {"water_leak_alarm_2", "water_leak", 2}, {"contact_l1", "contact", 1},
+                              {"water_leak_l2", "water_leak", 2}, {"occupancy_10", "occupancy", 10},
+                              {"occupancy_left", "occupancy", 1}, {"occupancy_right", "occupancy", 2},
+                              {"battery_low_1", "battery_low", 1}, {"carbon_monoxide_alarm_2", "carbon_monoxide", 2}})
+            CHECK(zcl_attr_key_channel(w.key, w.base) == w.ch, w.key);
+        // Every z2m channel name of these bases (oracle z2m_exposes.json, zigbee-herdsman-converters v26.139.0).
+        struct Pos { const char* key; const char* base; };
+        for (const Pos& p : {Pos{"battery_low_1", "battery_low"}, {"carbon_monoxide_alarm_1", "carbon_monoxide"},
+                             {"carbon_monoxide_alarm_2", "carbon_monoxide"}, {"contact_alarm_1", "contact"},
+                             {"contact_alarm_2", "contact"}, {"gas_alarm_1", "gas"}, {"gas_alarm_2", "gas"},
+                             {"occupancy_1", "occupancy"}, {"occupancy_2", "occupancy"}, {"occupancy_3", "occupancy"},
+                             {"occupancy_4", "occupancy"}, {"occupancy_5", "occupancy"}, {"occupancy_6", "occupancy"},
+                             {"occupancy_7", "occupancy"}, {"occupancy_8", "occupancy"}, {"occupancy_9", "occupancy"},
+                             {"occupancy_10", "occupancy"}, {"occupancy_alarm_1", "occupancy"}, {"occupancy_alarm_2", "occupancy"},
+                             {"occupancy_left", "occupancy"}, {"occupancy_right", "occupancy"}, {"smoke_alarm_1", "smoke"},
+                             {"smoke_alarm_2", "smoke"}, {"water_leak_alarm_1", "water_leak"}, {"water_leak_alarm_2", "water_leak"}})
+            CHECK(zcl_attr_key_channel(p.key, p.base) > 0, p.key);
+        // Every other z2m property that starts with one of these bases (the same oracle), the task's examples
+        // and the library's own: a different property, never a channel. Bases: contact occupancy presence vibration
+        // water_leak smoke gas carbon_monoxide tamper battery_low.
+        static const char* const kBases[] = {"contact", "occupancy", "presence", "vibration", "water_leak", "smoke",
+                                             "gas", "carbon_monoxide", "tamper", "battery_low"};
+        for (const char* k : {"carbon_monoxide_value", "contact_last_changed", "contact_mode", "gas_counter_set", "gas_density",
+                              "gas_sensitivity", "gas_sensor_state", "gas_value", "gas_valve_state", "occupancy_and",
+                              "occupancy_distance", "occupancy_hold_time", "occupancy_in", "occupancy_level", "occupancy_or",
+                              "occupancy_out", "occupancy_sensitivity", "occupancy_status", "occupancy_timeout", "presence_delay",
+                              "presence_detect_sensitivity_level", "presence_detection_options", "presence_distance",
+                              "presence_event", "presence_hold_time", "presence_hold_time_level", "presence_illuminance_switch",
+                              "presence_keep_time", "presence_potential", "presence_sensitivity", "presence_sensitivity_10",
+                              "presence_sensitivity_3", "presence_sensitivity_4", "presence_sensitivity_5",
+                              "presence_sensitivity_6", "presence_sensitivity_7", "presence_sensitivity_8",
+                              "presence_sensitivity_9", "presence_sensor_sensitivity", "presence_state", "presence_status",
+                              "presence_switch", "presence_threshold", "presence_time", "presence_timeout",
+                              "smoke_alarm_silenced", "smoke_battery", "smoke_concentration", "smoke_density",
+                              "smoke_density_dbm", "smoke_level", "smoke_sensor_state", "smoke_state", "smoke_unit",
+                              "smoke_value", "tamper_alarm", "tamper_alarm_switch", "tamper_last_changed", "vibration_count",
+                              "vibration_delay", "vibration_detection", "vibration_detection_enabled",
+                              "vibration_detection_sensitivity", "vibration_gear", "vibration_intensity", "vibration_limit",
+                              "vibration_mode", "vibration_sensitivity", "vibration_siren", "vibration_siren_duration",
+                              "water_leak_alarm_control", "water_leak_buzzer", "water_leak_buzzer_alarm_mode",
+                              // the task's examples, and names the library has that z2m does not
+                              "water_leak_alarm_delay", "contact_sensitivity", "water_leak_alarm", "smoke_alarm", "gas_alarm",
+                              "water_leak_detected", "vibration_detected", "smoke_active", "gas_active", "presence_5min",
+                              "contact_open", "occupancy_off",
+                              // shapes the rule refuses
+                              "water_leak_", "water_leak_alarm_", "water_leak_l", "water_leak_1234", "water_leak_alarm_x",
+                              "water_leaks", "water_leak_l1x", "contact_L1"}) {
+            bool any = false;
+            for (const char* b : kBases) any = any || zcl_attr_key_channel(k, b) >= 0;
+            CHECK(!any, k);
+        }
+        CHECK(zcl_attr_key_channel(nullptr, "contact") < 0 && zcl_attr_key_channel("contact", nullptr) < 0 &&
+              zcl_attr_key_channel("", "contact") < 0 && zcl_attr_key_channel("contact_1", "contact_1") == 0,
+              "channel: null and empty keys are none; the base itself is channel 0");
+    }
+
     printf("\n%s — %d failure(s)\n", s_failures ? "FAILED" : "ALL PASS",
            s_failures);
     return s_failures ? 1 : 0;

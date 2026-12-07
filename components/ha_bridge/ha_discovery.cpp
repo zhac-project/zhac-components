@@ -12,7 +12,7 @@
 #include <new>
 
 #include "ArduinoJson.h"
-#include "zcl_attribute.h"   // zcl_attr_key_is_secret
+#include "zcl_attribute.h"   // zcl_attr_key_is_secret, zcl_attr_key_channel
 
 namespace ha {
 namespace {
@@ -49,7 +49,8 @@ constexpr SensorClass kSensorClasses[] = {
     {"pm10",               "pm10",           "µg/m³",                   "measurement"},
 };
 
-// Read-only binary -> binary_sensor device_class. `inverted`: ZHAC follows
+// Read-only binary -> binary_sensor device_class, for the key and each of its
+// channels (zcl_attr_key_channel: water_leak_alarm_1, contact_l1). `inverted`: ZHAC follows
 // zigbee2mqtt, where contact=true means CLOSED, while HA's door class reads
 // "on" as OPEN.
 struct BinaryClass {
@@ -227,9 +228,17 @@ struct Writer {
     // `xy` / `hs`: the device speaks colour; the converter carries the pairs
     // on the keys `color_xy` ("x,y", CIE 1931) and `color_hs` ("h,s", 0-360
     // and 0-100), the same shape Home Assistant's light uses on the wire.
-    void light(const Expose& state, const Expose& bri, const Expose* ct, bool xy, bool hs) {
+    // A composed entity's fields: `key` "light" / "cover" is the device itself (no name of its own), a channel's
+    // "light_l1" / "cover_l2" is named after it ("Light l1").
+    void base_of(JsonDocument& doc, const char* key, const char* whole) const {
+        char label[48];
+        humanize(key, label, sizeof(label));
+        base(doc, key, strcmp(key, whole) == 0 ? nullptr : label);
+    }
+
+    void light(const Expose& state, const Expose& bri, const Expose* ct, bool xy, bool hs, const char* key) {
         JsonDocument doc;
-        base(doc, "light", nullptr);
+        base_of(doc, key, "light");
         char t[160];
         topic_of(t, sizeof(t), state.name, false); doc["state_topic"] = t;
         topic_of(t, sizeof(t), state.name, true);  doc["command_topic"] = t;
@@ -252,7 +261,7 @@ struct Writer {
             topic_of(t, sizeof(t), "color_hs", false); doc["hs_state_topic"] = t;
             topic_of(t, sizeof(t), "color_hs", true);  doc["hs_command_topic"] = t;
         }
-        finish(doc, "light", "light");
+        finish(doc, "light", key);
     }
 
     // Enum option list -> a JSON array, skipping `drop` (HA reserves "none").
@@ -308,9 +317,9 @@ struct Writer {
         finish(doc, "climate", "climate");
     }
 
-    void cover(const Expose* position, const Expose* state, const Expose* tilt) {
+    void cover(const Expose* position, const Expose* state, const Expose* tilt, const char* key) {
         JsonDocument doc;
-        base(doc, "cover", nullptr);
+        base_of(doc, key, "cover");
         if (state) {
             topics(doc, *state, "state_topic", "command_topic");
             doc["payload_open"]  = "OPEN";
@@ -331,7 +340,7 @@ struct Writer {
             doc["tilt_min"] = tilt->has_min ? tilt->min : 0;
             doc["tilt_max"] = tilt->has_max ? tilt->max : 100;
         }
-        finish(doc, "cover", "cover");
+        finish(doc, "cover", key);
     }
 
     // Binary `lock_state` (1/0 both ways), or the zigbee2mqtt shape: commands
@@ -416,8 +425,8 @@ struct Writer {
                 return finish(doc, "switch", e.name);
             }
             bool inverted = false;
-            for (const auto& b : kBinaryClasses) {
-                if (strcmp(b.key, e.name) == 0) {
+            for (const auto& b : kBinaryClasses) {   // each channel of a key is its own entity of the key's class
+                if (zcl_attr_key_channel(e.name, b.key) >= 0) {
                     doc["device_class"] = b.device_class;
                     inverted = b.inverted;
                     break;
@@ -560,33 +569,62 @@ int build_device(const Device& d, const Context& c, EmitFn emit, void* user, boo
         use(lt); use(sp); use(mode); use(preset); use(running); use(fan);
     }
 
-    // state + brightness (+ color_temp), all writable, is a dimmable light.
-    Expose* st = find("state", "binary");
-    Expose* br = find("brightness", "numeric");
-    if (st && br && st->settable() && br->settable()) {
-        Expose* ct  = find_settable("color_temp", "numeric");
-        Expose* cx  = find_settable("color_x", "numeric");
-        Expose* cy  = find_settable("color_y", "numeric");
-        Expose* cxy = find_any("color_xy");
-        Expose* hue = find_settable("hue", "numeric");
-        Expose* sat = find_settable("saturation", "numeric");
-        Expose* chs = find_any("color_hs");
+    // A light and a cover are the device's own (state, position) or one channel's (state_l1, position_l2): one entity
+    // each, on the channel's keys. `sfx` "" is the device's own, else the channel (zcl_attr_key_channel's suffix).
+    char k[64];
+    auto key = [&k](const char* base, const char* sfx) -> const char* {
+        snprintf(k, sizeof(k), "%s%s%s", base, sfx[0] ? "_" : "", sfx);
+        return k;
+    };
+    auto channel = [](const Expose& e, const char* base) -> const char* {   // `base_<channel>`'s channel, else null
+        const size_t len = strlen(base);
+        return strncmp(e.name, base, len) == 0 && e.name[len] == '_' && zcl_attr_key_channel(e.name, base) >= 0
+                   ? e.name + len + 1 : nullptr;
+    };
+
+    // state + brightness (+ color_temp), all writable, is a dimmable light. Colour: the device's own light only.
+    auto light_of = [&](const char* sfx) {
+        Expose* st = find(key("state", sfx), "binary");
+        Expose* br = find(key("brightness", sfx), "numeric");
+        if (!(st && br && st->settable() && br->settable())) return;
+        Expose* ct  = find_settable(key("color_temp", sfx), "numeric");
+        Expose *cx = nullptr, *cy = nullptr, *cxy = nullptr, *hue = nullptr, *sat = nullptr, *chs = nullptr;
+        if (!sfx[0]) {
+            cx  = find_settable("color_x", "numeric");
+            cy  = find_settable("color_y", "numeric");
+            cxy = find_any("color_xy");
+            hue = find_settable("hue", "numeric");
+            sat = find_settable("saturation", "numeric");
+            chs = find_any("color_hs");
+        }
         const bool xy = (cx && cy) || cxy;
         const bool hs = (hue && sat) || chs;
-        w.light(*st, *br, ct, xy, hs);
+        w.light(*st, *br, ct, xy, hs, key("light", sfx));
         use(st); use(br); use(ct);
         if (xy) { use(cx); use(cy); use(cxy); }
         if (hs) { use(hue); use(sat); use(chs); }
-    }
+    };
+    light_of("");
+    for (size_t i = 0; i < n; i++)
+        if (const char* s = channel(ex[i], "state"); s && !ex[i].used) light_of(s);
 
     // Cover: a writable position, and/or a state enum spoken in OPEN / CLOSE.
-    Expose* pos = find_settable("position", "numeric");
-    Expose* cs  = find("state", "enum");
-    if (cs && !(cs->has_value("OPEN") && cs->has_value("CLOSE"))) cs = nullptr;
-    if (pos || cs) {
-        Expose* tilt = find_settable("tilt", "numeric");
-        w.cover(pos, cs, tilt);
+    auto cover_of = [&](const char* sfx) {
+        Expose* pos = find_settable(key("position", sfx), "numeric");
+        Expose* cs  = find(key("state", sfx), "enum");
+        if (cs && !(cs->has_value("OPEN") && cs->has_value("CLOSE"))) cs = nullptr;
+        if (pos && pos->used) pos = nullptr;   // a channel is met by its position and by its state: one cover
+        if (cs && cs->used) cs = nullptr;
+        if (!pos && !cs) return;
+        Expose* tilt = find_settable(key("tilt", sfx), "numeric");
+        w.cover(pos, cs, tilt, key("cover", sfx));
         use(pos); use(cs); use(tilt);
+    };
+    cover_of("");
+    for (size_t i = 0; i < n; i++) {
+        const char* s = channel(ex[i], "position");
+        if (!s) s = channel(ex[i], "state");
+        if (s && !ex[i].used) cover_of(s);
     }
 
     if (Expose* lk = find_settable("lock_state", "binary")) {
