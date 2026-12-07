@@ -30,5 +30,7 @@ static inline BaseType_t xTaskCreatePinnedToCore(void (*fn)(void*), const char*,
 // Free-running tick is not needed for the store/config/attr surface; the
 // pipeline time-window logic (throttle/debounce) is characterized by calling
 // the shadow_pipeline_* helpers directly with explicit timestamps. A fixed 0
-// tick keeps upsert timestamps deterministic.
-static inline TickType_t xTaskGetTickCount(void) { return 0; }
+// tick keeps upsert timestamps deterministic; a test that needs time to pass
+// sets g_stub_ticks and puts it back to 0.
+inline TickType_t g_stub_ticks = 0;
+static inline TickType_t xTaskGetTickCount(void) { return g_stub_ticks; }

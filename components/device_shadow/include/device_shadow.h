@@ -92,6 +92,8 @@ struct DeviceShadowEntry {
     uint32_t      nvs_crc;          // runtime-only: crc32 of the attr blob on flash (PB-02 dedupe)
     bool          nvs_crc_valid;    // runtime-only: nvs_crc is what flash holds
     uint8_t       nvs_attr_count;   // runtime-only: attr_count when that blob was written
+    bool          nvs_hold;         // runtime-only: the saved record did not load (no PSRAM at boot), so it is
+                                    // never written until a later load (task_shadow retries) merges it
     bool          attr_overflow_logged; // T27: once-per-device log gate for the
                                         // DEVICE_SHADOW_ATTR_MAX cap (avoids per-frame spam)
     uint16_t      occupancy_default_s;  // runtime-only: the definition's "no motion"

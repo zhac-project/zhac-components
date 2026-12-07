@@ -45,6 +45,7 @@
 #include "esp_rom_crc.h"    // build valid on-disk CRCs (same fn device_shadow uses)
 #include "freertos/queue.h" // stub: g_stub_queue_receives ends a sweep
 #include "freertos/task.h"  // stub: g_stub_pinned_task is task_shadow
+#include "esp_heap_caps.h"  // stub: g_stub_spiram_fail fails PSRAM allocations
 
 #include <cstdio>
 #include <cstdlib>
@@ -241,7 +242,9 @@ static bool parse_attr_blob(const std::vector<uint8_t>& buf, std::vector<ShadowA
             a.ts = r.ts;
         } else if (hdr.ver == 2) {
             if (end - p < 1) return false;
-            const uint8_t kl = *p++;
+            const uint8_t kb = *p++;                 // key length; bit 7: "maybe cut by the old firmware"
+            const uint8_t kl = kb & 0x7F;
+            a.flags = kb >> 7;
             if (kl == 0 || kl >= ATTR_KEY_MAX || end - p < kl + 1) return false;
             memcpy(a.key, p, kl);
             p += kl;
@@ -1516,7 +1519,103 @@ int main() {
               read_attr_blob(O, "state", &o) && o.int_val == 0 &&
               read_attr_blob(O, "action", &o) && std::string(47, 'a') == o.str_val,
               "a change rewrites it in the new layout (v2), all three keys");
+        CHECK(read_attr_blob(O, "local_temperature_calibrati", &o) && (o.flags & 1),
+              "the 27-character key keeps its 'maybe cut by the old firmware' mark in v2");
+
+        // The old firmware cut `local_temperature_calibration` (29) to 27 characters. When the device reports the
+        // whole key, the cut one goes: from RAM at once, from flash at the next write -- also after a restart
+        // from the v2 record above.
+        const uint64_t O2 = 0x00158D000A0B0C35ULL;
+        restore_from_blobs_of(O, O2);
+        ZapDevice od2{};
+        od2.ieee_addr = O2;
+        ZclAttribute full{};
+        zcl_attr_set_int(&full, "local_temperature_calibration", -15, VAL_INT);
+        for (ZapDevice* d : {&od, &od2}) {
+            CHECK(device_shadow_get_attr(d->ieee_addr, "local_temperature_calibrati", &o), "the cut key is there");
+            device_shadow_process(d, &full, 1);
+            CHECK(!device_shadow_get_attr(d->ieee_addr, "local_temperature_calibrati", &o) &&
+                      device_shadow_get_attr(d->ieee_addr, "local_temperature_calibration", &o) && o.int_val == -15 &&
+                      device_shadow_get_attr(d->ieee_addr, "state", &o),
+                  "the whole key arrives: the cut one is gone, the others stay");
+            device_shadow_flush_now();
+            CHECK(!read_attr_blob(d->ieee_addr, "local_temperature_calibrati", &o) &&
+                      read_attr_blob(d->ieee_addr, "local_temperature_calibration", &o),
+                  "  and the saved record is rewritten without it");
+        }
         device_shadow_remove(O);
+        device_shadow_remove(O2);
+    }
+
+    // ── G28b real_27_character_keys_stay: a key of exactly 27 characters that is a device's own ──
+    // Icon2 has occupied_heating_setpoint_1 (27) beside occupied_heating_setpoint_10..15.
+    {
+        printf("\nG28b real_27_character_keys_stay\n");
+        nvs_stub_reset();
+        const char* k27 = "occupied_heating_setpoint_1";
+        ZclAttribute a{}, b{};
+        zcl_attr_set_int(&a, k27, 2100, VAL_INT);
+        zcl_attr_set_int(&b, "occupied_heating_setpoint_10", 1800, VAL_INT);
+        ShadowAttr o{};
+        // Stored by this firmware: never a cut key.
+        const uint64_t N = 0x00158D000A0B0C36ULL;
+        ZapDevice nd{};
+        nd.ieee_addr = N;
+        device_shadow_process(&nd, &a, 1);
+        device_shadow_process(&nd, &b, 1);
+        CHECK(device_shadow_get_attr(N, k27, &o) && o.int_val == 2100, "a key this firmware stored stays");
+        // From the old firmware's record, then reported under its own name: a real key.
+        const uint64_t V = 0x00158D000A0B0C37ULL;
+        ShadowAttr old = make_attr(k27, VAL_INT, 2000, 0);
+        seed_attr_blob(V, &old, 1, false);
+        ZapDevice vd{};
+        vd.ieee_addr = V;
+        device_shadow_restore_from_pool(&vd, 1);
+        device_shadow_process(&vd, &a, 1);
+        device_shadow_process(&vd, &b, 1);
+        CHECK(device_shadow_get_attr(V, k27, &o) && o.int_val == 2100 &&
+                  device_shadow_get_attr(V, "occupied_heating_setpoint_10", &o),
+              "an old record's 27-character key the device reported itself stays");
+        device_shadow_remove(N);
+        device_shadow_remove(V);
+    }
+
+    // ── G29 no_memory_at_boot: saved keys that did not load are never overwritten ──
+    {
+        printf("\nG29 no_memory_at_boot\n");
+        nvs_stub_reset();
+        const uint64_t H = 0x00158D000A0B0C38ULL;
+        ShadowAttr saved[2] = { make_attr("calibration", VAL_INT, 7, 0), make_attr("mode", VAL_INT, 2, 0) };
+        seed_attr_blob(H, saved, 2, false);
+        const std::vector<uint8_t> before = raw_blob('a', H);
+        ZapDevice hd{};
+        hd.ieee_addr = H;
+        g_stub_spiram_fail = true;     // PSRAM is out at boot: the record does not load
+        device_shadow_restore_from_pool(&hd, 1);
+        g_stub_spiram_fail = false;
+        ShadowAttr o{};
+        CHECK(!device_shadow_get_attr(H, "calibration", &o), "fixture: the saved keys did not load");
+        ZclAttribute rep{};
+        zcl_attr_set_int(&rep, "state", 1, VAL_BOOL);
+        device_shadow_process(&hd, &rep, 1);
+        device_shadow_flush_now();
+        CHECK(raw_blob('a', H) == before, "a report does not overwrite the record that did not load");
+        g_stub_spiram_fail = true;
+        run_one_sweep();               // the sweep tries the load again: still no memory
+        g_stub_spiram_fail = false;
+        device_shadow_flush_now();
+        CHECK(raw_blob('a', H) == before && !device_shadow_get_attr(H, "calibration", &o),
+              "  nor while the load keeps failing");
+        g_stub_ticks = pdMS_TO_TICKS(61000);   // a minute on: the next retry is due
+        run_one_sweep();               // memory again: the load succeeds, the saved keys join the new one
+        g_stub_ticks = 0;
+        CHECK(device_shadow_get_attr(H, "calibration", &o) && o.int_val == 7 && device_shadow_get_attr(H, "mode", &o) &&
+                  device_shadow_get_attr(H, "state", &o) && o.int_val == 1,
+              "once it loads, the saved keys join the reported one");
+        device_shadow_flush_now();
+        CHECK(read_attr_blob(H, "calibration", &o) && read_attr_blob(H, "mode", &o) && read_attr_blob(H, "state", &o),
+              "  and the record is written with all three");
+        device_shadow_remove(H);
     }
 
     printf("\n%s — %d failure(s)\n", s_failures ? "FAILED" : "ALL PASS", s_failures);
