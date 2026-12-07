@@ -24,7 +24,9 @@ static inline QueueHandle_t xQueueCreate(UBaseType_t, UBaseType_t) {
     static int s_queue_obj = 0;
     return &s_queue_obj;
 }
-static inline BaseType_t xQueueSend(QueueHandle_t, const void*, TickType_t) { return pdTRUE; }
+// True: every send fails, as a full queue would (a timer callback then leaves its work to the sweep).
+inline bool g_stub_queue_send_fails = false;
+static inline BaseType_t xQueueSend(QueueHandle_t, const void*, TickType_t) { return g_stub_queue_send_fails ? pdFALSE : pdTRUE; }
 static inline BaseType_t xQueueReceive(QueueHandle_t, void*, TickType_t) {
     if (g_stub_queue_receives == 0) throw StubStop{};
     if (g_stub_queue_receives > 0) g_stub_queue_receives--;

@@ -799,13 +799,18 @@ static void occupancy_apply_locked(DeviceShadowEntry* e) {
     // window; this closes it.)
     if (e->occupancy_timer && xTimerIsTimerActive(e->occupancy_timer)) return;
 
-    ZclAttribute synthetic{};
-    zcl_attr_set_int(&synthetic, KEY_OCCUPANCY, 0, VAL_BOOL);
-    synthetic.cluster = 0x0406;
-    synthetic.attr_id = 0x0000;
-
-    upsert_cache(e, &synthetic, 1);
-    stage_attrs(e, &synthetic, 1);
+    // Every occupancy key the device has: `occupancy`, and each channel z2m names (occupancy_left, occupancy_2:
+    // zcl_attr_key_channel). One TTL for them all, restarted by any: ponytail, a channel clears up to one interval
+    // late while another keeps seeing motion; a TTL per channel if that matters.
+    for (uint8_t j = 0; j < e->attr_count; j++) {
+        if (zcl_attr_key_channel(e->attrs[j].key, KEY_OCCUPANCY) < 0) continue;
+        ZclAttribute synthetic{};
+        zcl_attr_set_int(&synthetic, e->attrs[j].key, 0, VAL_BOOL);   // the key is in the cache: upsert keeps j's place
+        synthetic.cluster = 0x0406;
+        synthetic.attr_id = 0x0000;
+        upsert_cache(e, &synthetic, 1);
+        stage_attrs(e, &synthetic, 1);
+    }
     mark_attrs_dirty(e);
     no_occ_do_locked(e, e->no_occ.on_occupancy(false));
 
@@ -907,7 +912,7 @@ static void apply_pipeline_and_stage(DeviceShadowEntry* e,
 
     if (const uint16_t occ_s = occupancy_interval(e); occ_s > 0) {
         for (uint8_t i = 0; i < n; i++) {
-            if (strncmp(filtered[i].key, KEY_OCCUPANCY, ATTR_KEY_MAX) == 0
+            if (zcl_attr_key_channel(filtered[i].key, KEY_OCCUPANCY) >= 0   // a channel's too (occupancy_left)
                 && filtered[i].int_val == 1) {
                 if (!e->occupancy_timer) {
                     e->occupancy_timer = xTimerCreate("occ_ttl",
@@ -924,12 +929,22 @@ static void apply_pipeline_and_stage(DeviceShadowEntry* e,
         }
     }
 
+    // "No motion since" follows the device's motion: any of its occupancy keys (occupancy, or each channel's,
+    // occupancy_left ...) true, this report's values over the cache's.
+    bool occ_reported = false, occupied = false;
+    auto in_report = [&](const char* key) {
+        for (uint8_t i = 0; i < n; i++) if (strncmp(filtered[i].key, key, ATTR_KEY_MAX) == 0) return true;
+        return false;
+    };
     for (uint8_t i = 0; i < n; i++) {
-        if (strncmp(filtered[i].key, KEY_OCCUPANCY, ATTR_KEY_MAX) == 0) {
-            no_occ_do_locked(e, e->no_occ.on_occupancy(filtered[i].int_val != 0));
-            break;
-        }
+        if (zcl_attr_key_channel(filtered[i].key, KEY_OCCUPANCY) < 0) continue;
+        occ_reported = true;
+        occupied = occupied || filtered[i].int_val != 0;
     }
+    for (uint8_t j = 0; occ_reported && !occupied && j < e->attr_count; j++)
+        occupied = zcl_attr_key_channel(e->attrs[j].key, KEY_OCCUPANCY) >= 0 && e->attrs[j].int_val != 0 &&
+                   !in_report(e->attrs[j].key);
+    if (occ_reported) no_occ_do_locked(e, e->no_occ.on_occupancy(occupied));
 
     if (const uint16_t vib_s = e->vibration_default_s; vib_s > 0) {
         for (uint8_t i = 0; i < n; i++) {

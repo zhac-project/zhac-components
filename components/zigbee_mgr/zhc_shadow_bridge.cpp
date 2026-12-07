@@ -182,8 +182,10 @@ extern "C" void zhc_shadow_update_cb(uint64_t ieee,
     // A sensor that reports motion but never "no motion" gets its def's
     // interval (z2m option occupancy_timeout) before the report arms the
     // shadow's TTL. Passed with every occupancy report: the lookup is
-    // memoized, and a late identity (zigbee_identity) changes the def.
-    if (std::strcmp(attr.key, "occupancy") == 0) {
+    // memoized, and a late identity (zigbee_identity) changes the def. A
+    // channel's occupancy too (occupancy_left, occupancy_2: the shadow's TTL
+    // clears each, zcl_attr_key_channel).
+    if (zcl_attr_key_channel(attr.key, "occupancy") >= 0) {
         device_shadow_set_occupancy_default(
             ieee, zhac_adapter_occupancy_timeout_default(id.model, id.manuf));
     }

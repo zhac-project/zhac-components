@@ -67,10 +67,11 @@ bool zhac_adapter_has_def(uint64_t, const char*, const char*) { return false; }
 
 uint8_t zhac_adapter_power_source_override(const char*, const char*) { return 0; }
 
-// One matched definition with a "no motion" default (z2m occupancy_timeout):
-// the Aqara PIR, 90 s. Everything else has none.
+// The matched definitions with a "no motion" default (z2m occupancy_timeout):
+// the Aqara PIR and TERNCY-PP01 (per side), 90 s. Everything else has none.
 uint16_t zhac_adapter_occupancy_timeout_default(const char* model_id, const char*) {
-    return (model_id && std::strcmp(model_id, "lumi.sensor_motion.aq2") == 0) ? 90 : 0;
+    return (model_id && (std::strcmp(model_id, "lumi.sensor_motion.aq2") == 0 ||
+                         std::strcmp(model_id, "TERNCY-PP01") == 0)) ? 90 : 0;
 }
 // And one with a vibration reset (z2m vibration_timeout): DJT11LM, 90 s.
 uint16_t zhac_adapter_vibration_timeout_default(const char* model_id, const char*) {

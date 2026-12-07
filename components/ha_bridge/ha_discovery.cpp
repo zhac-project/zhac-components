@@ -451,8 +451,8 @@ struct Writer {
                 return finish(doc, "number", e.name);
             }
             const char* sc = "measurement";
-            for (const auto& s : kSensorClasses) {
-                if (strcmp(s.key, e.name) == 0 && unit_in(s.units, e.unit)) {
+            for (const auto& s : kSensorClasses) {   // the key or a channel of it (temperature_l1, power_2)
+                if (zcl_attr_key_channel(e.name, s.key) >= 0 && unit_in(s.units, e.unit)) {
                     doc["device_class"] = s.device_class;
                     sc = s.state_class;
                     break;
@@ -569,24 +569,26 @@ int build_device(const Device& d, const Context& c, EmitFn emit, void* user, boo
         use(lt); use(sp); use(mode); use(preset); use(running); use(fan);
     }
 
-    // A light and a cover are the device's own (state, position) or one channel's (state_l1, position_l2): one entity
-    // each, on the channel's keys. `sfx` "" is the device's own, else the channel (zcl_attr_key_channel's suffix).
+    // A light and a cover are the device's own (state, position) or one channel's: one entity each, on that channel's
+    // keys. `sfx` "" is the device's own, else the channel. A channel is found by structure, its keys pairing on one
+    // suffix whatever it is (state_l1 + brightness_l1, state_top + position_top): an endpoint label has any shape.
     char k[64];
     auto key = [&k](const char* base, const char* sfx) -> const char* {
         snprintf(k, sizeof(k), "%s%s%s", base, sfx[0] ? "_" : "", sfx);
         return k;
     };
-    auto channel = [](const Expose& e, const char* base) -> const char* {   // `base_<channel>`'s channel, else null
+    auto suffix = [](const Expose& e, const char* base) -> const char* {   // `base_<s>`'s s, else null
         const size_t len = strlen(base);
-        return strncmp(e.name, base, len) == 0 && e.name[len] == '_' && zcl_attr_key_channel(e.name, base) >= 0
-                   ? e.name + len + 1 : nullptr;
+        return strncmp(e.name, base, len) == 0 && e.name[len] == '_' && e.name[len + 1] ? e.name + len + 1 : nullptr;
     };
 
-    // state + brightness (+ color_temp), all writable, is a dimmable light. Colour: the device's own light only.
+    // state + brightness (+ color_temp), all writable, is a dimmable light. A brightness or state with a category
+    // (config, diagnostic) is a setting, not a lamp's: Slacky OS_Thermostat pairs a relay's state_1 with its display's
+    // brightness_1. Colour: the device's own light only.
     auto light_of = [&](const char* sfx) {
         Expose* st = find(key("state", sfx), "binary");
         Expose* br = find(key("brightness", sfx), "numeric");
-        if (!(st && br && st->settable() && br->settable())) return;
+        if (!(st && br && st->settable() && br->settable()) || st->category || br->category) return;
         Expose* ct  = find_settable(key("color_temp", sfx), "numeric");
         Expose *cx = nullptr, *cy = nullptr, *cxy = nullptr, *hue = nullptr, *sat = nullptr, *chs = nullptr;
         if (!sfx[0]) {
@@ -606,9 +608,11 @@ int build_device(const Device& d, const Context& c, EmitFn emit, void* user, boo
     };
     light_of("");
     for (size_t i = 0; i < n; i++)
-        if (const char* s = channel(ex[i], "state"); s && !ex[i].used) light_of(s);
+        if (const char* s = suffix(ex[i], "state"); s && !ex[i].used && ex[i].is("binary")) light_of(s);
 
-    // Cover: a writable position, and/or a state enum spoken in OPEN / CLOSE.
+    // Cover: a writable position, and/or a state enum spoken in OPEN / CLOSE. A channel's state in those words anchors
+    // it whatever its suffix; a channel's position alone only with zcl_attr_key_channel's suffix (position_l1), as a
+    // setting may start with position too.
     auto cover_of = [&](const char* sfx) {
         Expose* pos = find_settable(key("position", sfx), "numeric");
         Expose* cs  = find(key("state", sfx), "enum");
@@ -622,9 +626,10 @@ int build_device(const Device& d, const Context& c, EmitFn emit, void* user, boo
     };
     cover_of("");
     for (size_t i = 0; i < n; i++) {
-        const char* s = channel(ex[i], "position");
-        if (!s) s = channel(ex[i], "state");
-        if (s && !ex[i].used) cover_of(s);
+        if (ex[i].used) continue;
+        if (const char* s = suffix(ex[i], "state"); s && ex[i].is("enum") && ex[i].has_value("OPEN") && ex[i].has_value("CLOSE"))
+            cover_of(s);
+        else if (const char* p = suffix(ex[i], "position"); p && zcl_attr_key_channel(ex[i].name, "position") > 0) cover_of(p);
     }
 
     if (Expose* lk = find_settable("lock_state", "binary")) {

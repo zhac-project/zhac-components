@@ -955,6 +955,51 @@ int main() {
         CHECK(device_shadow_get_occupancy_timeout(0xDEADULL) == 0, "unknown device: 0");
     }
 
+    // ── G13b: z2m's per-channel occupancy (occupancy_left, occupancy_2; zcl_attr_key_channel) arms the TTL too, and
+    //    when it runs out every occupancy key the device has goes to 0; a property that only starts with occupancy is
+    //    neither (task C7 fix round 1) ──
+    {
+        printf("\nG13b occupancy channels\n");
+        auto fire_ttl = [] {   // the TTL's callback meets a full queue: the next sweep clears
+            if (!g_stub_last_timer_cb) return false;
+            g_stub_queue_send_fails = true;
+            g_stub_last_timer_cb(nullptr);
+            g_stub_queue_send_fails = false;
+            run_one_sweep();
+            return true;
+        };
+        ShadowAttr o{};
+        const uint64_t T = 0x0F52ULL;   // TERNCY-PP01's sides
+        ZapDevice tdev{};
+        tdev.ieee_addr = T;
+        CHECK(device_shadow_set_occupancy_default(T, 90), "the definition's interval");
+        ZclAttribute occ[3]{};
+        zcl_attr_set_int(&occ[0], "occupancy_left", 1, VAL_BOOL);
+        zcl_attr_set_int(&occ[1], "occupancy_right", 1, VAL_BOOL);
+        zcl_attr_set_int(&occ[2], "occupancy_timeout", 1, VAL_INT);
+        g_stub_last_timer_cb = nullptr;
+        const int arms0 = g_stub_change_period_calls;
+        device_shadow_process(&tdev, &occ[2], 1);
+        CHECK(g_stub_change_period_calls == arms0, "occupancy_timeout=1 is a setting: no TTL");
+        device_shadow_process(&tdev, occ, 2);
+        CHECK(g_stub_change_period_calls == arms0 + 1 && g_stub_last_period == pdMS_TO_TICKS(90000),
+              "a channel's occupancy=1 arms the TTL with the interval");
+        CHECK(fire_ttl() && device_shadow_get_attr(T, "occupancy_left", &o) && o.int_val == 0 &&
+              device_shadow_get_attr(T, "occupancy_right", &o) && o.int_val == 0, "its end clears each channel");
+        CHECK(!device_shadow_get_attr(T, "occupancy", &o), "and makes up no bare occupancy");
+        CHECK(device_shadow_get_attr(T, "occupancy_timeout", &o) && o.int_val == 1, "the setting is left alone");
+
+        const uint64_t B = 0x0F53ULL;   // a plain PIR: as before
+        ZapDevice bdev{};
+        bdev.ieee_addr = B;
+        CHECK(device_shadow_set_occupancy_default(B, 60), "the bare key's interval");
+        g_stub_last_timer_cb = nullptr;
+        ZclAttribute bare[1]{};
+        zcl_attr_set_int(&bare[0], "occupancy", 1, VAL_BOOL);
+        device_shadow_process(&bdev, bare, 1);
+        CHECK(fire_ttl() && device_shadow_get_attr(B, "occupancy", &o) && o.int_val == 0, "the bare key: occupancy=0 at the TTL's end");
+    }
+
     // ── G14: restore puts the persisted _last_seen back on the device ──────
     // The shadow saves the time of each device's last report with its attrs.
     // Restore used to copy it into a stack ZapDevice handed to
@@ -1131,6 +1176,24 @@ int main() {
               "nothing published before the count runs out");
         CHECK(device_shadow_set_no_occupancy_since(N, 0) &&
               device_shadow_get_no_occupancy_since(N) == 0, "0 turns it off");
+
+        // Per channel (TERNCY-PP01's sides; task C7 fix round 1): no motion is no motion on any channel.
+        const uint64_t M = 0x00158D000A0B0C1AULL;
+        CHECK(device_shadow_set_no_occupancy_since(M, 120), "a two-sided sensor: 120 s");
+        ZapDevice md{};
+        md.ieee_addr = M;
+        ZclAttribute sides[2]{};
+        zcl_attr_set_int(&sides[0], "occupancy_left", 1, VAL_BOOL);
+        zcl_attr_set_int(&sides[1], "occupancy_right", 1, VAL_BOOL);
+        device_shadow_process(&md, sides, 2);
+        const int arms1 = g_stub_change_period_calls;
+        zcl_attr_set_int(&sides[0], "occupancy_left", 0, VAL_BOOL);
+        device_shadow_process(&md, sides, 1);
+        CHECK(g_stub_change_period_calls == arms1, "the left side clears, the right still sees motion: no count");
+        zcl_attr_set_int(&sides[1], "occupancy_right", 0, VAL_BOOL);
+        device_shadow_process(&md, &sides[1], 1);
+        CHECK(g_stub_change_period_calls == arms1 + 1 && g_stub_last_period == pdMS_TO_TICKS(120u * 1000u),
+              "both clear: the 120 s count starts");
     }
 
     // ── G20 optimistic text value (an enum the device reported as text) ────

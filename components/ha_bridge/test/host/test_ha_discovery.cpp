@@ -129,6 +129,22 @@ static void test_channel_binary_classes() {
         const Entity* e = get(uid);
         CHECK(e && e->cfg["device_class"].isNull() && std::string(e->cfg["payload_on"]) == "1");
     }
+    // A sensor's channels take its class too (temperature_l1, power_2); its unit still has to fit.
+    CHECK(build("meter", "", "", R"([
+        {"name":"temperature_l1","type":"numeric","access":1,"unit":"°C"},
+        {"name":"power_2","type":"numeric","access":1,"unit":"W"},
+        {"name":"energy_left","type":"numeric","access":1,"unit":"kWh"},
+        {"name":"humidity_1","type":"numeric","access":1,"unit":"lux"},
+        {"name":"temperature_max","type":"numeric","access":1,"unit":"°C"}
+    ])") == 5);
+    const Entity* t1 = get("zhac_00158d0007a1b2c3_temperature_l1");
+    CHECK(t1 && std::string(t1->cfg["device_class"]) == "temperature" && std::string(t1->cfg["state_class"]) == "measurement");
+    const Entity* p2 = get("zhac_00158d0007a1b2c3_power_2");
+    CHECK(p2 && std::string(p2->cfg["device_class"]) == "power");
+    const Entity* el = get("zhac_00158d0007a1b2c3_energy_left");
+    CHECK(el && std::string(el->cfg["device_class"]) == "energy" && std::string(el->cfg["state_class"]) == "total_increasing");
+    CHECK(get("zhac_00158d0007a1b2c3_humidity_1") && get("zhac_00158d0007a1b2c3_humidity_1")->cfg["device_class"].isNull());
+    CHECK(get("zhac_00158d0007a1b2c3_temperature_max") && get("zhac_00158d0007a1b2c3_temperature_max")->cfg["device_class"].isNull());
 }
 
 static void test_light() {
@@ -172,6 +188,38 @@ static void test_light() {
     CHECK(get("zhac_00158d0007a1b2c3_state_l3") && get("zhac_00158d0007a1b2c3_state_l3")->component == "switch");
     CHECK(get("zhac_00158d0007a1b2c3_brightness_min_1") && get("zhac_00158d0007a1b2c3_brightness_min_1")->component == "number");
     CHECK(!get("zhac_00158d0007a1b2c3_state_l1") && !get("zhac_00158d0007a1b2c3_brightness_l2"));
+
+    // Any channel name pairs by structure (Dymera 046677585235: `top` / `bottom`, outside the key-shape rule).
+    const char* dymera = R"([
+        {"name":"state_top","type":"binary","access":3},
+        {"name":"brightness_top","type":"numeric","access":3,"value_min":0,"value_max":254},
+        {"name":"color_temp_top","type":"numeric","access":3,"unit":"mired","value_min":153,"value_max":500},
+        {"name":"state_bottom","type":"binary","access":3},
+        {"name":"brightness_bottom","type":"numeric","access":3,"value_min":0,"value_max":254}
+    ])";
+    CHECK(build("lamp", "Philips", "046677585235", dymera) == 2);
+    l = get("zhac_00158d0007a1b2c3_light_top");
+    CHECK(l && std::string(l->cfg["name"]) == "Light top" &&
+          std::string(l->cfg["color_temp_command_topic"]) == "zhac/devices/00158D0007A1B2C3/color_temp_top/set");
+    l = get("zhac_00158d0007a1b2c3_light_bottom");
+    CHECK(l && std::string(l->cfg["brightness_command_topic"]) == "zhac/devices/00158D0007A1B2C3/brightness_bottom/set");
+
+    // A relay next to a display brightness setting is no light (Slacky OS_Thermostat: state_1 + brightness_1 config),
+    // nor is a bare state next to a config brightness.
+    const char* slacky = R"([
+        {"name":"state_1","type":"binary","access":3},
+        {"name":"state_2","type":"binary","access":3},
+        {"name":"brightness_1","type":"numeric","access":3,"category":"config","value_min":0,"value_max":8},
+        {"name":"brightness_2","type":"numeric","access":3,"category":"config","value_min":0,"value_max":8}
+    ])";
+    CHECK(build("thermostat", "Slacky-DIY", "OS_Thermostat", slacky) == 4);
+    CHECK(!get("zhac_00158d0007a1b2c3_light_1") && !get("zhac_00158d0007a1b2c3_light_2"));
+    CHECK(get("zhac_00158d0007a1b2c3_state_1") && get("zhac_00158d0007a1b2c3_state_1")->component == "switch");
+    l = get("zhac_00158d0007a1b2c3_brightness_1");
+    CHECK(l && l->component == "number" && std::string(l->cfg["entity_category"]) == "config");
+    CHECK(build("relay", "", "", R"([{"name":"state","type":"binary","access":3},
+        {"name":"brightness","type":"numeric","access":3,"category":"config"}])") == 2);
+    CHECK(!get("zhac_00158d0007a1b2c3_light") && get("zhac_00158d0007a1b2c3_state"));
 
     // colour: xy from color_x/color_y, hs from hue/saturation; the axes are consumed
     const char* rgb = R"([
@@ -473,6 +521,29 @@ static void test_cover_lock_fan() {
     CHECK(!get("zhac_00158d0007a1b2c3_cover") && !get("zhac_00158d0007a1b2c3_state_l1") && !get("zhac_00158d0007a1b2c3_position_l2"));
     CHECK(get("zhac_00158d0007a1b2c3_transition_l1") && get("zhac_00158d0007a1b2c3_transition_l1")->component == "number");
     CHECK(get("zhac_00158d0007a1b2c3_position_limit") && get("zhac_00158d0007a1b2c3_position_limit")->component == "number");
+    // Any channel name pairs by structure (Feibit TCUR218W-V1: `top` / `bottom`, outside the key-shape rule): a state
+    // spoken in OPEN / CLOSE is a cover's, with the position and tilt of the same channel.
+    const char* feibit = R"([
+        {"name":"state_top","type":"enum","access":3,"values":["OPEN","CLOSE","STOP"]},
+        {"name":"position_top","type":"numeric","access":3,"unit":"%","value_min":0,"value_max":100},
+        {"name":"tilt_top","type":"numeric","access":3,"unit":"%","value_min":0,"value_max":100},
+        {"name":"state_bottom","type":"enum","access":3,"values":["OPEN","CLOSE","STOP"]},
+        {"name":"position_bottom","type":"numeric","access":3,"unit":"%","value_min":0,"value_max":100},
+        {"name":"tilt_bottom","type":"numeric","access":3,"unit":"%","value_min":0,"value_max":100}
+    ])";
+    CHECK(build("double_blind", "Feibit", "TCUR218W-V1", feibit) == 2);
+    const Entity* top = get("zhac_00158d0007a1b2c3_cover_top");
+    CHECK(top && std::string(top->cfg["name"]) == "Cover top" &&
+          std::string(top->cfg["command_topic"]) == "zhac/devices/00158D0007A1B2C3/state_top/set" &&
+          std::string(top->cfg["set_position_topic"]) == "zhac/devices/00158D0007A1B2C3/position_top/set" &&
+          std::string(top->cfg["tilt_command_topic"]) == "zhac/devices/00158D0007A1B2C3/tilt_top/set");
+    const Entity* bottom = get("zhac_00158d0007a1b2c3_cover_bottom");
+    CHECK(bottom && std::string(bottom->cfg["position_topic"]) == "zhac/devices/00158D0007A1B2C3/position_bottom");
+    // A position setting is no cover; nor is a position of a channel whose state is not a cover's.
+    CHECK(build("x", "", "", R"([{"name":"position_offset","type":"numeric","access":3,"category":"config"},
+        {"name":"position_top","type":"numeric","access":3},
+        {"name":"state_top","type":"binary","access":3}])") == 3);
+    CHECK(!get("zhac_00158d0007a1b2c3_cover_offset") && !get("zhac_00158d0007a1b2c3_cover_top"));
     // A channel position alone is a cover; the bare cover and a channel's sit side by side.
     CHECK(build("blind", "", "", R"([{"name":"position_left","type":"numeric","access":3},
         {"name":"position","type":"numeric","access":3}])") == 2);

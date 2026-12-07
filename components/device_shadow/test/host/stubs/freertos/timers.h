@@ -11,17 +11,23 @@
 //   xTimerCreate        → non-null dummy handle (so the create-guard succeeds)
 //   xTimerReset/Change  → pdPASS
 //   xTimerIsTimerActive → pdFALSE (never armed from the host's perspective)
-//   pvTimerGetTimerID   → nullptr (only read inside never-firing callbacks)
+//   pvTimerGetTimerID   → the ID the LAST xTimerCreate was given
 //   vTimerSetTimerID    → no-op (relocation fixup in device_shadow_remove)
+// A test may fire the last created timer itself: g_stub_last_timer_cb(handle) runs the real callback, which reads
+// its entry back through pvTimerGetTimerID (so nothing may create another timer, or relocate the entry, in between).
 #pragma once
 #include "FreeRTOS.h"
 
 typedef void* TimerHandle_t;
 typedef void (*TimerCallbackFunction_t)(TimerHandle_t);
 
+inline void*                   g_stub_last_timer_id = nullptr;
+inline TimerCallbackFunction_t g_stub_last_timer_cb = nullptr;
 static inline TimerHandle_t xTimerCreate(const char*, TickType_t, UBaseType_t,
-                                         void*, TimerCallbackFunction_t) {
+                                         void* id, TimerCallbackFunction_t cb) {
     static int s_timer_obj = 0;
+    g_stub_last_timer_id = id;
+    g_stub_last_timer_cb = cb;
     return &s_timer_obj;
 }
 static inline BaseType_t xTimerReset(TimerHandle_t, TickType_t) { return pdPASS; }
@@ -38,5 +44,5 @@ static inline BaseType_t xTimerChangePeriod(TimerHandle_t, TickType_t period, Ti
 static inline BaseType_t xTimerDelete(TimerHandle_t, TickType_t) { return pdPASS; }
 static inline BaseType_t xTimerStop(TimerHandle_t, TickType_t) { return pdPASS; }
 static inline BaseType_t xTimerIsTimerActive(TimerHandle_t) { return pdFALSE; }
-static inline void*      pvTimerGetTimerID(TimerHandle_t) { return nullptr; }
+static inline void*      pvTimerGetTimerID(TimerHandle_t) { return g_stub_last_timer_id; }
 static inline void       vTimerSetTimerID(TimerHandle_t, void*) {}

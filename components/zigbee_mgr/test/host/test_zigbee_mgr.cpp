@@ -737,6 +737,18 @@ int main() {
         report(kPlainIeee, "vibration", 1 /*Bool*/, 0, 0, 0.0f, true, nullptr);
         CHECK(device_shadow_get_vibration_timeout(kPlainIeee) == 0, "a def without the option gets none");
 
+        // z2m's per-channel occupancy (TERNCY-PP01's occupancy_left / _right; zcl_attr_key_channel) carries the
+        // default too; a setting that only starts with occupancy does not (task C7 fix round 1).
+        const uint64_t kSidesIeee = 0x2222000000000021ULL;
+        ZapDevice* sides = pool_add();
+        sides->ieee_addr = kSidesIeee;
+        sides->nwk_addr  = 0x2021;
+        std::snprintf(sides->model_id, sizeof(sides->model_id), "%s", "TERNCY-PP01");
+        report(kSidesIeee, "occupancy_timeout", 2 /*Uint*/, 0, 30, 0.0f, false, nullptr);
+        CHECK(device_shadow_get_occupancy_timeout(kSidesIeee) == 0, "occupancy_timeout=30 is a setting: no default from it");
+        report(kSidesIeee, "occupancy_left", 1 /*Bool*/, 0, 0, 0.0f, true, nullptr);
+        CHECK(device_shadow_get_occupancy_timeout(kSidesIeee) == 90, "a side's occupancy passes the def's 90 s default");
+
         // A raw `dp_<id>` the definition now decodes: zhc_adapter sends
         // ZHAC_SHADOW_KIND_REMOVE and the saved value goes.
         report(kBatIeee, "dp_20", 3 /*Int*/, 5, 0, 0.0f, false, nullptr);
