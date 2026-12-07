@@ -24,7 +24,7 @@
 namespace zhac_wake {
 
 constexpr std::size_t   kSlots    = 16;
-constexpr std::size_t   kKeyMax   = 28;                    // ATTR_KEY_MAX
+constexpr std::size_t   kKeyMax   = 47;                    // ATTR_KEY_MAX - 1: a z2m key, whole
 constexpr std::size_t   kFrameMax = 64;                    // the adapter's encode buffer
 constexpr std::uint32_t kMaxAgeMs = 60u * 60u * 1000u;     // an hour
 constexpr std::uint32_t kMinGapMs = 10u * 1000u;           // past the ~7.7 s indirect hold

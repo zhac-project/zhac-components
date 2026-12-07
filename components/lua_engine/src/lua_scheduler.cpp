@@ -302,7 +302,7 @@ typedef struct {
 
 typedef struct {
     LuaEventKind kind;
-    uint8_t      payload[96];   // mirrors EventBus Event::data layout
+    uint8_t      payload[sizeof(Event::data)];   // mirrors EventBus Event::data layout
 } EventArgs;
 
 typedef struct {
@@ -538,13 +538,13 @@ extern "C" bool lua_scheduler_push_run_named(const char* name,
 }
 
 extern "C" bool lua_scheduler_push_event(uint8_t event_kind,
-                                           const void* payload_96) {
+                                           const void* payload) {
     LuaMsg m = {};
     m.kind = MSG_EVENT;
     m.gen  = s_gen.load(std::memory_order_relaxed);
     m.event.kind = (LuaEventKind)event_kind;
-    if (payload_96) {
-        memcpy(m.event.payload, payload_96, 96);
+    if (payload) {
+        memcpy(m.event.payload, payload, sizeof(m.event.payload));
     }
     // From EventBus context — the event_bus task isn't an ISR, so a
     // normal send is correct. Use 0 timeout; if TaskLua is behind we
@@ -691,14 +691,14 @@ static int push_event_args(lua_State* co, const EventArgs* e) {
             lua_newtable(co);
             return 1;
         case LUA_EVT_ATTR: {
-            // ZclAttrEvent layout (packed, 96 B, schema v6): ieee(8),
-            // nwk(2), ep(1), val_type(1), cluster(2), attr_id(2),
-            // key[ATTR_KEY_MAX=28], union{int32_t int_val | char
-            // str_val[ATTR_STR_MAX=48]}, _pad(4). T20: read every field
-            // through offsetof on the canonical struct so the value union
-            // is at offset 44 (v6) — the previous hardcoded 36 was the v5
-            // offset (key was [20]) and fed handlers garbage after the
-            // schema widened. The struct is the single source of truth.
+            // ZclAttrEvent layout (packed, 168 B): ieee(8), nwk(2), ep(1),
+            // val_type(1), cluster(2), attr_id(2), key[ATTR_KEY_MAX=48],
+            // union{int32_t int_val | char str_val[ATTR_STR_MAX=96]},
+            // more(1), _pad(7). T20: read every field through offsetof on
+            // the canonical struct so the value union is where the schema
+            // puts it (offset 64 today) — a hardcoded offset fed handlers
+            // garbage the last time the schema widened. The struct is the
+            // single source of truth.
             const uint8_t* p = e->payload;
             uint64_t ieee;    memcpy(&ieee,    p + offsetof(ZclAttrEvent, ieee),    8);
             uint16_t cluster; memcpy(&cluster, p + offsetof(ZclAttrEvent, cluster), 2);
@@ -711,7 +711,7 @@ static int push_event_args(lua_State* co, const EventArgs* e) {
                      (unsigned long long)ieee);
             lua_pushstring(co, ieee_hex);
             // P5 (FINDINGS §2, T2): `key` and the VAL_STR value are read
-            // straight out of the raw 96-byte event-bus payload. The
+            // straight out of the raw event-bus payload. The
             // canonical producers NUL-terminate (zcl_attribute.h), but the
             // event-bus transport is generic — a non-canonical producer
             // that fills the whole field would leave lua_pushstring (which

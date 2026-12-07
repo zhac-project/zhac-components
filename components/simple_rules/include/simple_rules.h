@@ -112,7 +112,7 @@ void simple_rules_set_script_hook(simple_rules_script_hook_t hook);
 struct RuleAction {
     ActionType type;
     char       arg0[32];  // device ref / topic / event name / message
-    char       arg1[32];  // attr key (ATTR_KEY_MAX 28 fits) / payload / timer index
+    char       arg1[ATTR_KEY_MAX];  // attr key (any z2m key) / payload / timer index
     char       arg2[20];  // attr value
     // Tier-2 value expression (extra/docs/2026-07-08-simple-rules-expr-tier2-plan.md):
     // when the VALUE argument of zigbee.set / publish uses %value% beyond the

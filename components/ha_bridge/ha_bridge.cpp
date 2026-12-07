@@ -45,11 +45,15 @@ constexpr uint32_t    kTaskStack    = 12288;
 constexpr uint32_t    kPassiveSilenceS = 48 * 3600;
 
 enum class Op : uint8_t { RepublishAll, Device, Removed, Command, RetractAll, Online, Offline };
+// A command (MQTT `/set`) carries any z2m key and a text value as JSON (quoted,
+// escapes doubling it at worst). ~264 B a slot: the queue is in PSRAM where the
+// firmware runs from it (zhac_queue_create), so S31 internal RAM does not grow.
+constexpr size_t kValueJsonCap = 2 * ATTR_STR_MAX + 8;
 struct Msg {
     Op       op;
     uint64_t ieee;
-    char     key[32];
-    char     value[64];
+    char     key[ATTR_KEY_MAX];
+    char     value[kValueJsonCap];
 };
 
 // Config topics published per device, so they can be retracted after the
@@ -359,7 +363,7 @@ bool post(Op op, uint64_t ieee = 0, const char* key = nullptr, const char* value
 // keypad code go without retain (ha::state_retained).
 void publish_value(uint64_t ieee, const char* key, const char* value_json) {
     char topic[128];
-    char payload[64];
+    char payload[kValueJsonCap];
     if (ha::state_topic(topic, sizeof(topic), mqtt_gw_get_root_topic(), ieee, key) < 0) return;
     if (!ha::state_payload(value_json, payload, sizeof(payload))) return;
     mqtt_gw_publish(topic, payload, strlen(payload), 0, ha::state_retained(key));
@@ -372,7 +376,7 @@ void publish_attrs(uint64_t ieee, const char* attrs_json) {
     for (JsonPairConst kv : doc.as<JsonObjectConst>()) {
         const char* key = kv.key().c_str();
         if (!key || key[0] == '_') continue;          // internal keys
-        char val[64];
+        char val[kValueJsonCap];
         const size_t n = serializeJson(kv.value(), val, sizeof(val));
         if (n == 0 || n >= sizeof(val)) continue;
         publish_value(ieee, key, val);
@@ -398,7 +402,7 @@ void ha_bridge_init(const HaBridgePlatform* platform) {
         if (s_pub) memset(s_pub, 0, sizeof(Published) * kMaxDevices);
     }
     if (!s_q) {
-        s_q = xQueueCreate(kQueueDepth, sizeof(Msg));
+        s_q = zhac_queue_create(kQueueDepth, sizeof(Msg));   // never deleted
         // A PSRAM stack panics on any flash access unless the firmware runs
         // from PSRAM (zhac_task.h), and on the wired P4 a Home Assistant
         // command calls the Zigbee library, a binary, from this task (review
@@ -482,11 +486,11 @@ bool ha_bridge_on_mqtt_rx(const char* topic, int topic_len, const char* data, in
     // Assistant (research 2026-11-18 A12). The bridge task runs either way.
     if (!topic || topic_len <= 0) return false;
     uint64_t ieee = 0;
-    char key[32];
+    char key[ATTR_KEY_MAX];
     if (!ha::parse_command_topic(topic, static_cast<size_t>(topic_len), mqtt_gw_get_root_topic(),
                                  &ieee, key, sizeof(key)))
         return false;
-    char value[64];
+    char value[kValueJsonCap];
     if (!ha::command_value_json(data ? data : "", data_len > 0 ? static_cast<size_t>(data_len) : 0,
                                 value, sizeof(value)))
         return true;   // ours, but unusable: drop it

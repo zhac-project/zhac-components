@@ -14,28 +14,31 @@
 // (process / config setters) — filters run in the publisher's task and
 // self-deadlock on the shadow's outer emit lock; drain-side HANDLERS are fine.
 
-// ── ShadowAttr — one cached attribute slot (84 bytes, string-keyed) ──────
-// Schema v6: ATTR_KEY_MAX widened 20→28 + ATTR_STR_MAX widened 32→48 so
-// long z2m action labels (`brightness_step_up_color_temperature_step_up`,
-// 43 chars) and longer attribute names (`color_temperature_startup`,
-// 25 chars) fit untruncated. Older cache wiped on boot via
-// NVS_SHADOW_VERSION bump (5→6). Total grows 60→84 bytes — 32 attrs/dev
-// × 200 devs = 537 KB in PSRAM at peak (was 384 KB).
+// ── ShadowAttr — one cached attribute slot (152 bytes, string-keyed) ─────
+// A RAM record only: flash keeps variable-length records (device_shadow.cpp,
+// attr blob v2), so its size is free to follow ATTR_KEY_MAX / ATTR_STR_MAX
+// (48 / 96 since the z2m-parity widening; 28 / 48 before, 84 bytes).
 struct __attribute__((packed)) ShadowAttr {
-    char     key[ATTR_KEY_MAX];   // 0-27   null-terminated attribute name
-    uint8_t  val_type;            // 28     ValType
-    uint8_t  flags;               // 29     reserved (0 today; SHA-F4 will use bit 0 for FLOAT_X100)
-    uint16_t _pad;                // 30-31
+    char     key[ATTR_KEY_MAX];   // 0-47    null-terminated attribute name
+    uint8_t  val_type;            // 48      ValType
+    uint8_t  flags;               // 49      reserved (0)
+    uint16_t _pad;                // 50-51
     union {
-        int32_t int_val;                // 32-35 when val_type==VAL_INT/BOOL
-        char    str_val[ATTR_STR_MAX];  // 32-79 when val_type==VAL_STR
+        int32_t int_val;                // 52-55  when val_type==VAL_INT/BOOL
+        char    str_val[ATTR_STR_MAX];  // 52-147 when val_type==VAL_STR
     };
-    uint32_t ts;                  // 80-83  seconds since boot; 0 = never seen
+    uint32_t ts;                  // 148-151 seconds since boot; 0 = never seen
 };
-static_assert(sizeof(ShadowAttr) == 84);
+static_assert(sizeof(ShadowAttr) == 152);
 static_assert(offsetof(ShadowAttr, val_type) == ATTR_KEY_MAX);
-static_assert(offsetof(ShadowAttr, int_val)  == 32);
-static_assert(offsetof(ShadowAttr, ts)       == 80);
+static_assert(offsetof(ShadowAttr, int_val)  == 52);
+static_assert(offsetof(ShadowAttr, ts)       == 148);
+
+// Distinct keys one device can hold. The slots grow on demand, 16 at a time,
+// in PSRAM (DeviceShadowEntry::attrs), so a device with a dozen keys pays for
+// 16, not for the cap. 255 keeps every count a uint8_t; of the z2m
+// definitions only Icon2 exposes more (276).
+static constexpr uint8_t DEVICE_SHADOW_ATTR_MAX = 255;
 
 // ── DeviceConfig — per-device middleware configuration ────────────────────
 // Filter arrays are now string-keyed too. Each slot stores a short attribute
@@ -61,6 +64,7 @@ struct __attribute__((packed)) DeviceConfig {
 };
 
 // ── Runtime-only pending state for debounce (not persisted) ──────────────
+// Distinct keys one debounce window holds; a new key past them is dropped.
 struct PendingState {
     ZclAttribute pending[32];
     uint8_t      pending_count;
@@ -69,12 +73,14 @@ struct PendingState {
 // ── Runtime shadow entry (PSRAM, partially persisted) ────────────────────
 struct DeviceShadowEntry {
     uint64_t      ieee;
-    ShadowAttr    attrs[32];        // last-known state cache (persisted in NVS)
+    ShadowAttr*   attrs;            // last-known state cache (persisted in NVS); PSRAM,
+                                    // attr_cap slots, null until the first key
+    uint8_t       attr_cap;
     uint8_t       attr_count;
     DeviceConfig  config;           // persisted in NVS
     TimerHandle_t debounce_timer;   // runtime-only
     TimerHandle_t occupancy_timer;  // runtime-only, occupancy TTL
-    PendingState  pending;          // runtime-only
+    PendingState* pending;          // runtime-only, PSRAM; null until debounce first holds a key
     uint32_t      throttle_last_ms; // runtime-only, milliseconds
     uint32_t      nvs_last_write_s; // runtime-only, seconds since boot
     volatile bool debounce_pending_flush; // set by timer cb if queue full (fallback)
@@ -87,7 +93,7 @@ struct DeviceShadowEntry {
     bool          nvs_crc_valid;    // runtime-only: nvs_crc is what flash holds
     uint8_t       nvs_attr_count;   // runtime-only: attr_count when that blob was written
     bool          attr_overflow_logged; // T27: once-per-device log gate for the
-                                        // 32-slot attr cap (avoids per-frame spam)
+                                        // DEVICE_SHADOW_ATTR_MAX cap (avoids per-frame spam)
     uint16_t      occupancy_default_s;  // runtime-only: the definition's "no motion"
                                         // default (device_shadow_set_occupancy_default)
     // runtime-only: "no motion since" (device_shadow_set_no_occupancy_since).
@@ -171,10 +177,15 @@ void device_shadow_update_optimistic_text(uint64_t ieee, const char* key, const 
 uint8_t device_shadow_get_attrs(uint64_t ieee,
                                 ShadowAttr* out, uint8_t max_count);
 
+// Every attr of `ieee`, copied into a buffer from PSRAM sized to fit (up to
+// DEVICE_SHADOW_ATTR_MAX x 152 B, so never a stack array); the caller frees it
+// with free(). Null with *count 0 when the device is unknown, holds nothing or
+// memory runs out.
+ShadowAttr* device_shadow_copy_attrs(uint64_t ieee, uint8_t* count);
+
 // Read ONE attribute by key. Returns true and copies the matching slot into
 // *out when the device exists and holds an attr whose key equals `key`;
-// false otherwise. Lets callers avoid pulling the whole 32-slot array (~2.7
-// KB) onto the stack just to read a single attr.
+// false otherwise. Lets callers avoid copying every slot just to read one.
 //
 // Lock contract (T10): takes ONLY the leaf s_mutex — no NVS, no
 // event_bus_publish, no other lock acquired inside. Safe to call from the

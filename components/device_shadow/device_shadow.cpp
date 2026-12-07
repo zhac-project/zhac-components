@@ -46,28 +46,41 @@ static constexpr const char* KEY_LAST_SEEN = "_last_seen";
 // Cached NVS handle — opened once in init, kept open for firmware lifetime.
 static nvs_handle_t s_nvs = 0;
 
-// F26 (FINDINGS.md): the attr blob is stored as [ShadowBlobHdr][ShadowAttr×count]
-// with a version byte + count + CRC32 over the payload, so a torn / wrong-length /
+// F26 (FINDINGS.md): the attr blob is stored as [ShadowBlobHdr][records] with a
+// version byte + count + CRC32 over the records, so a torn / wrong-length /
 // corrupt blob is rejected on load instead of being silently accepted as a
-// truncated final attr. SHADOW_ATTR_MAX bounds both the on-disk count and the
-// shared scratch buffer below.
-static constexpr uint8_t SHADOW_ATTR_BLOB_VER = 1;
-static constexpr uint8_t SHADOW_ATTR_MAX      = 32;   // == DeviceShadowEntry::attrs[32]
+// truncated final attr.
+//   v1 (until 2026-12-07): fixed 84-byte records, the ShadowAttr of then (key
+//       28, value 48; ShadowAttrV1). Still read; a device's next change
+//       rewrites it as v2.
+//   v2 (z2m parity): variable records -- the key length (1..ATTR_KEY_MAX-1),
+//       the key without its NUL, the type, then the text length + the text
+//       (VAL_STR) or the int32 (little-endian, as on both targets). A
+//       dozen-key device takes ~250 B of flash instead of ~1 KB.
+// The blobs are read and written through buffers allocated to fit (PSRAM).
+static constexpr uint8_t SHADOW_ATTR_BLOB_V1  = 1;
+static constexpr uint8_t SHADOW_ATTR_BLOB_VER = 2;
 struct __attribute__((packed)) ShadowBlobHdr {
-    uint8_t  ver;     // SHADOW_ATTR_BLOB_VER
-    uint8_t  count;   // number of ShadowAttr records following
+    uint8_t  ver;     // SHADOW_ATTR_BLOB_V1 / SHADOW_ATTR_BLOB_VER
+    uint8_t  count;   // number of records following
     uint16_t _pad;
-    uint32_t crc;     // esp_rom_crc32_le(0, payload, count*sizeof(ShadowAttr))
+    uint32_t crc;     // esp_rom_crc32_le(0, records, their length)
 };
-// LOAD-only scratch: nvs_load_attrs() fills it during boot restore, which is
-// documented single-call/single-task and runs OUTSIDE s_mutex (leaf-lock rule:
-// no nvs_* under the shadow lock). The attr SAVE path owns a separate scratch
-// (s_sweep_blob, task_shadow-exclusive), so a boot-time load can never race an
-// in-flight sweep write. Parked in PSRAM (EXT_RAM_BSS_ATTR): ~2.7 KB is too
-// much for the tight internal DRAM of the single-chip (mono) build, which it
-// overflowed by ~1.3 KB. Never touched from an ISR, so external RAM is fine.
-// No-op (stays internal) on targets without PSRAM-BSS enabled.
-EXT_RAM_BSS_ATTR static uint8_t s_attr_blob[sizeof(ShadowBlobHdr) + SHADOW_ATTR_MAX * sizeof(ShadowAttr)];
+struct __attribute__((packed)) ShadowAttrV1 {
+    char     key[28];
+    uint8_t  val_type, flags;
+    uint16_t _pad;
+    union { int32_t int_val; char str_val[48]; };
+    uint32_t ts;      // saved as 0
+};
+static_assert(sizeof(ShadowAttrV1) == 84);
+// The longest blob either version can hold: v2 with every slot at the longest key and text.
+static constexpr size_t SHADOW_ATTR_BLOB_MAX =
+    sizeof(ShadowBlobHdr) + DEVICE_SHADOW_ATTR_MAX * (size_t)(1 + (ATTR_KEY_MAX - 1) + 1 + 1 + (ATTR_STR_MAX - 1));
+static_assert(SHADOW_ATTR_BLOB_MAX >= sizeof(ShadowBlobHdr) + 32 * sizeof(ShadowAttrV1));
+// Attrs one report, staging window or debounce flush carries (the pipeline's
+// scratch arrays below). A decoded report has at most 24 (ZHC_FIXED_PAYLOAD_CAP).
+static constexpr uint8_t SHADOW_BATCH_MAX = 32;
 
 // T27 (FINDINGS §9): the config blob ('c' key) was previously stored as the
 // raw DeviceConfig bytes and loaded WITHOUT any integrity check or bounds
@@ -82,13 +95,31 @@ EXT_RAM_BSS_ATTR static uint8_t s_attr_blob[sizeof(ShadowBlobHdr) + SHADOW_ATTR_
 // per-device. NOTE: the in-RAM cfg_crc / cfg_crc_valid fields are an unrelated
 // write-dedupe (skip flash on an unchanged re-push); this CRC is the on-disk
 // integrity guard.
-static constexpr uint8_t SHADOW_CFG_BLOB_VER = 1;
+// v1: the DeviceConfig of before 2026-12-07 (filter keys 28, 464 B;
+// DeviceConfigV1), still read. v2: today's (filter keys ATTR_KEY_MAX).
+static constexpr uint8_t SHADOW_CFG_BLOB_V1  = 1;
+static constexpr uint8_t SHADOW_CFG_BLOB_VER = 2;
 struct __attribute__((packed)) CfgBlobHdr {
-    uint8_t  ver;     // SHADOW_CFG_BLOB_VER
+    uint8_t  ver;     // SHADOW_CFG_BLOB_V1 / SHADOW_CFG_BLOB_VER
     uint8_t  _r0;
     uint16_t _pad;
-    uint32_t crc;     // esp_rom_crc32_le(0, &DeviceConfig, sizeof(DeviceConfig))
+    uint32_t crc;     // esp_rom_crc32_le(0, the config bytes, their length)
 };
+struct __attribute__((packed)) DeviceConfigV1 {
+    uint32_t debounce_ms, throttle_ms;
+    bool     last_seen_enabled, optimistic;
+    uint8_t  filtered_count, debounce_ignore_count;
+    char     filtered[DEVICE_CONFIG_FILTER_MAX][28];
+    char     debounce_ignore[DEVICE_CONFIG_FILTER_MAX][28];
+    uint16_t occupancy_timeout_s;
+    uint8_t  occupancy_timeout_set, _cfg_pad;
+};
+static_assert(sizeof(DeviceConfigV1) == 464);
+// The config blob scratches (PSRAM; ~800 B each would weigh on the callers'
+// stacks): the save one is only used under FlashOrder (every config write holds
+// it), the load one only by the single-task boot restore.
+EXT_RAM_BSS_ATTR static uint8_t s_cfg_save_blob[sizeof(CfgBlobHdr) + sizeof(DeviceConfig)];
+EXT_RAM_BSS_ATTR static uint8_t s_cfg_load_blob[sizeof(CfgBlobHdr) + sizeof(DeviceConfig)];
 
 // Clamp the two variable-length-array counts to their backing array bound on
 // any DeviceConfig that just crossed a trust boundary (NVS load, caller-
@@ -192,29 +223,99 @@ static bool persisted_key(const char* key) {
     return !zcl_attr_key_is_timer_read(key);
 }
 
-// Serialize [ShadowBlobHdr][attrs] into `buf` (capacity must be at least
-// sizeof(ShadowBlobHdr) + SHADOW_ATTR_MAX*sizeof(ShadowAttr)). Pure RAM work
-// — safe under s_mutex. F26: prepends version + count + CRC header (see
-// ShadowBlobHdr). Only what a restore needs (PB-02): the volatile keys above
-// are left out and `ts` (seconds since that boot) is saved as 0, so the same
-// values give the same bytes. Returns the total blob length.
+// Serialize [ShadowBlobHdr][v2 records] into `buf`, or with `buf` null only
+// measure it. Pure RAM work — safe under s_mutex. F26: version + count + CRC
+// header (see ShadowBlobHdr). Only what a restore needs (PB-02): the volatile
+// keys above are left out and `ts` (seconds since that boot) is not saved, so
+// the same values give the same bytes. Returns the total blob length.
 static size_t attr_blob_serialize(uint8_t* buf, const ShadowAttr* attrs, uint8_t count) {
-    if (count > SHADOW_ATTR_MAX) count = SHADOW_ATTR_MAX;
-    auto* h   = reinterpret_cast<ShadowBlobHdr*>(buf);
-    auto* pay = buf + sizeof(ShadowBlobHdr);
-    uint8_t n = 0;
+    size_t  len = sizeof(ShadowBlobHdr);
+    uint8_t n   = 0;
     for (uint8_t i = 0; i < count; i++) {
-        if (!persisted_key(attrs[i].key)) continue;
-        uint8_t* p = pay + (size_t)n++ * sizeof(ShadowAttr);
-        memcpy(p, &attrs[i], sizeof(ShadowAttr));
-        memset(p + offsetof(ShadowAttr, ts), 0, sizeof(uint32_t));
+        const ShadowAttr& a = attrs[i];
+        if (!a.key[0] || !persisted_key(a.key)) continue;
+        const bool    str = a.val_type == VAL_STR;
+        const uint8_t kl  = (uint8_t)strnlen(a.key, ATTR_KEY_MAX - 1);
+        const uint8_t sl  = str ? (uint8_t)strnlen(a.str_val, ATTR_STR_MAX - 1) : 0;
+        if (buf) {
+            uint8_t* p = buf + len;
+            *p++ = kl;
+            memcpy(p, a.key, kl);
+            p += kl;
+            *p++ = a.val_type;
+            if (str) {
+                *p++ = sl;
+                memcpy(p, a.str_val, sl);
+            } else {
+                const int32_t v = a.int_val;
+                memcpy(p, &v, sizeof(v));
+            }
+        }
+        len += 1u + kl + 1u + (str ? 1u + sl : sizeof(int32_t));
+        n++;
     }
-    const size_t plen = (size_t)n * sizeof(ShadowAttr);
-    h->ver   = SHADOW_ATTR_BLOB_VER;
-    h->count = n;
-    h->_pad  = 0;
-    h->crc   = esp_rom_crc32_le(0, pay, plen);
-    return sizeof(ShadowBlobHdr) + plen;
+    if (buf) {
+        auto* h  = reinterpret_cast<ShadowBlobHdr*>(buf);
+        h->ver   = SHADOW_ATTR_BLOB_VER;
+        h->count = n;
+        h->_pad  = 0;
+        h->crc   = esp_rom_crc32_le(0, buf + sizeof(ShadowBlobHdr), len - sizeof(ShadowBlobHdr));
+    }
+    return len;
+}
+
+// The blob of `attrs` in a buffer from PSRAM, sized to fit; the caller frees it
+// (heap_caps_free). Null when out of memory. Under s_mutex too: the heap's own
+// lock is the only one taken inside, a leaf that never calls out.
+static uint8_t* attr_blob_build(const ShadowAttr* attrs, uint8_t count, size_t* len) {
+    *len = attr_blob_serialize(nullptr, attrs, count);
+    auto* buf = static_cast<uint8_t*>(heap_caps_malloc(*len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (buf) attr_blob_serialize(buf, attrs, count);
+    return buf;
+}
+
+// Decode a v1 or v2 blob of `len` bytes into out[0 .. its count). False on a
+// CRC mismatch or a record that runs past the end or leaves bytes over (F26).
+static bool attr_blob_parse(const uint8_t* blob, size_t len, ShadowAttr* out) {
+    const auto*    h   = reinterpret_cast<const ShadowBlobHdr*>(blob);
+    const uint8_t* p   = blob + sizeof(ShadowBlobHdr);
+    const uint8_t* end = blob + len;
+    if (esp_rom_crc32_le(0, p, (uint32_t)(end - p)) != h->crc) return false;
+    for (uint8_t i = 0; i < h->count; i++) {
+        ShadowAttr& a = out[i];
+        memset(&a, 0, sizeof(a));
+        if (h->ver == SHADOW_ATTR_BLOB_V1) {
+            if (end - p < (ptrdiff_t)sizeof(ShadowAttrV1)) return false;
+            ShadowAttrV1 r;
+            memcpy(&r, p, sizeof(r));
+            p += sizeof(r);
+            memcpy(a.key, r.key, strnlen(r.key, sizeof(r.key)));   // NUL from the memset
+            a.val_type = r.val_type;
+            if (r.val_type == VAL_STR) memcpy(a.str_val, r.str_val, strnlen(r.str_val, sizeof(r.str_val)));
+            else a.int_val = r.int_val;
+            continue;
+        }
+        if (end - p < 1) return false;
+        const uint8_t kl = *p++;
+        if (kl == 0 || kl >= ATTR_KEY_MAX || end - p < kl + 1) return false;
+        memcpy(a.key, p, kl);
+        p += kl;
+        a.val_type = *p++;
+        if (a.val_type == VAL_STR) {
+            if (end - p < 1) return false;
+            const uint8_t sl = *p++;
+            if (sl >= ATTR_STR_MAX || end - p < sl) return false;
+            memcpy(a.str_val, p, sl);
+            p += sl;
+        } else {
+            if (end - p < (ptrdiff_t)sizeof(int32_t)) return false;
+            int32_t v;
+            memcpy(&v, p, sizeof(v));
+            a.int_val = v;
+            p += sizeof(v);
+        }
+    }
+    return p == end;
 }
 
 // Caller holds s_mutex; `blob` was just serialized from `e`. False when flash
@@ -243,22 +344,21 @@ static bool nvs_write_attr_blob(uint64_t ieee, const uint8_t* blob, size_t len) 
     return err == ESP_OK;
 }
 
+// Caller holds FlashOrder (it owns s_cfg_save_blob).
 static bool nvs_save_config(uint64_t ieee, const DeviceConfig* cfg) {
     if (!s_nvs) return false;
     char key[16];
     shadow_key(key, 'c', ieee);   // Q76: full 64-bit IEEE, base36
     // T27: persist as [CfgBlobHdr][DeviceConfig] so nvs_load_config can reject
-    // a torn / corrupt blob. The local scratch is small (≈sizeof DeviceConfig
-    // + 8) and this path runs OUTSIDE s_mutex (leaf-lock rule), so a stack
-    // buffer is fine — no need for a shared PSRAM scratch like the attr blob.
-    uint8_t buf[sizeof(CfgBlobHdr) + sizeof(DeviceConfig)];
+    // a torn / corrupt blob. Runs OUTSIDE s_mutex (leaf-lock rule).
+    uint8_t* buf = s_cfg_save_blob;
     auto* h = reinterpret_cast<CfgBlobHdr*>(buf);
     h->ver  = SHADOW_CFG_BLOB_VER;
     h->_r0  = 0;
     h->_pad = 0;
     h->crc  = esp_rom_crc32_le(0, reinterpret_cast<const uint8_t*>(cfg), sizeof(DeviceConfig));
     memcpy(buf + sizeof(CfgBlobHdr), cfg, sizeof(DeviceConfig));
-    esp_err_t err = nvs_set_blob(s_nvs, key, buf, sizeof(buf));
+    esp_err_t err = nvs_set_blob(s_nvs, key, buf, sizeof(s_cfg_save_blob));
     if (err != ESP_OK) { ESP_LOGE(TAG, "nvs_set_blob config: %s", esp_err_to_name(err)); return false; }
     err = nvs_commit(s_nvs);
     if (err != ESP_OK) ESP_LOGE(TAG, "nvs_commit config: %s", esp_err_to_name(err));
@@ -307,44 +407,51 @@ static void persist_config_commit(const CfgPersist* p) {
     xSemaphoreGive(s_mutex);
 }
 
-static bool nvs_load_attrs(uint64_t ieee, ShadowAttr* out, uint8_t* count) {
+// The attrs saved for `ieee`, v1 or v2, in a new PSRAM array the caller owns
+// (*out; null when there are none). F26: read into a buffer sized to the blob,
+// then validate version, length and CRC before trusting the payload. Any
+// mismatch → discard (the entry starts empty and re-populates from live
+// traffic) rather than load a truncated / corrupt final attr.
+static bool nvs_load_attrs(uint64_t ieee, ShadowAttr** out, uint8_t* count) {
+    *out   = nullptr;
+    *count = 0;
     if (!s_nvs) return false;
     char key[16];
     shadow_key(key, 'a', ieee);   // Q76: full 64-bit IEEE, base36
-
-    // F26: read into scratch, then validate header (version), exact length,
-    // and CRC before trusting the payload. Any mismatch → discard (entry
-    // starts empty and re-populates from live traffic) rather than loading a
-    // truncated / corrupt final attr.
-    size_t len = sizeof(s_attr_blob);
-    esp_err_t e = nvs_get_blob(s_nvs, key, s_attr_blob, &len);
-    if (e != ESP_OK) return false;
-    if (len < sizeof(ShadowBlobHdr)) {
-        ESP_LOGW(TAG, "attr blob too short (%zu B) — discarding", len);
+    size_t len = 0;
+    if (nvs_get_blob(s_nvs, key, nullptr, &len) != ESP_OK) return false;
+    if (len < sizeof(ShadowBlobHdr) || len > SHADOW_ATTR_BLOB_MAX) {
+        ESP_LOGW(TAG, "attr blob size invalid (%zu B) — discarding", len);
         return false;
     }
-    const auto* h = reinterpret_cast<const ShadowBlobHdr*>(s_attr_blob);
-    if (h->ver != SHADOW_ATTR_BLOB_VER || h->count > SHADOW_ATTR_MAX) {
-        ESP_LOGW(TAG, "attr blob ver/count invalid (ver=%u count=%u) — discarding",
-                 h->ver, h->count);
-        return false;
+    auto* blob = static_cast<uint8_t*>(heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    const auto* h = reinterpret_cast<const ShadowBlobHdr*>(blob);
+    ShadowAttr* attrs = nullptr;
+    bool ok = blob && nvs_get_blob(s_nvs, key, blob, &len) == ESP_OK;
+    if (ok && h->ver != SHADOW_ATTR_BLOB_V1 && h->ver != SHADOW_ATTR_BLOB_VER) {
+        ESP_LOGW(TAG, "attr blob ver invalid (ver=%u) — discarding", h->ver);
+        ok = false;
     }
-    const size_t plen = (size_t)h->count * sizeof(ShadowAttr);
-    if (len != sizeof(ShadowBlobHdr) + plen) {
-        ESP_LOGW(TAG, "attr blob size mismatch (%zu != %zu) — discarding",
-                 len, sizeof(ShadowBlobHdr) + plen);
-        return false;
+    if (ok && h->count) {
+        attrs = static_cast<ShadowAttr*>(
+            heap_caps_malloc(h->count * sizeof(ShadowAttr), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        ok = attrs != nullptr;
     }
-    const uint8_t* pay = s_attr_blob + sizeof(ShadowBlobHdr);
-    if (esp_rom_crc32_le(0, pay, plen) != h->crc) {
-        ESP_LOGW(TAG, "attr blob CRC mismatch — discarding");
-        return false;
+    if (ok && !attr_blob_parse(blob, len, attrs)) {
+        ESP_LOGW(TAG, "attr blob v%u length / CRC mismatch — discarding", h->ver);
+        ok = false;
     }
-    memcpy(out, pay, plen);
-    *count = h->count;
-    return true;
+    if (ok) {
+        *out   = attrs;
+        *count = h->count;
+    } else {
+        heap_caps_free(attrs);
+    }
+    heap_caps_free(blob);
+    return ok;
 }
 
+// Boot restore only (single task: it owns s_cfg_load_blob).
 static bool nvs_load_config(uint64_t ieee, DeviceConfig* out) {
     if (!s_nvs) return false;
     char key[16];
@@ -354,26 +461,42 @@ static bool nvs_load_config(uint64_t ieee, DeviceConfig* out) {
     // mirrors nvs_load_attrs (F26). On any mismatch return false so the entry
     // keeps its defaults and re-populates from the SPA / live traffic, instead
     // of loading garbage filter counts that over-read the pipeline arrays.
-    uint8_t buf[sizeof(CfgBlobHdr) + sizeof(DeviceConfig)];
-    size_t len = sizeof(buf);
-    esp_err_t e = nvs_get_blob(s_nvs, key, buf, &len);
-    if (e != ESP_OK) return false;
-    if (len != sizeof(buf)) {
-        ESP_LOGW(TAG, "config blob size mismatch (%zu != %zu) — discarding",
-                 len, sizeof(buf));
-        return false;
-    }
+    uint8_t* buf = s_cfg_load_blob;
+    size_t len = sizeof(s_cfg_load_blob);
+    if (nvs_get_blob(s_nvs, key, buf, &len) != ESP_OK) return false;   // a longer blob too
     const auto* h = reinterpret_cast<const CfgBlobHdr*>(buf);
-    if (h->ver != SHADOW_CFG_BLOB_VER) {
-        ESP_LOGW(TAG, "config blob ver invalid (ver=%u) — discarding", h->ver);
+    const size_t want = len < sizeof(CfgBlobHdr)             ? 0
+                      : h->ver == SHADOW_CFG_BLOB_V1         ? sizeof(DeviceConfigV1)
+                      : h->ver == SHADOW_CFG_BLOB_VER        ? sizeof(DeviceConfig) : 0;
+    if (!want || len != sizeof(CfgBlobHdr) + want) {
+        ESP_LOGW(TAG, "config blob ver/size invalid (%zu B) — discarding", len);
         return false;
     }
     const uint8_t* pay = buf + sizeof(CfgBlobHdr);
-    if (esp_rom_crc32_le(0, pay, sizeof(DeviceConfig)) != h->crc) {
+    if (esp_rom_crc32_le(0, pay, want) != h->crc) {
         ESP_LOGW(TAG, "config blob CRC mismatch — discarding");
         return false;
     }
-    memcpy(out, pay, sizeof(DeviceConfig));
+    if (h->ver == SHADOW_CFG_BLOB_VER) {
+        memcpy(out, pay, sizeof(DeviceConfig));
+    } else {   // v1: the same fields, filter keys 28 wide
+        DeviceConfigV1 v;
+        memcpy(&v, pay, sizeof(v));
+        *out = DeviceConfig{};
+        out->debounce_ms           = v.debounce_ms;
+        out->throttle_ms           = v.throttle_ms;
+        out->last_seen_enabled     = v.last_seen_enabled;
+        out->optimistic            = v.optimistic;
+        out->filtered_count        = v.filtered_count;
+        out->debounce_ignore_count = v.debounce_ignore_count;
+        for (uint8_t i = 0; i < DEVICE_CONFIG_FILTER_MAX; i++) {
+            memcpy(out->filtered[i], v.filtered[i], strnlen(v.filtered[i], sizeof(v.filtered[i])));
+            memcpy(out->debounce_ignore[i], v.debounce_ignore[i],
+                   strnlen(v.debounce_ignore[i], sizeof(v.debounce_ignore[i])));
+        }
+        out->occupancy_timeout_s   = v.occupancy_timeout_s;
+        out->occupancy_timeout_set = v.occupancy_timeout_set;
+    }
     cfg_clamp_counts(out);   // defence-in-depth even on a CRC-valid blob
     return true;
 }
@@ -410,6 +533,35 @@ static DeviceShadowEntry* find_or_create_entry(uint64_t ieee) {
     return e;
 }
 
+// A zeroed slot at attrs[attr_count], counted. The array grows 16 slots at a
+// time in PSRAM up to DEVICE_SHADOW_ATTR_MAX, so a small device pays for 16.
+// Null at the cap or out of memory. Caller holds s_mutex: the heap's own lock is
+// the only one taken inside, a leaf that never calls out (leaf-lock rule kept).
+static ShadowAttr* attr_slot_append(DeviceShadowEntry* e) {
+    if (e->attr_count == e->attr_cap) {
+        if (e->attr_cap == DEVICE_SHADOW_ATTR_MAX) return nullptr;
+        const size_t cap = e->attr_cap + 16u < DEVICE_SHADOW_ATTR_MAX ? e->attr_cap + 16u : DEVICE_SHADOW_ATTR_MAX;
+        auto* p = static_cast<ShadowAttr*>(
+            heap_caps_realloc(e->attrs, cap * sizeof(ShadowAttr), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!p) return nullptr;
+        e->attrs    = p;
+        e->attr_cap = (uint8_t)cap;
+    }
+    ShadowAttr* sa = &e->attrs[e->attr_count++];
+    memset(sa, 0, sizeof(*sa));
+    return sa;
+}
+
+// Give back an entry's attr slots and debounce buffer (both PSRAM). Caller holds s_mutex.
+static void entry_free_bufs(DeviceShadowEntry* e) {
+    heap_caps_free(e->attrs);
+    heap_caps_free(e->pending);
+    e->attrs      = nullptr;
+    e->pending    = nullptr;
+    e->attr_cap   = 0;
+    e->attr_count = 0;
+}
+
 // The "no motion" interval in force: the user's choice, else the definition's.
 static uint16_t occupancy_interval(const DeviceShadowEntry* e) {
     return device_shadow_occupancy_effective(e->config, e->occupancy_default_s);
@@ -423,18 +575,18 @@ static void upsert_cache(DeviceShadowEntry* e, const ZclAttribute* attrs, uint8_
 // (:334). Surviving attrs are now staged into s_staged under the lock and
 // published only after xSemaphoreGive — see the lock-discipline block above.
 // One shared buffer (s_emit_mutex owns it) instead of per-call stack arrays:
-// at 84 B per ZclAttribute a 32-slot array is ~2.7 KB, too rich for tasks
+// at 152 B per ZclAttribute a 32-slot array is ~4.9 KB, too rich for tasks
 // whose stacks were sized after the apply_pipeline statics were carved out
 // (the old 8 KB zcl_attr overflow), so it lives in PSRAM like the table.
 // Staging is per-device: publish before staging a different entry.
 struct StagedAttrs {
     uint64_t     ieee;
     uint8_t      count;
-    ZclAttribute attrs[SHADOW_ATTR_MAX];
+    ZclAttribute attrs[SHADOW_BATCH_MAX];
 };
 EXT_RAM_BSS_ATTR static StagedAttrs s_staged;
 
-// Truncation accounting for stage_attrs(): attrs past SHADOW_ATTR_MAX in one
+// Truncation accounting for stage_attrs(): attrs past SHADOW_BATCH_MAX in one
 // staging window are dropped from the ZCL_ATTR event stream only (the cache
 // upsert has already run, so RAM/NVS state is unaffected). Counter is
 // volatile for debugger/console reads; it is only mutated under s_emit_mutex.
@@ -450,14 +602,14 @@ static void stage_attrs(const DeviceShadowEntry* e, const ZclAttribute* attrs, u
     configASSERT(s_staged.count == 0 || s_staged.ieee == e->ieee);
     s_staged.ieee = e->ieee;
     for (uint8_t i = 0; i < count; i++) {
-        if (s_staged.count >= SHADOW_ATTR_MAX) {
+        if (s_staged.count >= SHADOW_BATCH_MAX) {
             // No compound-assign on volatile (deprecated since C++20).
             s_staged_drop_count = s_staged_drop_count + (uint32_t)(count - i);
             if (!s_staged_drop_logged) {
                 s_staged_drop_logged = true;
                 ESP_LOGW(TAG, "staged attr buffer full (%u) — dropping %u ZCL_ATTR "
                               "event(s); cache state unaffected (total dropped %u)",
-                         (unsigned)SHADOW_ATTR_MAX, (unsigned)(count - i),
+                         (unsigned)SHADOW_BATCH_MAX, (unsigned)(count - i),
                          (unsigned)s_staged_drop_count);
             }
             break;
@@ -661,43 +813,38 @@ static void upsert_cache(DeviceShadowEntry* e, const ZclAttribute* attrs, uint8_
                 break;
             }
         }
-        if (!found && e->attr_count < SHADOW_ATTR_MAX) {
-            ShadowAttr& sa = e->attrs[e->attr_count++];
-            memset(&sa, 0, sizeof(sa));
-            strncpy(sa.key, attrs[i].key, ATTR_KEY_MAX - 1);
-            sa.key[ATTR_KEY_MAX - 1] = '\0';
-            sa.val_type = attrs[i].val_type;
+        if (found) continue;
+        if (ShadowAttr* sa = attr_slot_append(e)) {
+            strncpy(sa->key, attrs[i].key, ATTR_KEY_MAX - 1);
+            sa->key[ATTR_KEY_MAX - 1] = '\0';
+            sa->val_type = attrs[i].val_type;
             if (attrs[i].val_type == VAL_STR) {
-                memcpy(sa.str_val, attrs[i].str_val, ATTR_STR_MAX);
+                memcpy(sa->str_val, attrs[i].str_val, ATTR_STR_MAX);
             } else {
-                sa.int_val = attrs[i].int_val;
+                sa->int_val = attrs[i].int_val;
             }
-            sa.ts = now_s;
-        } else if (!found) {
+            sa->ts = now_s;
+        } else if (!e->attr_overflow_logged) {
             // T27 (FINDINGS §9, SHA-F-overflow): the per-device cache holds at
-            // most SHADOW_ATTR_MAX (32) distinct keys. A new key past the cap
-            // is dropped — high-endpoint devices (multi-gang switches,
-            // climate/TRVs that expose many DPs) can lose late-reporting
-            // attrs. We log ONCE per device (gated by attr_overflow_logged,
-            // reset by clear/remove) so this is diagnosable without per-frame
-            // spam on the radio RX path. We deliberately do NOT auto-evict to
-            // make room: the obvious eviction target ("_"-prefixed diagnostics)
-            // includes internal bookkeeping like KEY_LAST_SEEN that the
-            // occupancy/last_seen logic depends on, so silent eviction would
-            // trade a visible dropped-attr for a subtle correctness bug. The
-            // 32-slot cap is a documented limit (ShadowAttr sizing — see
-            // SHADOW_ATTR_MAX); raising it is a schema bump, out of scope here.
-            // Runs under s_mutex; ESP_LOGW is non-blocking and the flag write
-            // is single-threaded under the leaf lock (no extra sync needed).
-            if (!e->attr_overflow_logged) {
-                e->attr_overflow_logged = true;
-                ESP_LOGW(TAG, "attr cache full (%u slots) ieee=0x%016llX — "
-                              "dropping new key '%.*s' (and any further new "
-                              "keys for this device)",
-                         (unsigned)SHADOW_ATTR_MAX,
-                         (unsigned long long)e->ieee,
-                         (int)ATTR_KEY_MAX, attrs[i].key);
-            }
+            // most DEVICE_SHADOW_ATTR_MAX distinct keys (or what PSRAM gives).
+            // A new key past it is dropped. We log ONCE per device (gated by
+            // attr_overflow_logged, reset by clear/remove) so this is
+            // diagnosable without per-frame spam on the radio RX path. We
+            // deliberately do NOT auto-evict to make room: the obvious
+            // eviction target ("_"-prefixed diagnostics) includes internal
+            // bookkeeping like KEY_LAST_SEEN that the occupancy/last_seen logic
+            // depends on, so silent eviction would trade a visible dropped-attr
+            // for a subtle correctness bug. Runs under s_mutex; ESP_LOGW is
+            // non-blocking and the flag write is single-threaded under the
+            // leaf lock (no extra sync needed).
+            e->attr_overflow_logged = true;
+            ESP_LOGW(TAG, "attr cache %s (%u slots) ieee=0x%016llX — "
+                          "dropping new key '%.*s' (and any further new "
+                          "keys for this device)",
+                     e->attr_count == DEVICE_SHADOW_ATTR_MAX ? "full" : "out of memory",
+                     (unsigned)e->attr_count,
+                     (unsigned long long)e->ieee,
+                     (int)ATTR_KEY_MAX, attrs[i].key);
         }
     }
 }
@@ -707,16 +854,16 @@ static void upsert_cache(DeviceShadowEntry* e, const ZclAttribute* attrs, uint8_
 static void apply_pipeline_and_stage(DeviceShadowEntry* e,
                                       const ZclAttribute* attrs, uint8_t count)
 {
-    // `ZclAttribute` grew in the 2026-04-20 attr_keys drop (84 B today).
-    // Three 32-slot local arrays would chew ~8 KB of the zcl_attr task's
-    // 8 KB stack — overflow observed on Xiaomi cube interview.
+    // `ZclAttribute` grew in the 2026-04-20 attr_keys drop (152 B today).
+    // Three 32-slot local arrays would chew ~14 KB of the zcl_attr task's
+    // 8 KB stack — overflow observed on Xiaomi cube interview (at 84 B).
     // Caller holds `s_mutex` for the entire duration of this function so
     // `static` buffers are safe (single-threaded access guaranteed); they
     // are fully consumed (staged/upserted) before the lock is released.
-    // PSRAM (EXT_RAM_BSS_ATTR): ~10.7 KB across the four 32-slot arrays —
+    // PSRAM (EXT_RAM_BSS_ATTR): ~19.5 KB across the four 32-slot arrays —
     // warm path (per-report staging, not ISR/DMA), internal DRAM is tighter.
-    EXT_RAM_BSS_ATTR static ZclAttribute filtered[32];
-    uint8_t n = shadow_pipeline_filter(&e->config, attrs, count, filtered, 32);
+    EXT_RAM_BSS_ATTR static ZclAttribute filtered[SHADOW_BATCH_MAX];
+    uint8_t n = shadow_pipeline_filter(&e->config, attrs, count, filtered, SHADOW_BATCH_MAX);
     if (n == 0) return;
 
     if (const uint16_t occ_s = occupancy_interval(e); occ_s > 0) {
@@ -764,14 +911,20 @@ static void apply_pipeline_and_stage(DeviceShadowEntry* e,
 
     uint32_t now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
 
-    if (e->config.debounce_ms > 0) {
-        EXT_RAM_BSS_ATTR static ZclAttribute bypass[32];
+    // The debounce buffer is allocated when the first report meets it (PSRAM,
+    // ~4.9 KB): most devices never debounce. Out of memory: no debounce.
+    if (e->config.debounce_ms > 0 && !e->pending)
+        e->pending = static_cast<PendingState*>(
+            heap_caps_calloc(1, sizeof(PendingState), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+
+    if (e->config.debounce_ms > 0 && e->pending) {
+        EXT_RAM_BSS_ATTR static ZclAttribute bypass[SHADOW_BATCH_MAX];
         uint8_t bypass_count = 0;
-        EXT_RAM_BSS_ATTR static ZclAttribute merge[32];
+        EXT_RAM_BSS_ATTR static ZclAttribute merge[SHADOW_BATCH_MAX];
         uint8_t merge_count = 0;
 
         for (uint8_t i = 0; i < n; i++) {
-            int8_t bi = shadow_pipeline_debounce_bypass(&e->config, &e->pending, &filtered[i]);
+            int8_t bi = shadow_pipeline_debounce_bypass(&e->config, e->pending, &filtered[i]);
             if (bi >= 0) {
                 bypass[bypass_count++] = filtered[i];
             } else {
@@ -780,7 +933,7 @@ static void apply_pipeline_and_stage(DeviceShadowEntry* e,
         }
 
         if (merge_count > 0)
-            shadow_pipeline_merge_pending(&e->config, &e->pending, merge, merge_count);
+            shadow_pipeline_merge_pending(&e->config, e->pending, merge, merge_count);
 
         if (!e->debounce_timer) {
             e->debounce_timer = xTimerCreate("dbounce",
@@ -820,8 +973,8 @@ static void apply_pipeline_and_stage(DeviceShadowEntry* e,
 static void flush_pending_entry_locked(DeviceShadowEntry* e) {
     // Static — caller holds s_mutex, same reason as apply_pipeline_and_stage.
     // PSRAM for the same reason as the pipeline arrays above.
-    EXT_RAM_BSS_ATTR static ZclAttribute out[32];
-    uint8_t n = shadow_pipeline_flush_pending(&e->pending, out, 32);
+    EXT_RAM_BSS_ATTR static ZclAttribute out[SHADOW_BATCH_MAX];
+    uint8_t n = e->pending ? shadow_pipeline_flush_pending(e->pending, out, SHADOW_BATCH_MAX) : 0;
     if (n > 0) {
         upsert_cache(e, out, n);
         stage_attrs(e, out, n);
@@ -832,18 +985,12 @@ static void flush_pending_entry_locked(DeviceShadowEntry* e) {
 
 // ── task_shadow: debounce/occupancy housekeeping + deferred persistence ───
 
-// task_shadow-exclusive flash scratch (PSRAM). Only this task serializes
-// attr blobs for WRITING (boot restore loads via the separate s_attr_blob),
-// so no lock guards it — and its ~2.8 KB would not fit the task's 4 KB stack
-// (task_stacks.h kDeviceShadow).
-EXT_RAM_BSS_ATTR static uint8_t s_sweep_blob[sizeof(ShadowBlobHdr) + SHADOW_ATTR_MAX * sizeof(ShadowAttr)];
-
 // Pre-fix (:446) the sweep held s_mutex across the FULL table doing
 // sequential nvs_set_blob+commit per dirty entry — stalling the radio RX
 // path, all readers and (via the old occupancy callback, :248) the FreeRTOS
 // timer service task for the whole sweep. Now the locks are cycled per
-// entry: lock → flush/serialize into task-owned scratch + clear flags →
-// unlock → publish + flash write OUTSIDE the locks. Worst-case s_mutex hold
+// entry: lock → flush/serialize into a blob of its own (PSRAM, sized to fit) +
+// clear flags → unlock → publish + flash write OUTSIDE the locks. Worst-case s_mutex hold
 // is one entry's RAM work; flash latency never blocks the lock. The table is
 // NOT append-only — device_shadow_remove() swap-with-last-compacts it — so a
 // raw entry pointer must never be held across an unlock window: s_count and e
@@ -876,6 +1023,7 @@ static void task_shadow(void* arg) {
 
         for (uint16_t i = 0; ; i++) {
             size_t   blob_len = 0;
+            uint8_t* blob     = nullptr;
             uint64_t ieee     = 0;
             FlashOrder flash_order;   // from the copy below to its flash write (M5)
 
@@ -898,24 +1046,32 @@ static void task_shadow(void* arg) {
                                         ? NVS_VALUE_INTERVAL_S : NVS_MIN_INTERVAL_S;
             if (e->nvs_dirty &&
                 (e->nvs_force || (now_s - e->nvs_last_write_s) >= wait_s)) {
-                ieee     = e->ieee;
-                blob_len = attr_blob_serialize(s_sweep_blob, e->attrs, e->attr_count);
+                ieee = e->ieee;
+                blob = attr_blob_build(e->attrs, e->attr_count, &blob_len);   // null: stays dirty, next sweep
                 // Stamp + clear optimistically under the lock. An update
                 // landing during the unlocked flash write below re-marks
                 // dirty and persists on its next eligible sweep; a FAILED
                 // write re-marks dirty after the stamp, giving a natural
                 // NVS_MIN_INTERVAL_S backoff instead of hammering a failing
                 // flash (and spamming ESP_LOGE) every SWEEP_PERIOD_MS.
-                e->nvs_dirty        = false;
-                e->nvs_force        = false;
-                if (persist_changed_locked(e, s_sweep_blob)) e->nvs_last_write_s = now_s;
-                else blob_len = 0;   // flash holds these bytes already
+                if (blob) {
+                    e->nvs_dirty = false;
+                    e->nvs_force = false;
+                    if (persist_changed_locked(e, blob)) {
+                        e->nvs_last_write_s = now_s;
+                    } else {   // flash holds these bytes already
+                        heap_caps_free(blob);
+                        blob = nullptr;
+                    }
+                }
             }
             xSemaphoreGive(s_mutex);
             publish_staged();
             xSemaphoreGive(s_emit_mutex);
 
-            if (blob_len > 0 && !nvs_write_attr_blob(ieee, s_sweep_blob, blob_len)) {
+            const bool written = !blob || nvs_write_attr_blob(ieee, blob, blob_len);
+            heap_caps_free(blob);
+            if (!written) {
                 // Re-resolve by ieee under the lock — do NOT reuse `e`. During the
                 // unlocked flash write above, a concurrent device_shadow_remove()
                 // swap-with-last-compacts the table (no longer append-only), so
@@ -947,7 +1103,14 @@ void device_shadow_init() {
     // the type-driven JSON encoders no longer unscale (shown ×100, e.g. 2870),
     // and a same-value re-report won't refresh the tag — so wipe on upgrade and
     // let devices re-report as VAL_FLOAT.
-    static constexpr uint8_t NVS_SHADOW_VERSION = 9;
+    // v10 = z2m parity (2026-12-07): keys 48, texts 96, up to 255 keys a device;
+    // attr blob v2 (variable records) and config blob v2. NOT a wipe: the v1
+    // blobs of a v9 namespace still load (nvs_load_attrs / nvs_load_config) and
+    // a device's next change rewrites them. The marker moves so a firmware from
+    // before, which cannot read v2 blobs, runs without persistence and leaves
+    // them for this one (PB-01) instead of discarding them.
+    static constexpr uint8_t NVS_SHADOW_VERSION   = 10;
+    static constexpr uint8_t NVS_SHADOW_KEPT_FROM = 9;   // the oldest format still read
     // Same partition as the device store (zhac_data on wired-core, WC-04).
     if (nvs_open_from_partition(zap_store_data_part(), NVS_NS, NVS_READWRITE, &s_nvs) == ESP_OK) {
         uint8_t ver = 0;
@@ -960,6 +1123,11 @@ void device_shadow_init() {
                      (unsigned)ver, (unsigned)NVS_SHADOW_VERSION);
             nvs_close(s_nvs);
             s_nvs = 0;
+        } else if (have_ver && ver >= NVS_SHADOW_KEPT_FROM && ver < NVS_SHADOW_VERSION) {
+            esp_err_t acc = ESP_OK;
+            nvs_seq(&acc, nvs_set_u8(s_nvs, "ver", NVS_SHADOW_VERSION), TAG, "set_u8 ver");
+            nvs_seq(&acc, nvs_commit(s_nvs), TAG, "commit ver");
+            ESP_LOGI(TAG, "shadow NVS format v%u -> v%u, cache kept", (unsigned)ver, (unsigned)NVS_SHADOW_VERSION);
         } else if (!have_ver || ver != NVS_SHADOW_VERSION) {
             esp_err_t acc = ESP_OK;
             nvs_seq(&acc, nvs_erase_all(s_nvs), TAG, "erase_all shadow");
@@ -1014,53 +1182,61 @@ uint16_t device_shadow_restore_from_pool(ZapDevice* pool, uint16_t count) {
     // invoked by firmware after init() returns, so reordering would need a
     // split init/start API rippling through both firmware cores.
     // Boot-only scratch (PSRAM): restore is documented single-call/
-    // single-task; ~3.2 KB is too rich for the caller's stack.
-    static EXT_RAM_BSS_ATTR struct {
-        DeviceConfig cfg;
-        ShadowAttr   attrs[SHADOW_ATTR_MAX];
-    } sc;
+    // single-task; ~800 B is too rich for the caller's stack. The attrs load
+    // into an array of their own, which the entry then takes over.
+    static EXT_RAM_BSS_ATTR DeviceConfig sc_cfg;
 
     uint16_t restored = 0;
     for (uint16_t i = 0; i < count; i++) {
         ZapDevice* d = &pool[i];
 
-        bool has_cfg = nvs_load_config(d->ieee_addr, &sc.cfg);
+        bool has_cfg = nvs_load_config(d->ieee_addr, &sc_cfg);
         uint32_t cfg_crc = 0;
         if (has_cfg) {
             // F26: seed the dedupe CRC so an unchanged config re-push after
             // boot doesn't trigger a redundant NVS write.
-            cfg_crc = esp_rom_crc32_le(0, reinterpret_cast<const uint8_t*>(&sc.cfg),
+            cfg_crc = esp_rom_crc32_le(0, reinterpret_cast<const uint8_t*>(&sc_cfg),
                                        sizeof(DeviceConfig));
         }
+        ShadowAttr* loaded = nullptr;
         uint8_t ac = 0;
-        bool has_attrs = nvs_load_attrs(d->ieee_addr, sc.attrs, &ac);
+        bool has_attrs = nvs_load_attrs(d->ieee_addr, &loaded, &ac);
 
         uint32_t seen = 0;
         xSemaphoreTake(s_mutex, portMAX_DELAY);
         DeviceShadowEntry* e = find_or_create_entry(d->ieee_addr);
         if (!e) {
             xSemaphoreGive(s_mutex);
+            heap_caps_free(loaded);
             continue;
         }
         if (has_cfg) {
-            e->config        = sc.cfg;
+            e->config        = sc_cfg;
             e->cfg_crc       = cfg_crc;
             e->cfg_crc_valid = true;
         }
         if (has_attrs && ac > 0) {
             uint8_t kept = 0;
             for (uint8_t j = 0; j < ac; j++)
-                if (!zcl_attr_key_is_secret(sc.attrs[j].key)) e->attrs[kept++] = sc.attrs[j];
+                if (!zcl_attr_key_is_secret(loaded[j].key)) loaded[kept++] = loaded[j];
+            heap_caps_free(e->attrs);
+            e->attrs      = loaded;
+            e->attr_cap   = ac;
             e->attr_count = kept;
-            // Book what flash holds, so a device that reports the values it
-            // had writes nothing (PB-02). s_attr_blob is free again: the load
-            // above copied out of it.
-            attr_blob_serialize(s_attr_blob, e->attrs, kept);
-            (void)persist_changed_locked(e, s_attr_blob);
+            loaded        = nullptr;
+            // Book what flash would hold, so a device that reports the values
+            // it had writes nothing (PB-02) -- a v1 blob stays until a value
+            // changes (out of memory: the next change writes it anyway).
+            size_t blen = 0;
+            if (uint8_t* blob = attr_blob_build(e->attrs, kept, &blen)) {
+                (void)persist_changed_locked(e, blob);
+                heap_caps_free(blob);
+            }
             // A secret older firmware saved (ZR-06) is not restored, and the
             // next sweep writes the blob again without it.
             if (kept < ac) { e->nvs_crc_valid = false; mark_attrs_dirty(e); }
         }
+        heap_caps_free(loaded);   // not taken (count 0)
         // The time of the device's last report, saved with its attrs.
         for (uint8_t j = 0; j < e->attr_count; j++) {
             if (strncmp(e->attrs[j].key, KEY_LAST_SEEN, ATTR_KEY_MAX) == 0) {
@@ -1089,36 +1265,34 @@ uint16_t device_shadow_restore_from_pool(ZapDevice* pool, uint16_t count) {
 
 void device_shadow_flush_now() {
     if (!s_mutex) return;
-    // Own scratch: task_shadow may be mid-write from s_sweep_blob. Each entry's
-    // copy-and-write holds FlashOrder, like the sweep's, so two writes of one
-    // device land in the order they were copied, and never after a remove's
-    // erase (fix review M5, N3).
-    auto* blob = static_cast<uint8_t*>(
-        heap_caps_malloc(sizeof(s_sweep_blob), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (!blob) return;
+    // Each entry's blob is its own (PSRAM, sized to fit), like the sweep's, and
+    // its copy-and-write holds FlashOrder, so two writes of one device land in
+    // the order they were copied, and never after a remove's erase (fix review
+    // M5, N3).
     unsigned written = 0;
     for (uint16_t i = 0; ; i++) {
         uint64_t ieee = 0;
         size_t   len  = 0;
+        uint8_t* blob = nullptr;
         FlashOrder flash_order;   // from the copy below to its flash write
         xSemaphoreTake(s_mutex, portMAX_DELAY);
         if (i >= s_count) { xSemaphoreGive(s_mutex); break; }
         DeviceShadowEntry* e = &s_shadow[i];
-        if (e->nvs_dirty) {
+        if (e->nvs_dirty && (blob = attr_blob_build(e->attrs, e->attr_count, &len))) {
             ieee = e->ieee;
-            len  = attr_blob_serialize(blob, e->attrs, e->attr_count);
             e->nvs_dirty = false;
             e->nvs_force = false;
-            if (!persist_changed_locked(e, blob)) len = 0;   // already on flash
+            if (!persist_changed_locked(e, blob)) { heap_caps_free(blob); blob = nullptr; }   // already on flash
         }
         xSemaphoreGive(s_mutex);
-        if (!len) continue;
-        if (nvs_write_attr_blob(ieee, blob, len)) { written++; continue; }
+        if (!blob) continue;
+        const bool ok = nvs_write_attr_blob(ieee, blob, len);
+        heap_caps_free(blob);
+        if (ok) { written++; continue; }
         xSemaphoreTake(s_mutex, portMAX_DELAY);   // failed: the sweep retries it
         if (DeviceShadowEntry* re = find_entry(ieee)) { re->nvs_dirty = true; re->nvs_crc_valid = false; }
         xSemaphoreGive(s_mutex);
     }
-    heap_caps_free(blob);
     if (written) ESP_LOGI(TAG, "flush_now: %u device(s) written", written);
 }
 
@@ -1249,6 +1423,24 @@ uint8_t device_shadow_get_attrs(uint64_t ieee, ShadowAttr* out, uint8_t max_coun
     return n;
 }
 
+ShadowAttr* device_shadow_copy_attrs(uint64_t ieee, uint8_t* count) {
+    *count = 0;
+    if (!s_mutex) return nullptr;
+    ShadowAttr* out = nullptr;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (const DeviceShadowEntry* e = find_entry(ieee); e && e->attr_count) {
+        // Under the lock, so the size is the one copied (the heap's lock is a leaf).
+        const size_t bytes = (size_t)e->attr_count * sizeof(ShadowAttr);
+        out = static_cast<ShadowAttr*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (out) {
+            memcpy(out, e->attrs, bytes);
+            *count = e->attr_count;
+        }
+    }
+    xSemaphoreGive(s_mutex);
+    return out;
+}
+
 // P2-T18 def 7 (FINDINGS §7): single-attr read by key. LEAF lock only (T10):
 // take s_mutex, find_entry, linear key scan, copy out, release. No NVS, no
 // publish, no nested lock — so it is safe on the event-drain task and lets
@@ -1298,6 +1490,10 @@ bool device_shadow_set_config(uint64_t ieee, const DeviceConfig* cfg) {
                                     // DEVICE_CONFIG_FILTER_MAX (REST/SPA bug,
                                     // fuzzing) — clamp before it reaches the
                                     // pipeline arrays or gets persisted.
+    if (!e->config.debounce_ms) {   // flushed above: the buffer is empty
+        heap_caps_free(e->pending);
+        e->pending = nullptr;
+    }
     persist_config_prepare_locked(e, &cp);
     xSemaphoreGive(s_mutex);
     publish_staged();
@@ -1337,8 +1533,7 @@ void device_shadow_clear_attrs(uint64_t ieee) {
     DeviceShadowEntry* e = find_entry(ieee);
     if (e) {
         found = true;
-        memset(e->attrs, 0, sizeof(e->attrs));
-        e->attr_count = 0;
+        entry_free_bufs(e);   // the attr slots and the debounce buffer
 
         // 0-tick timer posts — non-blocking, allowed under the leaf lock.
         if (e->occupancy_timer) { xTimerDelete(e->occupancy_timer, 0); e->occupancy_timer = nullptr; }
@@ -1346,7 +1541,6 @@ void device_shadow_clear_attrs(uint64_t ieee) {
         if (e->no_occ_timer)    { xTimerDelete(e->no_occ_timer, 0);    e->no_occ_timer    = nullptr; }
         if (e->vibration_timer) { xTimerDelete(e->vibration_timer, 0); e->vibration_timer = nullptr; }
 
-        memset(&e->pending, 0, sizeof(e->pending));
         e->throttle_last_ms = 0;
         e->debounce_pending_flush = false;
         e->occupancy_timeout_pending = false;
@@ -1437,6 +1631,7 @@ void device_shadow_remove(uint64_t ieee) {
         if (e->debounce_timer)  { xTimerDelete(e->debounce_timer, 0);  e->debounce_timer  = nullptr; }
         if (e->no_occ_timer)    { xTimerDelete(e->no_occ_timer, 0);    e->no_occ_timer    = nullptr; }
         if (e->vibration_timer) { xTimerDelete(e->vibration_timer, 0); e->vibration_timer = nullptr; }
+        entry_free_bufs(e);   // before the swap moves another entry's buffers into this slot
 
         // Reclaim the slot via swap-with-last (same O(1) pattern as the
         // zigbee pool's pool_remove). find_or_create_entry only ever appends
@@ -1506,10 +1701,15 @@ bool device_shadow_set_debounce_ms(uint64_t ieee, uint32_t debounce_ms) {
     flush_pending_entry_locked(e);
     e->config.debounce_ms = debounce_ms;
 
-    // If debounce was disabled, drop the idle timer so no ghost flush.
+    // If debounce was disabled, drop the idle timer so no ghost flush, and
+    // the (flushed, empty) buffer.
     if (debounce_ms == 0 && e->debounce_timer) {
         xTimerDelete(e->debounce_timer, 0);
         e->debounce_timer = nullptr;
+    }
+    if (debounce_ms == 0) {
+        heap_caps_free(e->pending);
+        e->pending = nullptr;
     }
 
     persist_config_prepare_locked(e, &cp);

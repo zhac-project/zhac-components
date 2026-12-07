@@ -43,14 +43,15 @@ enum class EventType : uint8_t {
 
     // Sentinel — one past the highest valid type. Sizes the subscriber
     // table (event_bus.cpp); NOT a publishable type. Keep last. Source-only
-    // addition: no payload struct references it, so the 96-byte event ABI
+    // addition: no payload struct references it, so the event ABI
     // is untouched.
     _COUNT,
 };
 
-// ── ZCL_ATTR payload (one attribute per event) — string-keyed, 96 B ──────
+// ── ZCL_ATTR payload (one attribute per event) — string-keyed, 168 B ─────
 // v2 layout: legacy attr_keys integer IDs replaced by inline string keys +
-// inline string values.
+// inline string values. z2m parity (2026-12-07): key 48 + value 96 (they were
+// 28 + 48), so Event::data grew 96 → 168; the other payloads keep their 96 B.
 struct __attribute__((packed)) ZclAttrEvent {
     uint64_t ieee;               // 0-7
     uint16_t nwk;                // 8-9
@@ -58,16 +59,16 @@ struct __attribute__((packed)) ZclAttrEvent {
     uint8_t  val_type;           // 11   ValType
     uint16_t cluster;            // 12-13
     uint16_t attr_id;            // 14-15
-    char     key[ATTR_KEY_MAX];  // 16-43 (ATTR_KEY_MAX=28 at schema v6)
-    union {                      // 44-91 (ATTR_STR_MAX=48 at schema v6)
+    char     key[ATTR_KEY_MAX];  // 16-63
+    union {                      // 64-159
         int32_t int_val;                 // INT/BOOL
         char    str_val[ATTR_STR_MAX];   // STR
     };
-    uint8_t  more;               // 92   1: more attrs of the same report follow (device_shadow);
+    uint8_t  more;               // 160  1: more attrs of the same report follow (device_shadow);
                                  //      0: the last or only one -- a per-report consumer acts on it
-    uint8_t  _pad[3];            // 93-95 (keeps the 96-byte event-bus contract)
+    uint8_t  _pad[7];            // 161-167 (fills Event::data)
 };
-static_assert(sizeof(ZclAttrEvent) == 96);
+static_assert(sizeof(ZclAttrEvent) == 168);
 
 // ── ZCL_RAW payload — unmatched ZCL frame — fits in data[96] ─────────────
 struct __attribute__((packed)) ZclRawEvent {
@@ -115,8 +116,9 @@ static_assert(sizeof(RuleTimerPayload) == 96);
 
 struct Event {
     EventType type;
-    alignas(8) uint8_t   data[96];
+    alignas(8) uint8_t   data[168];   // the largest payload, ZclAttrEvent
 };
+static_assert(sizeof(Event::data) == sizeof(ZclAttrEvent));
 
 using EventHandler = std::function<void(const Event&)>;
 
@@ -145,7 +147,7 @@ void           event_bus_publish(const Event& e);
 // Returns EVENT_SUB_INVALID on bad type, full table, or queue allocation
 // failure. Handles are generation-stamped: a handle outlives its subscription
 // only as a safely-rejected stale value.
-// `depth` is this subscriber's queue length (each slot holds one 104-byte Event,
+// `depth` is this subscriber's queue length (each slot holds one 176-byte Event,
 // in internal RAM on builds without XIP). A handler that only needs to know
 // something happened -- a blink, a re-scan of every rule -- takes 1; 0 is
 // refused like a bad type.

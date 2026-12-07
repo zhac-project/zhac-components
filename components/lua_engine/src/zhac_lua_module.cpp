@@ -209,24 +209,16 @@ static int l_zhac_get_attr(lua_State* L) {
     const uint64_t ieee = parse_ieee_hex(ieee_s);
     if (!ieee) { lua_pushnil(L); return 1; }
 
-    ShadowAttr attrs[32];
-    const uint8_t n = device_shadow_get_attrs(ieee, attrs, 32);
-    for (uint8_t i = 0; i < n; ++i) {
-        if (std::strcmp(attrs[i].key, key) == 0) {
-            switch (attrs[i].val_type) {
-                case VAL_BOOL:
-                    lua_pushboolean(L, attrs[i].int_val != 0);
-                    return 1;
-                case VAL_STR:
-                    lua_pushstring(L, attrs[i].str_val);
-                    return 1;
-                default:
-                    lua_pushinteger(L, (lua_Integer)attrs[i].int_val);
-                    return 1;
-            }
-        }
+    ShadowAttr a;   // one slot by key: every key of the device, not the first 32, and no array on this stack
+    if (!device_shadow_get_attr(ieee, key, &a)) {
+        lua_pushnil(L);
+        return 1;
     }
-    lua_pushnil(L);
+    switch (a.val_type) {
+        case VAL_BOOL: lua_pushboolean(L, a.int_val != 0); break;
+        case VAL_STR:  lua_pushlstring(L, a.str_val, strnlen(a.str_val, ATTR_STR_MAX)); break;
+        default:       lua_pushinteger(L, (lua_Integer)a.int_val); break;
+    }
     return 1;
 }
 

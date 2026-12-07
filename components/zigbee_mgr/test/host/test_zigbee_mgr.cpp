@@ -53,6 +53,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 static int s_failures = 0;
@@ -1004,13 +1005,68 @@ int main() {
               strcmp(out, "1") == 0, "VAL_BOOL true is \"1\"");
         CHECK(g_stub_state_text_fn && g_stub_state_text_fn(kLt, "off", out, sizeof(out)) &&
               strcmp(out, "0") == 0, "VAL_BOOL false is \"0\"");
-        CHECK(g_stub_state_text_fn && !g_stub_state_text_fn(kLt, "temperature", out, sizeof(out)),
-              "a float (stored x100) is still no text value");
+        CHECK(g_stub_state_text_fn && g_stub_state_text_fn(kLt, "temperature", out, sizeof(out)) &&
+              strcmp(out, "21.5") == 0, "a float (stored x100) is its natural number, \"21.5\"");
         char tiny[3];   // "200" needs 4: never handed back cut
         CHECK(g_stub_state_text_fn && !g_stub_state_text_fn(kLt, "brightness", tiny, sizeof(tiny)),
               "a number that does not fit: false, not a prefix");
         CHECK(g_stub_state_text_fn && g_stub_state_text_fn(kLt, "on", tiny, sizeof(tiny)) &&
               strcmp(tiny, "1") == 0, "a short buffer still takes \"1\"");
+        pool_clear();
+    }
+
+    // ── state_text_float (z2m parity C2): WT-A03E reads its kept preset temperatures
+    // back as text (strtod) to write the whole preset table; a VAL_FLOAT is kept x100.
+    {
+        printf("\nstate_text_float\n");
+        pool_clear();
+        zhc_shadow_bridge_register();
+        const uint64_t kTh = 0x2222000000000019ULL;
+        ZapDevice* th = pool_add();
+        th->ieee_addr = kTh;
+        g_stub_shadow_fn(kTh, "preset_home_temperature", 4 /*Float*/, 0, 0, 21.5f, false, nullptr);
+        g_stub_shadow_fn(kTh, "preset_away_temperature", 4 /*Float*/, 0, 0, 16.0f, false, nullptr);
+        g_stub_shadow_fn(kTh, "local_temperature_calibration", 4 /*Float*/, 0, 0, -0.05f, false, nullptr);
+        g_stub_shadow_fn(kTh, "power", 4 /*Float*/, 0, 0, 1234.25f, false, nullptr);
+        g_stub_shadow_fn(kTh, "offset", 4 /*Float*/, 0, 0, -12.3f, false, nullptr);
+        g_stub_shadow_fn(kTh, nullptr, ZHAC_SHADOW_KIND_REPORT_END, 0, 0, 0.0f, false, nullptr);
+        char out[16] = "x";
+        auto text = [&](const char* key) {
+            return g_stub_state_text_fn && g_stub_state_text_fn(kTh, key, out, sizeof(out)) ? std::string(out)
+                                                                                           : std::string("<none>");
+        };
+        CHECK(text("preset_home_temperature") == "21.5", "21.5 -> \"21.5\"");
+        CHECK(text("preset_away_temperature") == "16", "a whole float has no fraction: \"16\"");
+        CHECK(text("local_temperature_calibration") == "-0.05", "a small negative keeps its sign: \"-0.05\"");
+        CHECK(text("power") == "1234.25", "two decimals: \"1234.25\"");
+        CHECK(text("offset") == "-12.3", "\"-12.3\"");
+        char tiny[4];   // "21.5" needs 5: never handed back cut
+        CHECK(g_stub_state_text_fn && !g_stub_state_text_fn(kTh, "preset_home_temperature", tiny, sizeof(tiny)),
+              "a float that does not fit: false, not a prefix");
+        pool_clear();
+    }
+
+    // ── long_key_and_text_through_the_bridge (z2m parity C2) ──────────────────
+    {
+        printf("\nlong_key_and_text_through_the_bridge\n");
+        pool_clear();
+        zhc_shadow_bridge_register();
+        const uint64_t kSr = 0x222200000000001AULL;
+        ZapDevice* sr = pool_add();
+        sr->ieee_addr = kSr;
+        const char* kKey47 = "allow_the_use_of_an_external_temperature_sensor";
+        const std::string text90 = std::string(30, '1') + std::string(30, '2') + std::string(30, '3');
+        g_stub_shadow_fn(kSr, kKey47, 1 /*Bool*/, 0, 0, 0.0f, true, nullptr);
+        g_stub_shadow_fn(kSr, "schedule_settings", 5 /*String*/, 0, 0, 0.0f, false, text90.c_str());
+        g_stub_shadow_fn(kSr, nullptr, ZHAC_SHADOW_KIND_REPORT_END, 0, 0, 0.0f, false, nullptr);
+        ShadowAttr sa{};
+        CHECK(device_shadow_get_attr(kSr, kKey47, &sa) && strcmp(sa.key, kKey47) == 0 && sa.int_val == 1,
+              "a 47-character key reaches the shadow whole");
+        CHECK(device_shadow_get_attr(kSr, "schedule_settings", &sa) && text90 == sa.str_val,
+              "a 90-byte text reaches the shadow whole");
+        char big[128];
+        CHECK(g_stub_state_text_fn && g_stub_state_text_fn(kSr, "schedule_settings", big, sizeof(big)) &&
+              text90 == big, "and the decoder reads it back whole");
         pool_clear();
     }
 

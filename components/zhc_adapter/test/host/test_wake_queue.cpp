@@ -45,6 +45,21 @@ static void test_report_of_the_key_confirms() {
     assert(n == 0 && q.pending(kTrv) == 0);
 }
 
+// z2m keys reach 47 characters (z2m parity C2): two that share their first 28
+// are two settings, and the report of one confirms only that one.
+static void test_long_keys_are_whole() {
+    Queue q;
+    const char* k1 = "allow_the_use_of_an_external_temperature_sensor";   // 47
+    const char* k2 = "allow_the_use_of_an_external_sensor_mode";          // same first 28
+    assert(q.hold(kTrv, k1, false, 1, 0xEF00, kTuyaSet, sizeof(kTuyaSet), 1000));
+    assert(q.hold(kTrv, k2, false, 1, 0xEF00, kTuyaSet, sizeof(kTuyaSet), 1000));
+    assert(q.pending(kTrv) == 2);
+    const auto n = q.on_wake(kTrv, 0x12EC, 60000, [k1](const char* k) { return std::strcmp(k, k1) == 0; });
+    assert(n == 1 && q.pending(kTrv) == 1);
+    Frame f{};
+    assert(q.take_due(60000, f) && std::strcmp(f.key, k2) == 0);
+}
+
 static void test_resend_on_wake_then_give_up() {
     Queue q;
     Frame f{};
@@ -273,6 +288,7 @@ static void test_write_rsp_tsn_zero_never_matches() {
 int main() {
     test_holdable();
     test_report_of_the_key_confirms();
+    test_long_keys_are_whole();
     test_resend_on_wake_then_give_up();
     test_expires_after_an_hour();
     test_query_is_resent_once();

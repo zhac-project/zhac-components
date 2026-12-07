@@ -47,9 +47,12 @@
 #include "freertos/task.h"  // stub: g_stub_pinned_task is task_shadow
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cstdint>
 #include <ctime>
+#include <string>
+#include <vector>
 
 // device_shadow reads the wall clock with time(). This definition replaces
 // libc's for the whole test binary, so a test can stand before SNTP has set
@@ -106,8 +109,40 @@ struct __attribute__((packed)) TestShadowBlobHdr { uint8_t ver; uint8_t count; u
 struct __attribute__((packed)) TestCfgBlobHdr    { uint8_t ver; uint8_t _r0;  uint16_t _pad; uint32_t crc; };
 static_assert(sizeof(TestShadowBlobHdr) == 8, "attr blob header must be 8 bytes");
 static_assert(sizeof(TestCfgBlobHdr) == 8, "config blob header must be 8 bytes");
-static constexpr uint8_t kAttrBlobVer = 1;
-static constexpr uint8_t kCfgBlobVer  = 1;
+
+// The layout every hub wrote before the z2m-parity widening (2026-12-07), blob
+// version 1: fixed 84-byte attr records (key 28, value 48) and a 464-byte
+// config (filter keys 28). Spelled out with literals, not ATTR_KEY_MAX /
+// ATTR_STR_MAX, so this fixture stays the old format whatever those become.
+struct __attribute__((packed)) V1Attr {
+    char     key[28];
+    uint8_t  val_type, flags;
+    uint16_t _pad;
+    union { int32_t int_val; char str_val[48]; };
+    uint32_t ts;
+};
+static_assert(sizeof(V1Attr) == 84, "v1 attr record");
+struct __attribute__((packed)) V1Config {
+    uint32_t debounce_ms, throttle_ms;
+    bool     last_seen_enabled, optimistic;
+    uint8_t  filtered_count, debounce_ignore_count;
+    char     filtered[8][28], debounce_ignore[8][28];
+    uint16_t occupancy_timeout_s;
+    uint8_t  occupancy_timeout_set, _cfg_pad;
+};
+static_assert(sizeof(V1Config) == 464, "v1 config");
+static constexpr uint8_t kV1BlobVer = 1;
+
+// What the old firmware would have kept of `a` (key and text cut to fit).
+static V1Attr to_v1(const ShadowAttr& a) {
+    V1Attr r{};
+    snprintf(r.key, sizeof(r.key), "%.*s", (int)sizeof(r.key) - 1, a.key);   // cut, as the old firmware did
+    r.val_type = a.val_type;
+    if (a.val_type == VAL_STR) snprintf(r.str_val, sizeof(r.str_val), "%.*s", (int)sizeof(r.str_val) - 1, a.str_val);
+    else r.int_val = a.int_val;
+    r.ts = a.ts;
+    return r;
+}
 
 static void nvs_put(char prefix, uint64_t ieee, const uint8_t* buf, size_t len) {
     nvs_handle_t h;
@@ -119,13 +154,18 @@ static void nvs_put(char prefix, uint64_t ieee, const uint8_t* buf, size_t len) 
     nvs_close(h);
 }
 
-// Seed a valid (or, with corrupt=true, CRC-broken) attr blob for `ieee`.
+// Seed a valid (or, with corrupt=true, CRC-broken) attr blob for `ieee`, in the
+// OLD layout (v1): every restore test that seeds one also proves a hub's
+// pre-update cache still loads.
 static void seed_attr_blob(uint64_t ieee, const ShadowAttr* attrs, uint8_t count, bool corrupt) {
-    uint8_t buf[sizeof(TestShadowBlobHdr) + 32 * sizeof(ShadowAttr)];
-    size_t plen = (size_t)count * sizeof(ShadowAttr);
-    memcpy(buf + sizeof(TestShadowBlobHdr), attrs, plen);
+    uint8_t buf[sizeof(TestShadowBlobHdr) + 32 * sizeof(V1Attr)];
+    size_t plen = (size_t)count * sizeof(V1Attr);
+    for (uint8_t i = 0; i < count; i++) {
+        const V1Attr r = to_v1(attrs[i]);
+        memcpy(buf + sizeof(TestShadowBlobHdr) + i * sizeof(V1Attr), &r, sizeof(r));
+    }
     auto* h  = reinterpret_cast<TestShadowBlobHdr*>(buf);
-    h->ver   = kAttrBlobVer;
+    h->ver   = kV1BlobVer;
     h->count = count;
     h->_pad  = 0;
     h->crc   = esp_rom_crc32_le(0, buf + sizeof(TestShadowBlobHdr), (uint32_t)plen);
@@ -133,16 +173,98 @@ static void seed_attr_blob(uint64_t ieee, const ShadowAttr* attrs, uint8_t count
     nvs_put('a', ieee, buf, sizeof(TestShadowBlobHdr) + plen);
 }
 
+// The same for the config blob: the old 464-byte layout, v1.
 static void seed_cfg_blob(uint64_t ieee, const DeviceConfig& cfg, bool corrupt) {
-    uint8_t buf[sizeof(TestCfgBlobHdr) + sizeof(DeviceConfig)];
-    memcpy(buf + sizeof(TestCfgBlobHdr), &cfg, sizeof(DeviceConfig));
+    V1Config v{};
+    v.debounce_ms = cfg.debounce_ms;
+    v.throttle_ms = cfg.throttle_ms;
+    v.last_seen_enabled = cfg.last_seen_enabled;
+    v.optimistic = cfg.optimistic;
+    v.filtered_count = cfg.filtered_count;
+    v.debounce_ignore_count = cfg.debounce_ignore_count;
+    for (int i = 0; i < 8; i++) {
+        snprintf(v.filtered[i], sizeof(v.filtered[i]), "%.*s", (int)sizeof(v.filtered[i]) - 1, cfg.filtered[i]);
+        snprintf(v.debounce_ignore[i], sizeof(v.debounce_ignore[i]), "%.*s", (int)sizeof(v.debounce_ignore[i]) - 1,
+                 cfg.debounce_ignore[i]);
+    }
+    v.occupancy_timeout_s = cfg.occupancy_timeout_s;
+    v.occupancy_timeout_set = cfg.occupancy_timeout_set;
+    uint8_t buf[sizeof(TestCfgBlobHdr) + sizeof(V1Config)];
+    memcpy(buf + sizeof(TestCfgBlobHdr), &v, sizeof(v));
     auto* h = reinterpret_cast<TestCfgBlobHdr*>(buf);
-    h->ver  = kCfgBlobVer;
+    h->ver  = kV1BlobVer;
     h->_r0  = 0;
     h->_pad = 0;
-    h->crc  = esp_rom_crc32_le(0, buf + sizeof(TestCfgBlobHdr), (uint32_t)sizeof(DeviceConfig));
+    h->crc  = esp_rom_crc32_le(0, buf + sizeof(TestCfgBlobHdr), (uint32_t)sizeof(V1Config));
     if (corrupt) h->crc ^= 0xFFFFFFFFu;
     nvs_put('c', ieee, buf, sizeof(buf));
+}
+
+// The raw 'a' / 'c' blob of `ieee` (empty: none).
+static std::vector<uint8_t> raw_blob(char prefix, uint64_t ieee) {
+    nvs_handle_t h;
+    nvs_open("zap_shadow", NVS_READWRITE, &h);
+    char k[16];
+    shadow_key(k, prefix, ieee);
+    size_t len = 0;
+    std::vector<uint8_t> buf;
+    if (nvs_get_blob(h, k, nullptr, &len) == ESP_OK) {
+        buf.resize(len);
+        if (nvs_get_blob(h, k, buf.data(), &len) != ESP_OK) buf.clear();
+    }
+    nvs_close(h);
+    return buf;
+}
+
+// Every attr of an attr blob, v1 (84-byte records) or v2 (variable records:
+// key length, key, type, then a length + text or a 4-byte int). False when
+// the blob does not parse.
+static bool parse_attr_blob(const std::vector<uint8_t>& buf, std::vector<ShadowAttr>* out) {
+    if (buf.size() < sizeof(TestShadowBlobHdr)) return false;
+    TestShadowBlobHdr hdr;
+    memcpy(&hdr, buf.data(), sizeof(hdr));
+    const uint8_t* p   = buf.data() + sizeof(hdr);
+    const uint8_t* end = buf.data() + buf.size();
+    if (esp_rom_crc32_le(0, p, (uint32_t)(end - p)) != hdr.crc) return false;
+    out->clear();
+    for (unsigned i = 0; i < hdr.count; i++) {
+        ShadowAttr a{};
+        if (hdr.ver == kV1BlobVer) {
+            if (end - p < (long)sizeof(V1Attr)) return false;
+            V1Attr r;
+            memcpy(&r, p, sizeof(r));
+            p += sizeof(r);
+            snprintf(a.key, sizeof(a.key), "%.*s", (int)sizeof(r.key), r.key);
+            a.val_type = r.val_type;
+            if (r.val_type == VAL_STR) snprintf(a.str_val, sizeof(a.str_val), "%.*s", (int)sizeof(r.str_val), r.str_val);
+            else a.int_val = r.int_val;
+            a.ts = r.ts;
+        } else if (hdr.ver == 2) {
+            if (end - p < 1) return false;
+            const uint8_t kl = *p++;
+            if (kl == 0 || kl >= ATTR_KEY_MAX || end - p < kl + 1) return false;
+            memcpy(a.key, p, kl);
+            p += kl;
+            a.val_type = *p++;
+            if (a.val_type == VAL_STR) {
+                if (end - p < 1) return false;
+                const uint8_t sl = *p++;
+                if (sl >= ATTR_STR_MAX || end - p < sl) return false;
+                memcpy(a.str_val, p, sl);
+                p += sl;
+            } else {
+                if (end - p < 4) return false;
+                int32_t v;
+                memcpy(&v, p, 4);
+                a.int_val = v;
+                p += 4;
+            }
+        } else {
+            return false;
+        }
+        out->push_back(a);
+    }
+    return p == end;
 }
 
 // Read back a config blob device_shadow wrote (to prove synchronous persist).
@@ -163,22 +285,23 @@ static bool read_cfg_blob(uint64_t ieee, DeviceConfig* out) {
 // Find `key` in the attr blob device_shadow wrote for `ieee` (false: no blob,
 // or the key is not in it).
 static bool read_attr_blob(uint64_t ieee, const char* key, ShadowAttr* out) {
-    nvs_handle_t h;
-    nvs_open("zap_shadow", NVS_READWRITE, &h);
-    char k[16];
-    shadow_key(k, 'a', ieee);
-    uint8_t buf[sizeof(TestShadowBlobHdr) + 32 * sizeof(ShadowAttr)];
-    size_t len = sizeof(buf);
-    esp_err_t e = nvs_get_blob(h, k, buf, &len);
-    nvs_close(h);
-    if (e != ESP_OK || len < sizeof(TestShadowBlobHdr)) return false;
-    const auto* hdr = reinterpret_cast<const TestShadowBlobHdr*>(buf);
-    for (uint8_t i = 0; i < hdr->count; i++) {
-        ShadowAttr a;
-        memcpy(&a, buf + sizeof(TestShadowBlobHdr) + i * sizeof(ShadowAttr), sizeof(a));
+    std::vector<ShadowAttr> all;
+    if (!parse_attr_blob(raw_blob('a', ieee), &all)) return false;
+    for (const ShadowAttr& a : all)
         if (strncmp(a.key, key, ATTR_KEY_MAX) == 0) { *out = a; return true; }
-    }
     return false;
+}
+
+// Restore `ieee` from the blobs another device left on flash, the way a boot
+// restores a device from its own: the round trip of what device_shadow wrote.
+static void restore_from_blobs_of(uint64_t from, uint64_t ieee) {
+    for (char prefix : {'a', 'c'}) {
+        const std::vector<uint8_t> b = raw_blob(prefix, from);
+        if (!b.empty()) nvs_put(prefix, ieee, b.data(), b.size());
+    }
+    ZapDevice d{};
+    d.ieee_addr = ieee;
+    device_shadow_restore_from_pool(&d, 1);
 }
 
 // ── Small helpers ───────────────────────────────────────────────────────────
@@ -224,12 +347,45 @@ int main() {
               "get_attr before init: false, without taking the not-yet-created mutex");
     }
 
+    // A hub updated from the firmware before the z2m-parity widening: shadow NVS
+    // format v9, its blobs in the old 84-byte layout. Seeded before the one init.
+    const uint64_t kOldHub = 0x00158D00000C2901ULL;
+    {
+        nvs_handle_t h;
+        nvs_open("zap_shadow", NVS_READWRITE, &h);
+        nvs_set_u8(h, "ver", 9);
+        nvs_close(h);
+        ShadowAttr old[2] = { make_attr("temperature_setpoint_hold", VAL_INT, 30, 5),
+                              make_attr("mode", VAL_STR, 0, 5) };
+        snprintf(old[1].str_val, sizeof(old[1].str_val), "%s", "eco");
+        seed_attr_blob(kOldHub, old, 2, false);
+    }
+
     // Lifecycle: init once. device_shadow_init allocates the table, opens the
     // shadow NVS namespace and stamps the schema version; the housekeeping task
     // it spawns is a no-op on the host (see stubs/freertos/task.h).
     device_shadow_init();
     event_bus_init();   // publishes with zero subscribers are safe no-ops
     zap_store_init();   // linked so G14 can see that restore writes no device record
+
+    // ── G0 old_hub_keeps_cache: the update to format v10 wipes nothing ───────
+    {
+        printf("\nG0 old_hub_keeps_cache\n");
+        nvs_handle_t h;
+        nvs_open("zap_shadow", NVS_READWRITE, &h);
+        uint8_t ver = 0;
+        nvs_get_u8(h, "ver", &ver);
+        nvs_close(h);
+        CHECK(ver == 10, "the v9 namespace is marked v10");
+        ZapDevice d{};
+        d.ieee_addr = kOldHub;
+        device_shadow_restore_from_pool(&d, 1);
+        ShadowAttr o{};
+        CHECK(device_shadow_get_attr(kOldHub, "temperature_setpoint_hold", &o) && o.int_val == 30,
+              "its v1 blob, written before the update, still loads (no wipe)");
+        CHECK(device_shadow_get_attr(kOldHub, "mode", &o) && strcmp(o.str_val, "eco") == 0,
+              "a text value of it too");
+    }
 
     // ── G1: update_optimistic → get_attr/get_attrs round-trip ──────────────
     {
@@ -1218,6 +1374,149 @@ int main() {
               "no default: no timer");
         device_shadow_remove(V);
         CHECK(device_shadow_get_vibration_timeout(V) == 0, "a hard remove forgets it");
+    }
+
+    // ── G26 long_keys_and_strings (z2m parity): a 47-character key, a 90-byte text ──
+    {
+        printf("\nG26 long_keys_and_strings\n");
+        nvs_stub_reset();
+        const uint64_t L = 0x00158D000A0B0C30ULL;
+        const char* kKey47 = "allow_the_use_of_an_external_temperature_sensor";   // z2m's longest, 47
+        const std::string text90(90, 'w');
+        make_known(L);
+        ZapDevice ld{};
+        ld.ieee_addr = L;
+        ZclAttribute in[2]{};
+        zcl_attr_set_int(&in[0], kKey47, 1, VAL_BOOL);
+        zcl_attr_set_str(&in[1], "schedule_settings", text90.c_str());
+        CHECK(strlen(kKey47) == 47 && strlen(in[0].key) == 47 && strlen(in[1].str_val) == 90,
+              "ZclAttribute holds the whole key and text");
+        device_shadow_process(&ld, in, 2);
+        ShadowAttr o{};
+        CHECK(device_shadow_get_attr(L, kKey47, &o) && strcmp(o.key, kKey47) == 0 && o.int_val == 1,
+              "a 47-character key round-trips");
+        CHECK(device_shadow_get_attr(L, "schedule_settings", &o) && text90 == o.str_val,
+              "a 90-byte text round-trips");
+        device_shadow_flush_now();
+        CHECK(read_attr_blob(L, kKey47, &o) && read_attr_blob(L, "schedule_settings", &o) && text90 == o.str_val,
+              "both are saved whole");
+        const uint64_t L2 = 0x00158D000A0B0C31ULL;
+        restore_from_blobs_of(L, L2);
+        CHECK(device_shadow_get_attr(L2, kKey47, &o) && o.int_val == 1 &&
+              device_shadow_get_attr(L2, "schedule_settings", &o) && text90 == o.str_val,
+              "and come back whole after a restart");
+        device_shadow_update_optimistic_str(L, "schedule_settings", std::string(120, 'z').c_str());
+        CHECK(device_shadow_get_attr(L, "schedule_settings", &o) && strlen(o.str_val) == ATTR_STR_MAX - 1,
+              "a text past the limit is cut to ATTR_STR_MAX - 1, still terminated");
+        device_shadow_remove(L);
+        device_shadow_remove(L2);
+    }
+
+    // ── G27 many_keys: a device with 100 keys keeps them all; the cap is 255 ──
+    {
+        printf("\nG27 many_keys\n");
+        nvs_stub_reset();
+        const uint64_t K = 0x00158D000A0B0C32ULL;
+        make_known(K);   // no _last_seen: the count is the keys written here
+        ZapDevice kd{};
+        kd.ieee_addr = K;
+        auto feed = [&](int from, int to) {   // keys k<from>..k<to-1>, value = index, 20 per report
+            ZclAttribute batch[20]{};
+            for (int i = from; i < to;) {
+                uint8_t n = 0;
+                for (; n < 20 && i < to; ++n, ++i) {
+                    char key[16];
+                    snprintf(key, sizeof(key), "k%d", i);
+                    zcl_attr_set_int(&batch[n], key, i, VAL_INT);
+                }
+                device_shadow_process(&kd, batch, n);
+            }
+        };
+        auto holds = [&](uint64_t ieee, int from, int to) {
+            for (int i = from; i < to; i++) {
+                char key[16];
+                snprintf(key, sizeof(key), "k%d", i);
+                ShadowAttr o{};
+                if (!device_shadow_get_attr(ieee, key, &o) || o.int_val != i) return false;
+            }
+            return true;
+        };
+        feed(0, 100);
+        auto* all = static_cast<ShadowAttr*>(calloc(255, sizeof(ShadowAttr)));
+        CHECK(holds(K, 0, 100) && device_shadow_get_attrs(K, all, 255) == 100,
+              "100 keys: all kept, get_attrs returns 100");
+        device_shadow_flush_now();
+        const uint64_t K2 = 0x00158D000A0B0C33ULL;
+        restore_from_blobs_of(K, K2);
+        CHECK(holds(K2, 0, 100) && device_shadow_get_attrs(K2, all, 255) == 100,
+              "all 100 are saved and come back after a restart");
+        feed(100, 256);
+        CHECK(holds(K, 0, 255) && device_shadow_get_attrs(K, all, 255) == 255, "255 keys: all kept");
+        ShadowAttr o{};
+        CHECK(!device_shadow_get_attr(K, "k255", &o), "the 256th key is dropped (the cap)");
+        feed(7, 8);
+        CHECK(holds(K, 7, 8), "a known key still updates at the cap");
+        uint8_t cn = 0;
+        ShadowAttr* copy = device_shadow_copy_attrs(K, &cn);
+        CHECK(copy && cn == 255 && keyeq(copy[0].key, "k0") && copy[254].int_val == 254,
+              "copy_attrs hands back all 255, in a buffer of their size");
+        free(copy);
+        CHECK(!device_shadow_copy_attrs(0x0DEADULL, &cn) && cn == 0, "copy_attrs of an unknown device: none");
+        free(all);
+        device_shadow_remove(K);
+        device_shadow_remove(K2);
+    }
+
+    // ── G28 old_layout_loads: a hub's cache and settings from before the update ──
+    {
+        printf("\nG28 old_layout_loads\n");
+        nvs_stub_reset();
+        const uint64_t O = 0x00158D000A0B0C34ULL;
+        DeviceConfig oc{};
+        oc.debounce_ms = 250;
+        oc.filtered_count = 1;
+        snprintf(oc.filtered[0], 28, "%s", "linkquality");
+        oc.debounce_ignore_count = 1;
+        snprintf(oc.debounce_ignore[0], 28, "%s", "action");
+        oc.occupancy_timeout_s = 60;
+        oc.occupancy_timeout_set = 1;
+        seed_cfg_blob(O, oc, false);   // the old 464-byte layout
+        ShadowAttr oa[3] = { make_attr("local_temperature_calibrati", VAL_INT, -15, 9),   // 27, the old longest
+                             make_attr("state", VAL_BOOL, 1, 9), make_attr("action", VAL_STR, 0, 9) };
+        snprintf(oa[2].str_val, sizeof(oa[2].str_val), "%s", std::string(47, 'a').c_str());   // the old longest text
+        seed_attr_blob(O, oa, 3, false);   // the old 84-byte records
+        CHECK(raw_blob('a', O).size() == 8 + 3 * 84 && raw_blob('c', O).size() == 8 + 464, "fixture: the v1 sizes");
+        ZapDevice od{};
+        od.ieee_addr = O;
+        CHECK(device_shadow_restore_from_pool(&od, 1) == 1, "restore takes the device");
+        DeviceConfig g{};
+        CHECK(device_shadow_get_config(O, &g) && g.debounce_ms == 250 && g.filtered_count == 1 &&
+              strcmp(g.filtered[0], "linkquality") == 0 && g.debounce_ignore_count == 1 &&
+              strcmp(g.debounce_ignore[0], "action") == 0 && g.occupancy_timeout_s == 60 &&
+              g.occupancy_timeout_set == 1,
+              "the old config loads, every field");
+        ShadowAttr o{};
+        CHECK(device_shadow_get_attr(O, "local_temperature_calibrati", &o) && o.int_val == -15 &&
+              device_shadow_get_attr(O, "state", &o) && o.int_val == 1 && o.val_type == VAL_BOOL &&
+              device_shadow_get_attr(O, "action", &o) && std::string(47, 'a') == o.str_val,
+              "the old attrs load, every value");
+        device_shadow_flush_now();
+        CHECK(raw_blob('a', O).size() == 8 + 3 * 84, "unchanged values: the old blob is not rewritten");
+        device_shadow_set_debounce_ms(O, 0);   // the next report goes straight to the cache
+        DeviceConfig w{};
+        CHECK(read_cfg_blob(O, &w) && w.debounce_ms == 0 && strcmp(w.filtered[0], "linkquality") == 0 &&
+              w.occupancy_timeout_s == 60, "a config change writes the new config layout");
+        ZclAttribute rep{};
+        zcl_attr_set_int(&rep, "state", 0, VAL_BOOL);
+        device_shadow_process(&od, &rep, 1);   // a report: the device's next change
+        device_shadow_flush_now();
+        std::vector<ShadowAttr> back;
+        const std::vector<uint8_t> nb = raw_blob('a', O);
+        CHECK(!nb.empty() && nb[0] == 2 && parse_attr_blob(nb, &back) && back.size() == 3 &&
+              read_attr_blob(O, "state", &o) && o.int_val == 0 &&
+              read_attr_blob(O, "action", &o) && std::string(47, 'a') == o.str_val,
+              "a change rewrites it in the new layout (v2), all three keys");
+        device_shadow_remove(O);
     }
 
     printf("\n%s — %d failure(s)\n", s_failures ? "FAILED" : "ALL PASS", s_failures);

@@ -111,7 +111,7 @@ void lua_engine_load_all(void) {
 // no-op, not dead-by-accident. Remove only once the C ABI need is gone.
 //
 // `ev` is treated opaquely — its type byte lives at offset 0 and
-// the 96-byte data blob starts at offset 8 (aligned as the
+// the data blob starts at offset 8 (aligned as the
 // event_bus header defines). The bridge file knows the real shape.
 void lua_engine_dispatch(const struct Event* ev) {
     (void)ev;

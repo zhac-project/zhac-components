@@ -83,7 +83,7 @@ __attribute__((noinline)) void mirror_battery_pct(uint64_t ieee, const ZclAttrib
 // report, not once per value (review 2026-11-19 P3 #1). Only the radio task
 // decodes, so one buffer serves; a key for another device, a removal or a full
 // buffer first hands over what is held. PSRAM, like the shadow's own staging:
-// 32 x 84 B is too much for the radio task's stack (ZR-04). A report has at
+// 32 x 152 B is too much for the radio task's stack (ZR-04). A report has at
 // most ZHC_FIXED_PAYLOAD_CAP (24) keys.
 namespace {
 constexpr uint8_t kReportMax = 32;
@@ -244,16 +244,24 @@ bool zhc_poll_device_at(uint16_t index, zhac_poll_device_t* out) {
 // work at most, and there is no allocation.
 //
 // A VAL_INT comes back as decimal text and a VAL_BOOL as "1" / "0" (the fade's
-// numbers); a VAL_FLOAT, kept x100, is still no text value.
+// numbers); a VAL_FLOAT, kept x100, as the number z2m keeps: "21.5", "16",
+// "-0.05" (WT-A03E reads its kept preset temperatures back with strtod).
 bool zhc_state_text(uint64_t ieee, const char* key, char* out, size_t cap) {
     ShadowAttr a{};
     if (!out || !device_shadow_get_attr(ieee, key, &a)) return false;
-    if (a.val_type == VAL_INT || a.val_type == VAL_BOOL) {
+    if (a.val_type == VAL_INT || a.val_type == VAL_BOOL || a.val_type == VAL_FLOAT) {
         const int32_t v = a.val_type == VAL_BOOL ? (a.int_val != 0) : a.int_val;   // a.int_val is packed: copy it
-        char num[12];                                                              // "-2147483648" + NUL
-        const size_t len = static_cast<size_t>(snprintf(num, sizeof(num), "%ld", static_cast<long>(v)));
-        if (len >= cap) return false;   // never cut
-        memcpy(out, num, len + 1);
+        char num[16];                                                              // "-21474836.48" + NUL
+        int len = snprintf(num, sizeof(num), "%ld", static_cast<long>(v));
+        if (a.val_type == VAL_FLOAT) {   // whole part, then up to two decimals without trailing zeros
+            const uint32_t m    = v < 0 ? 0u - static_cast<uint32_t>(v) : static_cast<uint32_t>(v);
+            const unsigned frac = m % 100;
+            len = snprintf(num, sizeof(num), "%s%lu", v < 0 ? "-" : "", static_cast<unsigned long>(m / 100));
+            if (frac % 10) len += snprintf(num + len, sizeof(num) - len, ".%02u", frac);
+            else if (frac) len += snprintf(num + len, sizeof(num) - len, ".%u", frac / 10);
+        }
+        if (static_cast<size_t>(len) >= cap) return false;   // never cut
+        memcpy(out, num, static_cast<size_t>(len) + 1);
         return true;
     }
     if (a.val_type != VAL_STR) return false;

@@ -144,7 +144,7 @@ struct Writer {
     // Fields every entity shares. `key` names the entity; `name` null means
     // "the device itself" (HA then shows just the device name).
     void base(JsonDocument& doc, const char* key, const char* name) const {
-        char buf[64];
+        char buf[24 + ATTR_KEY_MAX];   // "zhac_<16 hex>_" + any z2m key: unique ids never cut
         snprintf(buf, sizeof(buf), "zhac_%016" PRIx64 "_%s", d.ieee, key);
         doc["unique_id"] = buf;
         if (name) doc["name"] = name;

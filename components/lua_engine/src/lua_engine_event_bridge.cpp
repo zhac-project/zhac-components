@@ -25,7 +25,7 @@ static const char* TAG = "lua_evt_bridge";
 namespace {
 
 void on_attr_change(const Event& e) {
-    // ZclAttrEvent already matches the 96-byte payload exactly.
+    // ZclAttrEvent fills Event::data exactly.
     lua_scheduler_push_event(/*LUA_EVT_ATTR=*/1, e.data);
 }
 
@@ -39,7 +39,7 @@ void on_ctrl_boot(const Event& e) {
 }
 
 void on_zcl_raw(const Event& e) {
-    // ZclRawEvent already matches the 96-byte payload exactly.
+    // ZclRawEvent sits at the start of Event::data.
     lua_scheduler_push_event(/*LUA_EVT_RAW=*/3, e.data);
 }
 

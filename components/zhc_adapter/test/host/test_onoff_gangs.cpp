@@ -203,8 +203,10 @@ static void test_append_skips_names_already_taken() {
 }
 
 static void test_null_and_overlong_names() {
-    const Expose ex[] = {bin(nullptr), bin("state_aaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), bin("state")};
-    const zhc::EndpointLabel labels[] = {{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1}};
+    const std::string label(ATTR_KEY_MAX - 6, 'a');   // "state_" + it: ATTR_KEY_MAX characters, one past the shadow's keys
+    const std::string name = "state_" + label;
+    const Expose ex[] = {bin(nullptr), bin(name.c_str()), bin("state")};
+    const zhc::EndpointLabel labels[] = {{label.c_str(), 1}};
     char out[4][ATTR_KEY_MAX];
     assert(gangs(ex, labels, out, 4) == 1 && std::strcmp(out[0], "state") == 0);   // no key that would not fit the shadow
 }

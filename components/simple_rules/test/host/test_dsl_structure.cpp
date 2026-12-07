@@ -6,7 +6,8 @@
 // numeric-literal edges, the action-section overflow, and id/capacity):
 //   • every top-level ParseResult path (NO_ON / NO_DO / NO_ENDON / BAD_TRIGGER
 //     / OK) incl. the "ON " and " DO " spacing rules and leading-ws tolerance;
-//   • field-length limits — attr_key (max 27), string value (max 47), trigger
+//   • field-length limits — attr_key (max ATTR_KEY_MAX-1 = 47, z2m's longest),
+//     string value (max ATTR_STR_MAX-1 = 95), trigger
 //     secondary key (max 63) reject on overflow; action args truncate;
 //   • trigger-type structural parse (DEVICE_ATTR / System#Boot / Time#Cron= /
 //     Event# / Rules#Timer= / Mqtt#) inspected on the public ParsedRule;
@@ -78,27 +79,27 @@ int main() {
     }
 
     // ── B. Field-length limits ───────────────────────────────────────────
-    CHECK(pr(("ON dev#" + std::string(27, 'k') + "=1 DO log m ENDON").c_str()) == ParseResult::OK,
-          "attr_key of 27 chars accepted");
-    CHECK(pr(("ON dev#" + std::string(28, 'k') + "=1 DO log m ENDON").c_str()) != ParseResult::OK,
-          "attr_key of 28 chars (>max 27) rejected");
-    CHECK(pr(("ON dev#action=\"" + std::string(47, 's') + "\" DO log m ENDON").c_str()) == ParseResult::OK,
-          "string value of 47 chars accepted");
-    CHECK(pr(("ON dev#action=\"" + std::string(48, 's') + "\" DO log m ENDON").c_str()) != ParseResult::OK,
-          "string value of 48 chars (>max 47) rejected");
+    CHECK(pr("ON dev#allow_the_use_of_an_external_temperature_sensor=1 DO log m ENDON") == ParseResult::OK,
+          "attr_key of 47 chars (z2m's longest) accepted");
+    CHECK(pr(("ON dev#" + std::string(48, 'k') + "=1 DO log m ENDON").c_str()) != ParseResult::OK,
+          "attr_key of 48 chars (>max 47) rejected");
+    CHECK(pr(("ON dev#action=\"" + std::string(95, 's') + "\" DO log m ENDON").c_str()) == ParseResult::OK,
+          "string value of 95 chars accepted");
+    CHECK(pr(("ON dev#action=\"" + std::string(96, 's') + "\" DO log m ENDON").c_str()) != ParseResult::OK,
+          "string value of 96 chars (>max 95) rejected");
     CHECK(pr(("ON Event#" + std::string(63, 'e') + " DO log m ENDON").c_str()) == ParseResult::OK,
           "trigger key of 63 chars accepted");
     CHECK(pr(("ON Event#" + std::string(64, 'e') + " DO log m ENDON").c_str()) != ParseResult::OK,
           "trigger key of 64 chars (>max 63) rejected");
-    // Action fields: a 31-char attr key fits; 32 is refused with a message
+    // Action fields: a 47-char attr key fits (z2m's longest); 48 is refused with a message
     // instead of being cut so its tail becomes the value (the old silent
     // mis-parse of `zigbee.set valve current_heating_setpoint 21.5`).
     CHECK(pr("ON dev#a=1 DO zigbee.set lamp current_heating_setpoint 21.5 ENDON") == ParseResult::OK,
           "zigbee.set with a 24-char key parses");
-    CHECK(pr(("ON dev#a=1 DO zigbee.set lamp " + std::string(31, 'k') + " 1 ENDON").c_str()) == ParseResult::OK,
-          "zigbee.set attr key of 31 chars accepted");
-    CHECK(pr(("ON dev#a=1 DO zigbee.set lamp " + std::string(32, 'k') + " 1 ENDON").c_str()) == ParseResult::ERR_BAD_ACTION,
-          "zigbee.set attr key of 32 chars (>max 31) rejected");
+    CHECK(pr("ON dev#a=1 DO zigbee.set lamp allow_the_use_of_an_external_temperature_sensor 1 ENDON") == ParseResult::OK,
+          "zigbee.set attr key of 47 chars accepted");
+    CHECK(pr(("ON dev#a=1 DO zigbee.set lamp " + std::string(48, 'k') + " 1 ENDON").c_str()) == ParseResult::ERR_BAD_ACTION,
+          "zigbee.set attr key of 48 chars (>max 47) rejected");
     CHECK(pr(("ON dev#a=1 DO zigbee.toggle " + std::string(32, 'd') + " state ENDON").c_str()) == ParseResult::ERR_BAD_ACTION,
           "zigbee.toggle device ref of 32 chars (>max 31) rejected");
     CHECK(pr(("ON dev#a=1 DO zigbee.set lamp state " + std::string(19, '9') + " ENDON").c_str()) == ParseResult::OK,
@@ -109,8 +110,10 @@ int main() {
           "publish topic of 31 chars accepted");
     CHECK(pr(("ON dev#a=1 DO publish " + std::string(32, 't') + " on ENDON").c_str()) == ParseResult::ERR_BAD_ACTION,
           "publish topic of 32 chars (>max 31) rejected");
-    CHECK(pr(("ON dev#a=1 DO publish home/x " + std::string(32, 'p') + " ENDON").c_str()) == ParseResult::ERR_BAD_ACTION,
-          "publish payload of 32 chars (>max 31) rejected");
+    CHECK(pr(("ON dev#a=1 DO publish home/x " + std::string(47, 'p') + " ENDON").c_str()) == ParseResult::OK,
+          "publish payload of 47 chars accepted (it shares the key's field)");
+    CHECK(pr(("ON dev#a=1 DO publish home/x " + std::string(48, 'p') + " ENDON").c_str()) == ParseResult::ERR_BAD_ACTION,
+          "publish payload of 48 chars (>max 47) rejected");
     CHECK(pr(("ON dev#a=1 DO event " + std::string(32, 'e') + " ENDON").c_str()) == ParseResult::ERR_BAD_ACTION,
           "event name of 32 chars (>max 31) rejected");
     CHECK(pr(("ON dev#a=1 DO script.run " + std::string(32, 's') + " ENDON").c_str()) == ParseResult::ERR_BAD_ACTION,

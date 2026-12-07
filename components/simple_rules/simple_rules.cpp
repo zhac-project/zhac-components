@@ -596,7 +596,7 @@ static uint8_t execute_rule(const ParsedRule& rule, const char* event_val,
                 break;
             }
             // P2-T18 def 7 (FINDINGS §7): read just the one attr by key
-            // instead of copying the whole 32-slot ShadowAttr array (~2.7 KB)
+            // instead of copying every ShadowAttr slot of the device
             // onto this shared event-drain task stack.
             ShadowAttr cur{};
             int32_t cur_int = -1;

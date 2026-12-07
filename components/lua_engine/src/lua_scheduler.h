@@ -24,10 +24,10 @@ bool lua_scheduler_push_resume(int coroutine_ref);
 // given `event_kind` (0=boot, 1=attr_change, 2=mqtt, 3=zcl_raw) and
 // spawns one coroutine per registered handler, passing payload fields
 // as args.
-// `payload_96` is a 96-byte buffer matching the EventBus `Event::data`
-// layout for the corresponding event type. Returns false when the
-// queue is full (dropped-on-overflow semantics).
-bool lua_scheduler_push_event(uint8_t event_kind, const void* payload_96);
+// `payload` is an EventBus `Event::data` (all of it is copied: 168 bytes since
+// the z2m-parity widening) for the corresponding event type. Returns false
+// when the queue is full (dropped-on-overflow semantics).
+bool lua_scheduler_push_event(uint8_t event_kind, const void* payload);
 
 // Trigger context handed to scripts invoked via `DO script.run "..."`.
 // Mirrors `SimpleRulesScriptEvent` without taking a simple_rules

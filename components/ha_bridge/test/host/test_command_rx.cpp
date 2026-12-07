@@ -27,6 +27,7 @@ static bool post(Op op, uint64_t ieee = 0, const char* key = nullptr, const char
     return true;
 }
 static const char* mqtt_gw_get_root_topic() { return "zhac"; }
+static constexpr size_t kValueJsonCap = 2 * ATTR_STR_MAX + 8;   // as ha_bridge.cpp
 
 #include "on_mqtt_rx.inc"
 
@@ -51,6 +52,11 @@ int main() {
     s_enabled = false;
     expect("discovery off: a /set command is taken too", rx(set, "ON"));
     expect("  and queued for that device and key", g_posted == 1 && g_ieee == 0x00158D0007A1B2C3ULL && g_key == "state");
+    // z2m parity: any z2m key (47 characters at most) and a text value of up to 95 bytes.
+    const std::string text(90, 'x');
+    expect("a 47-character key and a 90-byte text are taken whole",
+           rx("zhac/devices/00158D0007A1B2C3/allow_the_use_of_an_external_temperature_sensor/set", text.c_str()) &&
+               g_key == "allow_the_use_of_an_external_temperature_sensor" && g_value == "\"" + text + "\"");
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail;
 }

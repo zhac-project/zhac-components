@@ -33,11 +33,10 @@ inline constexpr const char* DEVICE_POOL    = "zap_v0";
 // the `name[24]` field landed (RuleSlot = 536 B).
 inline constexpr const char* RULES          = "zap_rules";
 
-// Per-device shadow attribute cache + per-device DeviceConfig.
-// Version byte stored under key "ver"; current schema is v6
-// (`ATTR_KEY_MAX=28`, `ATTR_STR_MAX=48`, `ShadowAttr=84 B`).
+// Per-device shadow attribute cache + per-device DeviceConfig. Version
+// byte stored under key "ver" (NVS_SHADOW_VERSION in device_shadow.cpp,
+// which also documents the blob layouts); each blob carries its own.
 inline constexpr const char* SHADOW         = "zap_shadow";
-inline constexpr uint8_t     SHADOW_VERSION = 6;
 
 // Zigbee coordinator config (channel, network key, panid). Wiped on
 // `zigbee_factory_reset` from `firmware/p4_core/main/main.cpp`.

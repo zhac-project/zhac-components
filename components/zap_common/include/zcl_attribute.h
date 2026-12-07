@@ -34,25 +34,29 @@ enum ValType : uint8_t {
 //   Aqara devices, e.g. `brightness_step_up_color_temperature_step_up`
 //   (43 chars + NUL), `hue_and_saturation_move_stop` (28), various
 //   `single_long_press_release` permutations (SHA-F8).
-// NVS_SHADOW_VERSION must stay in lockstep with both constants (see
-// device_shadow.cpp). ZclAttrEvent's _pad shrinks to 4 to keep the
-// 96-byte event-bus payload contract intact.
-static constexpr uint8_t ATTR_KEY_MAX = 28;
-static constexpr uint8_t ATTR_STR_MAX = 48;
+// z2m parity (2026-12-07) widened both again: ATTR_KEY_MAX 28→48 (z2m's
+// longest property is 47 characters, e.g.
+// `temperature_setpoint_hold_duration_water`; 701 z2m keys were over 27) and
+// ATTR_STR_MAX 48→96 (Aqara SRTS-A01 `schedule_settings` reaches 83 bytes).
+// The shadow's flash records do not depend on them any more (variable length,
+// device_shadow.cpp); the v1 records written at 28/48 are still read. The
+// event-bus payload grew with them (event_bus.h, Event::data).
+static constexpr uint8_t ATTR_KEY_MAX = 48;
+static constexpr uint8_t ATTR_STR_MAX = 96;
 
 struct __attribute__((packed)) ZclAttribute {
-    char     key[ATTR_KEY_MAX];   // 0-27   null-terminated
-    uint8_t  val_type;            // 28     ValType
-    uint8_t  _pad;                // 29
-    uint16_t cluster;             // 30-31  origin cluster (0 if synthetic)
-    uint16_t attr_id;             // 32-33  origin attr id (0 if synthetic)
-    uint16_t _pad2;               // 34-35
+    char     key[ATTR_KEY_MAX];   // 0-47   null-terminated
+    uint8_t  val_type;            // 48     ValType
+    uint8_t  _pad;                // 49
+    uint16_t cluster;             // 50-51  origin cluster (0 if synthetic)
+    uint16_t attr_id;             // 52-53  origin attr id (0 if synthetic)
+    uint16_t _pad2;               // 54-55
     union {
-        int32_t int_val;                // 36-39 when val_type==VAL_INT/BOOL
-        char    str_val[ATTR_STR_MAX];  // 36-83 when val_type==VAL_STR
+        int32_t int_val;                // 56-59  when val_type==VAL_INT/BOOL
+        char    str_val[ATTR_STR_MAX];  // 56-151 when val_type==VAL_STR
     };
 };
-static_assert(sizeof(ZclAttribute) == 84);
+static_assert(sizeof(ZclAttribute) == 152);
 
 // Values that are secrets, not device state (review 2026-10-24 ZR-06): the
 // PIN typed on an alarm keypad, which fz_ias_ace_arm decodes as action_code,
@@ -80,7 +84,7 @@ inline bool zcl_attr_key_is_timer_read(const char* key) {
 // would silently shift the union and corrupt every NVS-loaded blob
 // (SHA-F11). These fail the build the moment the layout drifts.
 static_assert(offsetof(ZclAttribute, val_type) == ATTR_KEY_MAX);
-static_assert(offsetof(ZclAttribute, int_val)  == 36);
+static_assert(offsetof(ZclAttribute, int_val)  == 56);
 
 // Helper: populate an INT/BOOL attribute by name. The optional
 // `ZCL_ATTR_ASSERT_KEY_FITS` macro turns silent key truncation into a
