@@ -45,7 +45,8 @@ add_test(NAME tuya_mcu COMMAND tuya_mcu_host_test)
 
 # zhc_adapter.cpp's glue, cut out at build time against the real meter_poll.cpp: fire_shadow_updates (the shadow
 # bridge's report, review 2026-11-19 P3 #1) and the availability ping's zhac_adapter_try_decode, MeterLock,
-# ping_heard and ping_quiet_device (research 2026-11-18 B7, review P3 #3/#4). The DispatchResult type comes from
+# ping_heard and ping_quiet_device (research 2026-11-18 B7, review P3 #3/#4), and no_supplement (the registry
+# definitions that get no fallback supplement; round 2026-12-07 C5). The DispatchResult type comes from
 # embedded-zhc ($EMBEDDED_ZHC_PATH, else the sibling checkout).
 set(ZHC_ADAPTER_CPP ${CMAKE_CURRENT_SOURCE_DIR}/../../src/zhc_adapter.cpp)
 if(DEFINED ENV{EMBEDDED_ZHC_PATH})
@@ -56,7 +57,7 @@ endif()
 set(GLUE_SLICE ${CMAKE_CURRENT_BINARY_DIR}/adapter_glue.inc)
 add_custom_command(
     OUTPUT ${GLUE_SLICE}
-    COMMAND sh -c "sed -n -e '/^void fire_shadow_updates(/,/^}/p' -e '/^extern \"C\" bool zhac_adapter_try_decode(/,/^}/p' -e '/^struct MeterLock {/,/^};/p' -e '/^void ping_heard(uint64_t ieee) {/,/^}/p' -e '/^void ping_quiet_device(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_unreachable(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_heard(/,/^}/p' \"$0\" > \"$1\"" ${ZHC_ADAPTER_CPP} ${GLUE_SLICE}
+    COMMAND sh -c "sed -n -e '/^void fire_shadow_updates(/,/^}/p' -e '/^extern \"C\" bool zhac_adapter_try_decode(/,/^}/p' -e '/^struct MeterLock {/,/^};/p' -e '/^void ping_heard(uint64_t ieee) {/,/^}/p' -e '/^void ping_quiet_device(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_unreachable(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_heard(/,/^}/p' -e '/^bool no_supplement(/,/^}/p' \"$0\" > \"$1\"" ${ZHC_ADAPTER_CPP} ${GLUE_SLICE}
     DEPENDS ${ZHC_ADAPTER_CPP}
     VERBATIM)
 add_executable(adapter_glue_host_test
@@ -81,3 +82,22 @@ target_include_directories(onoff_gangs_host_test PRIVATE
     ${EZHC_INCLUDE})
 target_compile_options(onoff_gangs_host_test PRIVATE -Wall -Wextra -Werror)
 add_test(NAME onoff_gangs COMMAND onoff_gangs_host_test)
+
+# The supplement a registry definition gets (src/zhc_adapter_fallback.cpp), built against stand-ins for the
+# ESP-IDF headers it includes (written below) and for the generic converters (in the test).
+set(ESP_STUBS ${CMAKE_CURRENT_BINARY_DIR}/esp_stubs)
+file(WRITE ${ESP_STUBS}/esp_attr.h "#pragma once\n#define EXT_RAM_BSS_ATTR\n")
+file(WRITE ${ESP_STUBS}/esp_log.h "#pragma once\ntemplate <class... A> inline void esp_log_sink(A&&...) {}\n#define ESP_LOGI(...) esp_log_sink(__VA_ARGS__)\n#define ESP_LOGW(...) esp_log_sink(__VA_ARGS__)\n#define ESP_LOGD(...) esp_log_sink(__VA_ARGS__)\n")
+file(WRITE ${ESP_STUBS}/esp_timer.h "#pragma once\n#include <cstdint>\ninline std::int64_t esp_timer_get_time() { return 0; }\n")
+file(WRITE ${ESP_STUBS}/freertos/FreeRTOS.h "#pragma once\n#define portMAX_DELAY 0xFFFFFFFFu\n")
+file(WRITE ${ESP_STUBS}/freertos/semphr.h "#pragma once\nusing SemaphoreHandle_t = void*;\ninline SemaphoreHandle_t xSemaphoreCreateMutex() { return nullptr; }\ninline int xSemaphoreTake(SemaphoreHandle_t, unsigned) { return 1; }\ninline int xSemaphoreGive(SemaphoreHandle_t) { return 1; }\n")
+add_executable(fallback_supplement_host_test
+    test_fallback_supplement.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../src/zhc_adapter_fallback.cpp)
+target_include_directories(fallback_supplement_host_test PRIVATE
+    ${ESP_STUBS}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../src
+    ${EZHC_INCLUDE}
+    ${EZHC_INCLUDE}/..)   # definitions/_generic/_shared.hpp
+target_compile_options(fallback_supplement_host_test PRIVATE -Wall -Wextra -Werror)
+add_test(NAME fallback_supplement COMMAND fallback_supplement_host_test)

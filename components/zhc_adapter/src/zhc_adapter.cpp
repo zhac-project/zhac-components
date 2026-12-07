@@ -635,8 +635,29 @@ const zhc::PreparedDefinition* resolve_definition(std::uint64_t ieee,
     return zhc_fallback::synth_definition(ieee, model_id, manu_name, nullptr);
 }
 
-// Build a supplementary fallback def for clusters `primary` doesn't
-// bind. Returns nullptr if the primary already covers everything the
+// Registry definitions that never get a supplement, whatever clusters the
+// device advertises.
+//  * Aqara/Xiaomi. Their definitions decode what the devices send and bind
+//    only where z2m does, mostly nothing; a fill-in would bind and set up
+//    reporting z2m leaves alone (a sleeping sensor never answers) and decode
+//    OnOff or illuminance a second time, on the generic scale.
+//  * Livolo. The devices speak their own protocol over the standard
+//    clusters: state frames on genPowerCfg, the keep-alive toggle and the
+//    channel prelude on genOnOff / genLevelCtrl (z2m livolo.ts). A generic
+//    decoder misreads them, and TI0001-switch-2gang names its gangs
+//    state_left / state_right with no endpoint map (both on endpoint 6), so
+//    the supplement's own rule cannot see it covers genOnOff.
+bool no_supplement(const zhc::PreparedDefinition* primary) {
+    for (std::size_t i = 0; i < zhc::devices::lumi::kLumiRegistryCount; ++i)
+        if (zhc::devices::lumi::kLumiRegistry[i] == primary) return true;
+    for (std::size_t i = 0; i < zhc::devices::livolo::kLivoloRegistryCount; ++i)
+        if (zhc::devices::livolo::kLivoloRegistry[i] == primary) return true;
+    return false;
+}
+
+// Build a supplementary fallback def for the clusters `primary` does not
+// handle (zhc_fallback::synth_definition: binds, decodes or exposes).
+// Returns nullptr if the primary already covers everything the
 // fallback would emit, or if no cluster data was registered for this
 // ieee. The returned pointer is owned by the fallback pool.
 //
@@ -657,12 +678,7 @@ const zhc::PreparedDefinition* resolve_supplement(std::uint64_t ieee,
                                                     const zhc::PreparedDefinition* primary) {
     if (ieee == 0 || !primary) return nullptr;
     if (find_definition(model_id, manu_name) == nullptr) return nullptr;
-    // None for Aqara/Xiaomi. Their definitions decode what the devices send and
-    // bind only where z2m does, mostly nothing; a fill-in would bind and set up
-    // reporting z2m leaves alone (a sleeping sensor never answers) and decode
-    // OnOff or illuminance a second time, on the generic scale.
-    for (std::size_t i = 0; i < zhc::devices::lumi::kLumiRegistryCount; ++i)
-        if (zhc::devices::lumi::kLumiRegistry[i] == primary) return nullptr;
+    if (no_supplement(primary)) return nullptr;
 
     // Check per-slot cache before running synth. The snapshot reads the
     // cached_supplement state under s_slots_mtx and copies it out — synth

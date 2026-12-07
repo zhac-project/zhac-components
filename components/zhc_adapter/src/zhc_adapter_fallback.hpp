@@ -76,11 +76,14 @@ bool owns(std::uint64_t ieee, const void* def_ptr);
 //     the published bytes intact for one more generation so an
 //     in-flight dispatch finishes against consistent data.
 //
-// When `base` is non-null, the synth emits only clusters NOT already
-// bound by the base definition — use this to build a supplementary
-// def that augments a registry match (e.g. a DIY fork that extends a
-// known device with extra clusters). When `base` is null the synth
-// stands alone and covers every mapped cluster the device advertises.
+// When `base` is non-null, the synth emits only clusters the base
+// definition does NOT handle — it neither binds them, decodes them (a
+// from-zigbee converter on the cluster) nor exposes the key the synth
+// would add, plain or as `<key>_<endpoint-map label>`. Use this to build
+// a supplementary def that augments a registry match (e.g. a DIY fork
+// that extends a known device with extra clusters). When `base` is null
+// the synth stands alone and covers every mapped cluster the device
+// advertises.
 const zhc::PreparedDefinition* synth_definition(std::uint64_t ieee,
                                                  const char* model,
                                                  const char* manufacturer,

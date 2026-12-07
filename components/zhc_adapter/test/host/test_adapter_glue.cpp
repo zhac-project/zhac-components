@@ -45,6 +45,19 @@ static bool decode_frame(uint64_t, const char*, const char*, uint16_t, uint16_t,
 }
 void ping_heard(uint64_t ieee);
 
+// The registries no_supplement() reads: a stand-in Aqara and Livolo definition, and one from elsewhere.
+#include "zhc/devices/livolo_registry.hpp"
+#include "zhc/devices/lumi_registry.hpp"
+static const zhc::PreparedDefinition kAqara{}, kLivolo2Gang{}, kOther{};
+namespace zhc::devices::lumi {
+const PreparedDefinition* const kLumiRegistry[] = {&kAqara};
+const std::size_t kLumiRegistryCount = 1;
+}  // namespace zhc::devices::lumi
+namespace zhc::devices::livolo {
+const PreparedDefinition* const kLivoloRegistry[] = {&kLivolo2Gang};
+const std::size_t kLivoloRegistryCount = 1;
+}  // namespace zhc::devices::livolo
+
 #include "adapter_glue.inc"
 
 static int g_fail = 0;
@@ -172,6 +185,12 @@ int main() {
     g_seen = 0;
     zhac_adapter_heard(kPlug);
     expect("a Device Announce brings an offline device back", g_seen == kPlug && !g_meter.offline(kPlug));
+
+    // Round 2026-12-07 C5: no supplement for Aqara/Xiaomi or Livolo (TI0001-switch-2gang's genOnOff is the protocol's,
+    // not a state), so neither a bare `state` row, nor a genOnOff bind at configure, nor a write routed to one.
+    expect("no supplement for an Aqara definition", no_supplement(&kAqara));
+    expect("no supplement for a Livolo definition", no_supplement(&kLivolo2Gang));
+    expect("  but one for the others", !no_supplement(&kOther));
 
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail;

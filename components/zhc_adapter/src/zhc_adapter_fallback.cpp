@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 #include "esp_attr.h"   // EXT_RAM_BSS_ATTR — park the synth pool in PSRAM
 #include "esp_log.h"
@@ -13,6 +14,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#include "zhc/cluster_names.hpp"
 #include "zhc/runtime/definition.hpp"
 #include "zhc/types.hpp"
 
@@ -203,14 +205,39 @@ std::uint8_t first_endpoint_with_cluster(const FallbackSlot& s,
     return 0;
 }
 
-// If a base definition already binds this cluster on any endpoint, skip
-// it so the supplementary synth doesn't duplicate exposes / bindings /
-// reports / reads the registry already drives.
+// Whether the base definition already covers `cluster`, so the supplement
+// leaves it alone: the definition binds it, decodes it (a from-zigbee
+// converter on that cluster, any endpoint), or already exposes one of the
+// supplement's `keys` for it, plain or as `<key>_<endpoint-map label>`
+// (color_temp_l1). The one test behind every supplement row — its exposes,
+// the binds / reports / reads it runs at configure, the frames it decodes
+// and the writes it takes. Binds alone are not enough: definitions bind
+// only where z2m does (round 2026-12-07 C5).
 bool base_handles_cluster(const zhc::PreparedDefinition* base,
-                           std::uint16_t cluster) {
+                           std::uint16_t cluster,
+                           std::initializer_list<const char*> keys) {
     if (!base) return false;
     for (std::uint8_t i = 0; i < base->bindings_count; ++i) {
         if (base->bindings[i].cluster_id == cluster) return true;
+    }
+    const char* name = zhc::cluster_id_to_name(cluster);
+    for (std::uint8_t i = 0; i < base->from_zigbee_count; ++i) {
+        const zhc::FzConverter* fz = base->from_zigbee[i];
+        if (fz && fz->cluster && name && std::strcmp(fz->cluster, name) == 0) return true;
+    }
+    for (std::uint8_t i = 0; i < base->exposes_count; ++i) {
+        const char* n = base->exposes[i].name;
+        if (!n) continue;
+        for (const char* key : keys) {
+            const std::size_t len = std::strlen(key);
+            if (std::strncmp(n, key, len) != 0) continue;
+            if (n[len] == '\0') return true;
+            if (n[len] != '_') continue;
+            for (std::uint8_t j = 0; j < base->endpoint_map_count; ++j) {
+                const char* label = base->endpoint_map[j].label;
+                if (label && std::strcmp(n + len + 1, label) == 0) return true;
+            }
+        }
     }
     return false;
 }
@@ -289,7 +316,7 @@ void push_read_step(BuiltDef& b, std::uint8_t ep, std::uint16_t cluster,
 
 void emit_on_off(const FallbackSlot& s, BuiltDef& b,
                   const zhc::PreparedDefinition* base) {
-    if (base_handles_cluster(base, 0x0006)) return;
+    if (base_handles_cluster(base, 0x0006, {"state"})) return;
     const std::uint8_t ep = first_endpoint_with_cluster(s, 0x0006);
     if (!ep) return;
     push_expose(b, { "state", zhc::ExposeType::Binary, zhc::Access::StateSet,
@@ -305,7 +332,7 @@ void emit_on_off(const FallbackSlot& s, BuiltDef& b,
 
 void emit_level_ctrl(const FallbackSlot& s, BuiltDef& b,
                       const zhc::PreparedDefinition* base) {
-    if (base_handles_cluster(base, 0x0008)) return;
+    if (base_handles_cluster(base, 0x0008, {"brightness"})) return;
     const std::uint8_t ep = first_endpoint_with_cluster(s, 0x0008);
     if (!ep) return;
     push_expose(b, { "brightness", zhc::ExposeType::Numeric,
@@ -321,7 +348,8 @@ void emit_level_ctrl(const FallbackSlot& s, BuiltDef& b,
 
 void emit_color_ctrl(const FallbackSlot& s, BuiltDef& b,
                       const zhc::PreparedDefinition* base) {
-    if (base_handles_cluster(base, 0x0300)) return;
+    if (base_handles_cluster(base, 0x0300,
+                             {"color_temp", "color_x", "color_y", "color_mode"})) return;
     const std::uint8_t ep = first_endpoint_with_cluster(s, 0x0300);
     if (!ep) return;
     push_expose(b, { "color_temp", zhc::ExposeType::Numeric,
@@ -352,7 +380,7 @@ void emit_color_ctrl(const FallbackSlot& s, BuiltDef& b,
 
 void emit_power_cfg(const FallbackSlot& s, BuiltDef& b,
                      const zhc::PreparedDefinition* base) {
-    if (base_handles_cluster(base, 0x0001)) return;
+    if (base_handles_cluster(base, 0x0001, {"voltage", "battery"})) return;
     const std::uint8_t ep = first_endpoint_with_cluster(s, 0x0001);
     if (!ep) return;
     push_expose(b, { "voltage", zhc::ExposeType::Numeric,
@@ -371,7 +399,7 @@ void emit_power_cfg(const FallbackSlot& s, BuiltDef& b,
 
 void emit_temp_meas(const FallbackSlot& s, BuiltDef& b,
                      const zhc::PreparedDefinition* base) {
-    if (base_handles_cluster(base, 0x0402)) return;
+    if (base_handles_cluster(base, 0x0402, {"temperature"})) return;
     const std::uint8_t ep = first_endpoint_with_cluster(s, 0x0402);
     if (!ep) return;
     push_expose(b, { "temperature", zhc::ExposeType::Numeric,
@@ -386,7 +414,7 @@ void emit_temp_meas(const FallbackSlot& s, BuiltDef& b,
 
 void emit_hum_meas(const FallbackSlot& s, BuiltDef& b,
                     const zhc::PreparedDefinition* base) {
-    if (base_handles_cluster(base, 0x0405)) return;
+    if (base_handles_cluster(base, 0x0405, {"humidity"})) return;
     const std::uint8_t ep = first_endpoint_with_cluster(s, 0x0405);
     if (!ep) return;
     push_expose(b, { "humidity", zhc::ExposeType::Numeric,
@@ -401,7 +429,7 @@ void emit_hum_meas(const FallbackSlot& s, BuiltDef& b,
 
 void emit_pressure_meas(const FallbackSlot& s, BuiltDef& b,
                          const zhc::PreparedDefinition* base) {
-    if (base_handles_cluster(base, 0x0403)) return;
+    if (base_handles_cluster(base, 0x0403, {"pressure"})) return;
     const std::uint8_t ep = first_endpoint_with_cluster(s, 0x0403);
     if (!ep) return;
     push_expose(b, { "pressure", zhc::ExposeType::Numeric,
@@ -416,7 +444,7 @@ void emit_pressure_meas(const FallbackSlot& s, BuiltDef& b,
 
 void emit_illuminance(const FallbackSlot& s, BuiltDef& b,
                        const zhc::PreparedDefinition* base) {
-    if (base_handles_cluster(base, 0x0400)) return;
+    if (base_handles_cluster(base, 0x0400, {"illuminance"})) return;
     const std::uint8_t ep = first_endpoint_with_cluster(s, 0x0400);
     if (!ep) return;
     push_expose(b, { "illuminance", zhc::ExposeType::Numeric,
