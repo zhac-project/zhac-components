@@ -208,6 +208,23 @@ void zhac_adapter_announced(uint64_t ieee, uint16_t nwk, const char* model_id,
 // sends no generic answer of its own.
 bool zhac_adapter_answers_read(uint64_t ieee, const char* model_id,
                                const char* manufacturer_name, uint16_t cluster_id);
+// (False while the hub clock is unset: the generic answer goes out then.)
+
+// A frame the backend's retry filter caught (the device repeated a
+// cluster-specific command with the same TSN because the hub's answer was
+// lost). herdsman hands every frame to the converters and z2m answers each
+// (Salus syncRequest, DAEWOO WKE502Z arm ACK, Tuya time requests): the
+// definition runs again for its replies only; the frame's state was published
+// the first time. Same arguments as zhac_adapter_try_decode; radio task.
+void zhac_adapter_replay(uint64_t ieee, const char* model_id, const char* manufacturer_name,
+                         uint16_t group_id, uint16_t cluster_id, uint8_t src_endpoint,
+                         uint8_t linkquality, const uint8_t* zcl, size_t zcl_len);
+
+// The coordinator's answer to a device's genTime Read Attributes, as herdsman
+// gives it (every genTime attribute from the hub clock and time zone, DST
+// included; all UNSUPPORTED until SNTP sets the clock), into out[0..cap).
+// Returns its length, 0 when `zcl` is not a profile-wide Read Attributes.
+size_t zhac_adapter_gen_time_read_rsp(const uint8_t* zcl, size_t len, uint8_t* out, size_t cap);
 
 // Tell the adapter the (ieee, nwk) tuple for the frame it's about to
 // decode. The radio bridge calls this once per inbound APS frame

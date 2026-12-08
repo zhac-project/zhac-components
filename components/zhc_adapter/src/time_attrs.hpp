@@ -11,6 +11,7 @@
 // year's changes. Anything else: timeZone = the offset now, dstStart = dstEnd = 0xFFFFFFFF, dstShift 0.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <ctime>
 
@@ -91,6 +92,50 @@ inline zhc::TimeAttrs time_attrs(std::time_t now) {
     const std::uint32_t standard = a.time + static_cast<std::uint32_t>(zone);
     a.local_time = a.time >= start && a.time <= end ? standard + static_cast<std::uint32_t>(shift) : standard;
     return a;
+}
+
+// herdsman Device.onZclData's answer to a device's genTime Read Attributes (the coordinator serves the Time
+// cluster): each attribute asked for from getTimeClusterAttributes in its genTime type, an id genTime does not have
+// as UNSUPPORTED_ATTRIBUTE; readResponse 0x01 with the read's TSN, server to client, default response off (0x18).
+// `t` null = the hub clock is unset: every attribute UNSUPPORTED (the hub's rule; herdsman always has a clock).
+// timeStatus 0b1101; lastSetTime = time; validUntilTime = time + 1 day (herdsman: one day after its last
+// recalculation, which the hub does on every answer). Returns the answer's length, 0 when `zcl` is not a
+// profile-wide Read Attributes (or `out` cannot hold its header).
+inline std::size_t gen_time_read_rsp(const std::uint8_t* zcl, std::size_t len, const zhc::TimeAttrs* t,
+                                     std::uint8_t* out, std::size_t cap) {
+    if (!zcl || len < 3 || cap < 3 || (zcl[0] & 0x03) != 0x00) return 0;
+    const std::size_t hdr = (zcl[0] & 0x04) ? 5 : 3;
+    if (len < hdr || zcl[hdr - 1] != 0x00) return 0;                 // Read Attributes
+    out[0] = 0x18; out[1] = zcl[hdr - 2]; out[2] = 0x01;
+    std::size_t n = 3;
+    for (std::size_t i = hdr; i + 1 < len && n + 8 <= cap; i += 2) {
+        const unsigned attr = zcl[i] | (zcl[i + 1] << 8);
+        std::uint8_t type = 0;
+        std::uint32_t v = 0;
+        if (t) {
+            switch (attr) {
+                case 0x0000: type = 0xE2; v = t->time; break;
+                case 0x0001: type = 0x18; v = 0x0D; break;
+                case 0x0002: type = 0x2B; v = static_cast<std::uint32_t>(t->time_zone); break;
+                case 0x0003: type = 0x23; v = t->dst_start; break;
+                case 0x0004: type = 0x23; v = t->dst_end; break;
+                case 0x0005: type = 0x2B; v = static_cast<std::uint32_t>(t->dst_shift); break;
+                case 0x0006: type = 0x23; v = t->time + static_cast<std::uint32_t>(t->time_zone); break;
+                case 0x0007: type = 0x23; v = t->local_time; break;
+                case 0x0008: type = 0xE2; v = t->time; break;
+                case 0x0009: type = 0xE2; v = t->time + 86400u; break;
+                default: break;
+            }
+        }
+        out[n++] = zcl[i];
+        out[n++] = zcl[i + 1];
+        if (!type) { out[n++] = 0x86; continue; }                   // UNSUPPORTED_ATTRIBUTE
+        out[n++] = 0x00;
+        out[n++] = type;
+        const int w = type == 0x18 ? 1 : 4;
+        for (int k = 0; k < w; ++k) out[n++] = static_cast<std::uint8_t>(v >> (8 * k));
+    }
+    return n;
 }
 
 }  // namespace zhac_time

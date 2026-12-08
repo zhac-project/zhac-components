@@ -1042,6 +1042,9 @@ bool configure_cmd_bridge(std::uint16_t idx, std::uint8_t ep,
 
 // ctx.wall_clock: the genTime attributes from the hub's clock and time zone (time_attrs.hpp); false until NTP set
 // the clock.
+// SNTP has set the hub clock (before it, time() counts from 1970 plus the uptime).
+bool hub_clock_set() { return time(nullptr) > zhac_time::kEpoch2000; }
+
 bool wall_clock_bridge(zhc::TimeAttrs& out) {
     const std::time_t now = time(nullptr);
     out = zhac_time::time_attrs(now);
@@ -1794,7 +1797,8 @@ static bool decode_frame(uint64_t ieee,
                          uint8_t src_endpoint,
                          uint8_t linkquality,
                          const uint8_t* zcl,
-                         size_t zcl_len) {
+                         size_t zcl_len,
+                         bool publish = true) {
     _METRIC_TIMER_SCOPE(METRIC_ZHC_DECODE);
     _METRIC_COUNTER_INC(METRIC_ZB_RX_FRAMES_TOTAL, 1);
 
@@ -1967,7 +1971,7 @@ static bool decode_frame(uint64_t ieee,
     // fork that added temp/humidity to a vanilla range extender), try
     // the fallback def against the same frame. Keeps the registry
     // match authoritative while covering z2m-unknown clusters.
-    if (!result.any_matched && supp) {
+    if (!result.any_matched && supp && publish) {
         result = zhc::dispatch_from_zigbee(msg, dp_span, *supp, raw, ctx);
         if (result.any_matched) {
             log_payload(ieee, *supp, result, cluster_id, &msg, zcl, zcl_len);
@@ -2045,6 +2049,8 @@ static bool decode_frame(uint64_t ieee,
                  static_cast<unsigned long long>(ieee));
     }
 
+    // A retry's replay (zhac_adapter_replay): its replies went out above; its state was published the first time.
+    if (!publish) return result.any_matched;
     log_payload(ieee, *def, result, cluster_id, &msg, zcl, zcl_len);
     if (result.any_matched) {
         fire_shadow_updates(ieee, result);
@@ -2065,6 +2071,18 @@ extern "C" bool zhac_adapter_try_decode(uint64_t ieee, const char* model_id, con
     ping_heard(ieee);
     return decode_frame(ieee, model_id, manufacturer_name, group_id, cluster_id, src_endpoint, linkquality, zcl,
                         zcl_len);
+}
+
+extern "C" void zhac_adapter_replay(uint64_t ieee, const char* model_id, const char* manufacturer_name,
+                                    uint16_t group_id, uint16_t cluster_id, uint8_t src_endpoint, uint8_t linkquality,
+                                    const uint8_t* zcl, size_t zcl_len) {
+    (void)decode_frame(ieee, model_id, manufacturer_name, group_id, cluster_id, src_endpoint, linkquality, zcl,
+                       zcl_len, /*publish=*/false);
+}
+
+extern "C" size_t zhac_adapter_gen_time_read_rsp(const uint8_t* zcl, size_t len, uint8_t* out, size_t cap) {
+    const zhc::TimeAttrs t = zhac_time::time_attrs(time(nullptr));
+    return zhac_time::gen_time_read_rsp(zcl, len, hub_clock_set() ? &t : nullptr, out, cap);
 }
 
 // ── Send path ────────────────────────────────────────────────────────
@@ -2615,7 +2633,9 @@ extern "C" void zhac_adapter_announced(uint64_t ieee, uint16_t nwk, const char* 
 
 extern "C" bool zhac_adapter_answers_read(uint64_t ieee, const char* model_id, const char* manufacturer_name,
                                           uint16_t cluster_id) {
-    if (!model_id || !model_id[0]) return false;
+    // Until SNTP sets the clock the definition has no time to give: the backend's generic answer (all
+    // UNSUPPORTED) goes out, and the device asks again (review C9 I1).
+    if (!model_id || !model_id[0] || !hub_clock_set()) return false;
     const zhc::PreparedDefinition* def = resolve_definition(ieee, model_id, manufacturer_name);
     return def && zhc::answers_read(*def, cluster_id);
 }

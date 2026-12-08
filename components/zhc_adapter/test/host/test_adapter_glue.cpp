@@ -38,9 +38,11 @@ static zhac_shadow_update_fn_t  g_shadow_update = nullptr;
 
 // What the definition checks make of a frame from a device the hub has no definition for: nothing.
 static int  g_decoded = 0;
+static bool g_published = false;   // the last decode published its keys (a retry's replay does not)
 static bool decode_frame(uint64_t, const char*, const char*, uint16_t, uint16_t, uint8_t, uint8_t, const uint8_t*,
-                         size_t) {
+                         size_t, bool publish = true) {
     g_decoded++;
+    g_published = publish;
     return false;
 }
 void ping_heard(uint64_t ieee);
@@ -170,6 +172,8 @@ static std::uint16_t resolve_device_index(std::uint64_t) { return g_announce_idx
 static std::uint16_t g_runtime_nwk = 0;
 extern "C" void zhac_adapter_set_runtime_addr(uint64_t, uint16_t nwk) { g_runtime_nwk = nwk; }
 static std::uint16_t g_asked_cluster = 0;
+static bool g_clock_set = true;   // SNTP has set the hub clock
+static bool hub_clock_set() { return g_clock_set; }
 namespace zhc {
 bool answers_read(const PreparedDefinition& def, std::uint16_t cluster_id) {
     g_asked_cluster = cluster_id;
@@ -415,11 +419,23 @@ static void reply_path() {
     g_def = &valve;
     expect("answers_read asks the definition", zhac_adapter_answers_read(1, "SWV-ZF2", "SONOFF", 0x000A) &&
                                                   g_asked_cluster == 0x000A);
+    g_clock_set = false;
+    expect("answers_read: false while the hub clock is unset (the generic answer goes out)",
+           !zhac_adapter_answers_read(1, "SWV-ZF2", "SONOFF", 0x000A));
+    g_clock_set = true;
     g_def = &thermostat;
     expect("answers_read: a definition that does not answer", !zhac_adapter_answers_read(1, "SQ610RFNH", "", 0x000A));
     expect("answers_read: no identity", !zhac_adapter_answers_read(1, "", "", 0x000A));
     g_def = nullptr;
     g_cfg_cmd = nullptr;
+
+    // M2: a retry the backend's filter caught reaches the definition for its replies, its keys not published again.
+    const std::uint8_t sync[] = {0x1D, 0x78, 0x10, 0x31, 0x10};
+    g_decoded = 0;
+    zhac_adapter_replay(0xAB00000000000003ULL, "SQ610RFNH", "Salus", 0, 0xFC00, 9, 200, sync, sizeof(sync));
+    expect("a retry is decoded again without publishing", g_decoded == 1 && !g_published);
+    zhac_adapter_try_decode(0xAB00000000000003ULL, "SQ610RFNH", "Salus", 0, 0xFC00, 9, 200, sync, sizeof(sync));
+    expect("a first frame is decoded and published", g_decoded == 2 && g_published);
 }
 
 int main() {
