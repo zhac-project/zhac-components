@@ -66,10 +66,14 @@ static int zcl_value_size(uint8_t type, const uint8_t* p, uint8_t remaining) {
     return -1;                                             // unknown
 }
 
-// Length of the valid UTF-8 sequence at s (1..4 bytes, RFC 3629: no overlong
-// forms, no surrogates, nothing past U+10FFFF), 0 when invalid or cut short.
-static size_t utf8_len(const uint8_t* s, size_t avail) {
+// The bytes of the UTF-8 sequence at s that are valid so far (RFC 3629: no
+// overlong forms, no surrogates, nothing past U+10FFFF): `*whole` says whether
+// they make a complete character. An invalid lead byte counts 1, not whole.
+// Incomplete, they are the WHATWG decoder's "maximal subpart" that one U+FFFD
+// replaces (Node's Buffer.toString("utf8"), so herdsman's).
+static size_t utf8_prefix(const uint8_t* s, size_t avail, bool* whole) {
     const uint8_t c = s[0];
+    *whole = c < 0x80;
     if (c < 0x80) return 1;
     size_t n;
     uint8_t lo = 0x80, hi = 0xBF;                          // first continuation byte
@@ -81,12 +85,18 @@ static size_t utf8_len(const uint8_t* s, size_t avail) {
     else if (c == 0xF0)            { n = 3; lo = 0x90; }
     else if (c >= 0xF1 && c <= 0xF3) n = 3;
     else if (c == 0xF4)            { n = 3; hi = 0x8F; }
-    else return 0;
-    if (avail < n + 1) return 0;
-    for (size_t k = 1; k <= n; k++) {
-        if (s[k] < (k == 1 ? lo : 0x80) || s[k] > (k == 1 ? hi : 0xBF)) return 0;
-    }
-    return n + 1;
+    else return 1;
+    size_t k = 1;
+    while (k <= n && k < avail && s[k] >= (k == 1 ? lo : 0x80) && s[k] <= (k == 1 ? hi : 0xBF)) k++;
+    *whole = k == n + 1;
+    return k;
+}
+
+// Length of the valid UTF-8 sequence at s (1..4 bytes), 0 when invalid or cut short.
+static size_t utf8_len(const uint8_t* s, size_t avail) {
+    bool whole = false;
+    const size_t k = utf8_prefix(s, avail, &whole);
+    return whole ? k : 0;
 }
 
 size_t zigbee_copy_text(char* dst, size_t cap, const uint8_t* src, size_t len) {
@@ -104,6 +114,30 @@ size_t zigbee_copy_text(char* dst, size_t cap, const uint8_t* src, size_t len) {
             dst[o++] = '?';
             i++;
         }
+    }
+    dst[o] = '\0';
+    return o;
+}
+
+size_t zigbee_copy_model_id(char* dst, size_t cap, const uint8_t* src, size_t len) {
+    bool text_after = false;
+    for (size_t i = 1; src && i < len; i++) text_after |= src[i] >= 0x20;
+    if (!src || len == 0 || src[0] != 0x00 || !text_after) return zigbee_copy_text(dst, cap, src, len);
+    if (!dst || cap == 0) return 0;
+    size_t o = 0;
+    for (size_t i = 0; i < len;) {
+        bool whole = false;
+        const size_t n = utf8_prefix(src + i, len - i, &whole);
+        if (o + (whole ? n : 1) > cap - 1) break;          // whole characters only
+        if (!whole) {
+            dst[o++] = '~';                                // one U+FFFD
+        } else if (n == 1 && (src[i] < 0x20 || src[i] == 0x7F)) {
+            dst[o++] = '?';                                // a control character, NUL included
+        } else {
+            for (size_t k = 0; k < n; k++) dst[o + k] = static_cast<char>(src[i + k]);
+            o += n;
+        }
+        i += n;
     }
     dst[o] = '\0';
     return o;
@@ -143,7 +177,7 @@ bool zigbee_parse_basic_identity(const uint8_t* data, uint8_t data_len,
         if (type == 0x42 && val_sz >= 1) {
             uint8_t str_len = data[pos];
             if (str_len != 0xFF && pos + 1 + str_len <= data_len) {
-                if (attr == 0x0005) { zigbee_copy_text(model_out, model_cap, data + pos + 1, str_len); any = true; }
+                if (attr == 0x0005) { zigbee_copy_model_id(model_out, model_cap, data + pos + 1, str_len); any = true; }
                 if (attr == 0x0004) { zigbee_copy_text(mfg_out,   mfg_cap,   data + pos + 1, str_len); any = true; }
             }
         } else if (attr == 0x0001 && type == 0x21 && val_sz == 2 && mfg_code_out) {

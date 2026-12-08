@@ -68,7 +68,7 @@ set(EZHC_INCLUDE ${EZHC_ROOT}/include)
 set(GLUE_SLICE ${CMAKE_CURRENT_BINARY_DIR}/adapter_glue.inc)
 add_custom_command(
     OUTPUT ${GLUE_SLICE}
-    COMMAND sh -c "sed -n -e '/^void fire_shadow_updates(/,/^}/p' -e '/^extern \"C\" bool zhac_adapter_try_decode(/,/^}/p' -e '/^struct MeterLock {/,/^};/p' -e '/^void ping_heard(uint64_t ieee) {/,/^}/p' -e '/^void ping_quiet_device(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_unreachable(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_heard(/,/^}/p' -e '/^bool no_supplement(/,/^}/p' -e '/^std::uint8_t tuya_query_endpoint(/,/^}/p' -e '/^template <class Send> bool on_row_endpoints(/,/^}/p' -e '/^extern \"C\" size_t zhac_adapter_build_exposes_json(/,/^}/p' -e '/^extern \"C\" size_t zhac_adapter_onoff_gangs(/,/^}/p' -e '/^std::uint32_t clamp_report_change(/,/^}/p' -e '/^struct AttrLock {/,/^};/p' -e '/^constexpr std::uint32_t kAttrRereadMs/p' -e '/^void attr_load_locked(/,/^}/p' -e '/^bool is_pair_read(/,/^}/p' -e '/^bool attr_get_bridge(/,/^}/p' -e '/^void attr_save_bridge(/,/^}/p' -e '/^int attr_endpoints_bridge(/,/^}/p' -e '/^void attr_flush(/,/^}/p' \"$0\" > \"$1\"" ${ZHC_ADAPTER_CPP} ${GLUE_SLICE}
+    COMMAND sh -c "sed -n -e '/^void fire_shadow_updates(/,/^}/p' -e '/^extern \"C\" bool zhac_adapter_try_decode(/,/^}/p' -e '/^struct MeterLock {/,/^};/p' -e '/^void ping_heard(uint64_t ieee) {/,/^}/p' -e '/^void ping_quiet_device(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_unreachable(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_heard(/,/^}/p' -e '/^bool configure_cmd_bridge(/,/^}/p' -e '/^bool wall_clock_bridge(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_announced(/,/^}/p' -e '/^extern \"C\" bool zhac_adapter_answers_read(/,/^}/p' -e '/^bool no_supplement(/,/^}/p' -e '/^std::uint8_t tuya_query_endpoint(/,/^}/p' -e '/^template <class Send> bool on_row_endpoints(/,/^}/p' -e '/^extern \"C\" size_t zhac_adapter_build_exposes_json(/,/^}/p' -e '/^extern \"C\" size_t zhac_adapter_onoff_gangs(/,/^}/p' -e '/^std::uint32_t clamp_report_change(/,/^}/p' -e '/^struct AttrLock {/,/^};/p' -e '/^constexpr std::uint32_t kAttrRereadMs/p' -e '/^void attr_load_locked(/,/^}/p' -e '/^bool is_pair_read(/,/^}/p' -e '/^bool attr_get_bridge(/,/^}/p' -e '/^void attr_save_bridge(/,/^}/p' -e '/^int attr_endpoints_bridge(/,/^}/p' -e '/^void attr_flush(/,/^}/p' \"$0\" > \"$1\"" ${ZHC_ADAPTER_CPP} ${GLUE_SLICE}
     DEPENDS ${ZHC_ADAPTER_CPP}
     VERBATIM)
 add_executable(adapter_glue_host_test
@@ -85,6 +85,12 @@ target_include_directories(adapter_glue_host_test PRIVATE
     ${EZHC_INCLUDE}/..)   # definitions/_generic/_shared.hpp
 target_compile_options(adapter_glue_host_test PRIVATE -Wall -Wextra -Werror)
 add_test(NAME adapter_glue COMMAND adapter_glue_host_test)
+
+# The genTime attributes as herdsman computes them (time_attrs.hpp, C9).
+add_executable(time_attrs_host_test test_time_attrs.cpp)
+target_include_directories(time_attrs_host_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../src ${EZHC_INCLUDE})
+target_compile_options(time_attrs_host_test PRIVATE -Wall -Wextra -Werror)
+add_test(NAME time_attrs COMMAND time_attrs_host_test)
 
 # The on/off gang selection (src/onoff_gangs.hpp): pure, over embedded-zhc's Expose / EndpointLabel types.
 add_executable(onoff_gangs_host_test test_onoff_gangs.cpp)

@@ -147,6 +147,36 @@ static bool configure_read_bridge(std::uint16_t idx, std::uint8_t ep, std::uint1
     return true;
 }
 
+// The reply path (C9): what configure_cmd_bridge, wall_clock_bridge, zhac_adapter_announced and
+// zhac_adapter_answers_read reach — the platform's cmd transport, the state text, the device slot.
+#include "time_attrs.hpp"
+struct CmdSent { std::uint64_t ieee; std::uint16_t nwk; std::uint8_t ep; std::uint16_t cluster; std::uint8_t cmd;
+                 std::vector<std::uint8_t> body; std::uint8_t flags; std::uint16_t manu; std::uint8_t tsn; };
+static std::vector<CmdSent> g_cmds;
+static bool platform_cmd(uint64_t ieee, uint16_t nwk, uint8_t ep, uint16_t cluster, uint8_t cmd, const uint8_t* p,
+                         uint8_t n, uint8_t flags, uint16_t manu, uint8_t tsn) {
+    g_cmds.push_back({ieee, nwk, ep, cluster, cmd, std::vector<std::uint8_t>(p, p + n), flags, manu, tsn});
+    return true;
+}
+static zhac_configure_cmd_fn_t g_cfg_cmd = nullptr;
+static zhac_state_text_fn_t    g_state_text = nullptr;
+static bool state_text_bridge(std::uint16_t, const char*, char*, std::size_t) { return false; }
+static std::uint32_t now_ms() { return 0; }
+constexpr std::size_t   kMaxDevices = 8;
+constexpr std::uint16_t kInvalidDeviceIndex = 0xFFFF;
+static zhc::RuntimeStore<kMaxDevices> g_store;
+static std::uint16_t g_announce_idx = 3;
+static std::uint16_t resolve_device_index(std::uint64_t) { return g_announce_idx; }
+static std::uint16_t g_runtime_nwk = 0;
+extern "C" void zhac_adapter_set_runtime_addr(uint64_t, uint16_t nwk) { g_runtime_nwk = nwk; }
+static std::uint16_t g_asked_cluster = 0;
+namespace zhc {
+bool answers_read(const PreparedDefinition& def, std::uint16_t cluster_id) {
+    g_asked_cluster = cluster_id;
+    return def.model && std::strcmp(def.model, "SWV-ZF2") == 0;
+}
+}  // namespace zhc
+
 #include "adapter_glue.inc"
 
 static int g_fail = 0;
@@ -338,8 +368,63 @@ static std::size_t offline_after_wait(std::uint32_t ping_at) {
     return g_meter.take_offline(ping_at + zhac_meter::kActiveOfflineMs, out, 4);
 }
 
+// C9: a definition's reply leaves with its manufacturer code, direction, TSN and endpoint; a Device Announce
+// reaches on_event with the send hooks and the announced address; the backend asks whether a definition answers
+// a read itself.
+static std::uint16_t g_event_idx = 0;
+static zhc::EventId  g_event = zhc::EventId::FirstSeen;
+static void announce_reply(std::uint16_t idx, zhc::EventId e, zhc::RuntimeContext& ctx) {
+    g_event_idx = idx;
+    g_event = e;
+    const std::uint8_t body[] = {0x20};
+    zhc::TimeAttrs t{};
+    if (ctx.configure_cmd && ctx.wall_clock && ctx.wall_clock(t) == (time(nullptr) > zhac_time::kEpoch2000))
+        ctx.configure_cmd(idx, 9, 0xFC00, 0x81, body, 1,
+                          zhc::kStepFlagServerToClient | zhc::kStepFlagDisableDefaultResponse, 0x1078, 0);
+}
+static void reply_path() {
+    g_cfg_cmd = platform_cmd;
+    g_cmds.clear();
+    const std::uint8_t body[] = {0x01, 0x02};
+    expect("configure_cmd_bridge passes manufacturer code, direction and TSN",
+           configure_cmd_bridge(2, 7, 0x000A, 0x01, body, 2, 0x39, 0x1078, 0x42) && g_cmds.size() == 1 &&
+               g_cmds[0].ieee == 0xAB00000000000002ULL && g_cmds[0].nwk == 0x1000 && g_cmds[0].ep == 7 &&
+               g_cmds[0].cluster == 0x000A && g_cmds[0].cmd == 0x01 && g_cmds[0].flags == 0x39 &&
+               g_cmds[0].manu == 0x1078 && g_cmds[0].tsn == 0x42 && g_cmds[0].body.size() == 2);
+
+    static zhc::PreparedDefinition thermostat{};
+    thermostat.model = "SQ610RFNH";
+    thermostat.on_event = announce_reply;
+    g_def = &thermostat;
+    g_cmds.clear();
+    zhac_adapter_announced(0xAB00000000000003ULL, 0x4321, "SQ610RFNH", "Salus");
+    expect("an announce reaches on_event (Announce) with the send hooks, to the announced address",
+           g_event == zhc::EventId::Announce && g_event_idx == 3 && g_runtime_nwk == 0x4321 && g_cmds.size() == 1 &&
+               g_cmds[0].ep == 9 && g_cmds[0].manu == 0x1078 &&
+               g_cmds[0].flags == (zhc::kStepFlagServerToClient | zhc::kStepFlagDisableDefaultResponse));
+    g_cmds.clear();
+    g_event = zhc::EventId::FirstSeen;
+    zhac_adapter_announced(0xAB00000000000003ULL, 0x4321, nullptr, nullptr);
+    expect("an announce without identity does nothing", g_event == zhc::EventId::FirstSeen && g_cmds.empty());
+    thermostat.on_event = nullptr;
+    zhac_adapter_announced(0xAB00000000000003ULL, 0x4321, "SQ610RFNH", "Salus");
+    expect("a definition without on_event: nothing", g_event == zhc::EventId::FirstSeen && g_cmds.empty());
+
+    static zhc::PreparedDefinition valve{};
+    valve.model = "SWV-ZF2";
+    g_def = &valve;
+    expect("answers_read asks the definition", zhac_adapter_answers_read(1, "SWV-ZF2", "SONOFF", 0x000A) &&
+                                                  g_asked_cluster == 0x000A);
+    g_def = &thermostat;
+    expect("answers_read: a definition that does not answer", !zhac_adapter_answers_read(1, "SQ610RFNH", "", 0x000A));
+    expect("answers_read: no identity", !zhac_adapter_answers_read(1, "", "", 0x000A));
+    g_def = nullptr;
+    g_cfg_cmd = nullptr;
+}
+
 int main() {
     g_seen_cb = seen;
+    reply_path();
     kept_meter_pairs();
     meter_pairs_read_again();
     report_change_clamped();

@@ -195,6 +195,20 @@ void zhac_adapter_unreachable(uint64_t ieee);
 // task, with no pool lock held.
 void zhac_adapter_heard(uint64_t ieee);
 
+// A device the hub has identified sent a Device Announce (z2m onEvent
+// "deviceAnnounce"): its definition's on_event gets EventId::Announce with the
+// send hooks set, and sends what z2m sends then (a DAEWOO keypad's hub mode, a
+// Salus thermostat's time). Called from the radio task, after
+// zhac_adapter_heard; `nwk` is the address the announce carried.
+void zhac_adapter_announced(uint64_t ieee, uint16_t nwk, const char* model_id,
+                            const char* manufacturer_name);
+
+// Does the device's definition answer the device's own Read Attributes on
+// `cluster_id` (z2m customReadResponse: SWV-ZF2's genTime)? The backend then
+// sends no generic answer of its own.
+bool zhac_adapter_answers_read(uint64_t ieee, const char* model_id,
+                               const char* manufacturer_name, uint16_t cluster_id);
+
 // Tell the adapter the (ieee, nwk) tuple for the frame it's about to
 // decode. The radio bridge calls this once per inbound APS frame
 // before invoking `zhac_adapter_try_decode`. Required so fz
@@ -364,13 +378,22 @@ void zhac_adapter_invalidate_def_cache(uint64_t ieee);
 // use the `ieee` to resolve the in-flight device in their own
 // bookkeeping if needed; nwk is supplied for convenience since Z-Stack
 // AF_DATA_REQUEST takes a short address.
+//
+// The cmd transport is also the reply path (embedded-zhc ConfigureCmdFn): a
+// converter answering the device (a z2m commandResponse / readResponse, an
+// ACK) calls it from the decode, on the radio task, so it must not block there.
+// `flags` = zhc kStepFlag* bits: 0x01 disable default response, 0x08 server to
+// client, 0x10 send with `tsn` (the answered frame's) instead of the next TSN,
+// 0x20 profile-wide (foundation) command. `manu` 0 = no manufacturer code.
 typedef bool (*zhac_configure_cmd_fn_t)(uint64_t ieee, uint16_t nwk,
                                           uint8_t  endpoint,
                                           uint16_t cluster_id,
                                           uint8_t  cmd_id,
                                           const uint8_t* payload,
                                           uint8_t  payload_len,
-                                          uint8_t  flags);
+                                          uint8_t  flags,
+                                          uint16_t manu,
+                                          uint8_t  tsn);
 
 typedef bool (*zhac_configure_read_fn_t)(uint64_t ieee, uint16_t nwk,
                                            uint8_t  endpoint,

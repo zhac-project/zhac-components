@@ -86,7 +86,17 @@ extern "C" bool zhc_cfg_cmd_af(uint64_t /*ieee*/, uint16_t nwk,
                                 uint8_t cmd_id,
                                 const uint8_t* payload,
                                 uint8_t payload_len,
-                                uint8_t flags) {
+                                uint8_t flags, uint16_t manu, uint8_t /*tsn*/) {
+    // The ZNP transport builds client-to-server cluster commands only. A reply
+    // a definition sends with a manufacturer code, server to client, profile-
+    // wide or on the answered TSN (C9) is refused here, not sent wrong; the
+    // shipping hub (zhac-wired-core, esp-zigbee) sends all of them.
+    // ponytail: ZNP hardware was dropped (2026-10-28); extend zcl_cluster_command_impl if it returns.
+    if (manu || (flags & 0x38)) {
+        ESP_LOGW("zhc_cfg", "cmd 0x%02x cluster 0x%04x: manufacturer code / direction / TSN not supported on ZNP",
+                 cmd_id, cluster);
+        return false;
+    }
     // Config-step Cmds block on AF_DATA_CONFIRM so MAC-level delivery
     // failures (ZMacTransactionExpired = 0xF0) surface as a false
     // return — the step walker then aborts the pipeline instead of

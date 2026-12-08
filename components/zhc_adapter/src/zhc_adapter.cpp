@@ -30,6 +30,7 @@
 #include "readback_queue.hpp" // attribute reads a converter asks for after its command
 #include "def_memo.hpp"   // remembered registry lookups (model, manufacturer) -> def
 #include "tuya_mcu.hpp"   // answers to a Tuya MCU's time / gateway-status requests
+#include "time_attrs.hpp" // genTime attributes from the hub clock (ctx.wall_clock)
 #include "onoff_gangs.hpp" // which exposes are switchable channels (device timers)
 #include "attr_store.hpp" // the meter multiplier / divisor pairs kept per device across a restart
 
@@ -1031,12 +1032,20 @@ bool configure_cmd_bridge(std::uint16_t idx, std::uint8_t ep,
                            std::uint16_t cluster, std::uint8_t cmd,
                            const std::uint8_t* payload,
                            std::uint8_t payload_len,
-                           std::uint8_t flags) {
+                           std::uint8_t flags, std::uint16_t manu, std::uint8_t tsn) {
     const auto a = bridge_addr_for(idx);
     return (g_cfg_cmd && a.ok)
         ? g_cfg_cmd(a.ieee, a.nwk, ep, cluster, cmd, payload,
-                     payload_len, flags)
+                     payload_len, flags, manu, tsn)
         : false;
+}
+
+// ctx.wall_clock: the genTime attributes from the hub's clock and time zone (time_attrs.hpp); false until NTP set
+// the clock.
+bool wall_clock_bridge(zhc::TimeAttrs& out) {
+    const std::time_t now = time(nullptr);
+    out = zhac_time::time_attrs(now);
+    return now > zhac_time::kEpoch2000;
 }
 
 // Endpoint 0 (a Read step with kStepFlagEveryEndpoint: a meter's multiplier / divisor) goes to every endpoint
@@ -1325,6 +1334,7 @@ extern "C" bool zhac_adapter_configure(uint64_t ieee, uint16_t nwk,
     ctx.configure_read   = g_cfg_read   ? &configure_read_bridge   : nullptr;
     ctx.configure_write  = g_cfg_write  ? &configure_write_bridge  : nullptr;
     ctx.configure_sleep  = g_cfg_sleep  ? &configure_sleep_bridge  : nullptr;
+    ctx.wall_clock       = &wall_clock_bridge;
 
     bool ok = zhc::run_configure(*def, ctx);
     if (supp) {
@@ -1344,7 +1354,7 @@ extern "C" bool zhac_adapter_configure(uint64_t ieee, uint16_t nwk,
         const std::uint8_t tuya_ep = tuya_query_endpoint(*def);
         if (tuya_ep) {
             (void)g_cfg_cmd(ieee, nwk, tuya_ep, 0xEF00,
-                             0x03, nullptr, 0, 0);
+                             0x03, nullptr, 0, 0, 0, 0);
             ESP_LOGI(TAG, "[configure] Tuya DATA_QUERY sent ieee=0x%016llx ep=%u",
                       static_cast<unsigned long long>(ieee), tuya_ep);
             // A battery valve answering the bind may doze off before it polls
@@ -1948,6 +1958,7 @@ static bool decode_frame(uint64_t ieee,
     ctx.configure_read   = g_cfg_read   ? &configure_read_bridge   : nullptr;
     ctx.configure_write  = g_cfg_write  ? &configure_write_bridge  : nullptr;
     ctx.state_text       = g_state_text ? &state_text_bridge       : nullptr;
+    ctx.wall_clock       = &wall_clock_bridge;
 
     auto result = zhc::dispatch_from_zigbee(msg, dp_span, *def, raw, ctx);
 
@@ -1986,7 +1997,7 @@ static bool decode_frame(uint64_t ieee,
                             const char* how) {
             const bool sent = g_cfg_cmd(ieee, ctx.device_nwk, src_endpoint, 0xEF00, cmd, body,
                                         static_cast<std::uint8_t>(len),
-                                        zhc::kStepFlagDisableDefaultResponse);
+                                        zhc::kStepFlagDisableDefaultResponse, 0, 0);
             auto be32 = [body](int i) {
                 return static_cast<unsigned long>(body[i]) << 24 | body[i + 1] << 16 | body[i + 2] << 8 | body[i + 3];
             };
@@ -2029,7 +2040,7 @@ static bool decode_frame(uint64_t ieee,
     if (!result.any_matched && cluster_id == 0xEF00 &&
         msg.family == zhc::FrameFamily::Zcl &&
         msg.command_id == 0x11 && g_cfg_cmd) {
-        (void)g_cfg_cmd(ieee, ctx.device_nwk, 1, 0xEF00, 0x03, nullptr, 0, 0);
+        (void)g_cfg_cmd(ieee, ctx.device_nwk, 1, 0xEF00, 0x03, nullptr, 0, 0, 0, 0);
         ESP_LOGI(TAG, "[zhc-lib] mcuVersionResp seen ieee=0x%016llx — sent dataQuery",
                  static_cast<unsigned long long>(ieee));
     }
@@ -2383,7 +2394,7 @@ void wake_task(void*) {
                 if (!got) break;
                 bool sent;
                 if (f.query) {
-                    sent = g_cfg_cmd && g_cfg_cmd(f.ieee, f.nwk, f.ep, f.cluster, 0x03, nullptr, 0, 0);
+                    sent = g_cfg_cmd && g_cfg_cmd(f.ieee, f.nwk, f.ep, f.cluster, 0x03, nullptr, 0, 0, 0, 0);
                 } else {
                     // The hook numbers the copy it sends; the queue keeps the number to match the answer to it.
                     const uint8_t tsn = g_af_send ? g_af_send(f.nwk, f.ep, f.cluster, f.bytes, f.len) : 0;
@@ -2579,6 +2590,34 @@ extern "C" void zhac_adapter_unreachable(uint64_t ieee) {
 
 extern "C" void zhac_adapter_heard(uint64_t ieee) {
     ping_heard(ieee);
+}
+
+extern "C" void zhac_adapter_announced(uint64_t ieee, uint16_t nwk, const char* model_id,
+                                       const char* manufacturer_name) {
+    if (!model_id || !model_id[0]) return;
+    const zhc::PreparedDefinition* def = resolve_definition(ieee, model_id, manufacturer_name);
+    if (!def || !def->on_event) return;
+    zhac_adapter_set_runtime_addr(ieee, nwk);   // the bridges send to the address the announce carried
+    const std::uint16_t idx = resolve_device_index(ieee);
+    if (idx == kInvalidDeviceIndex) return;
+    zhc::RuntimeContext ctx{};
+    ctx.now_ms         = &now_ms;
+    ctx.store          = &g_store;
+    ctx.store_get      = &zhc::RuntimeStore<kMaxDevices>::get;
+    ctx.device_index   = idx;
+    ctx.device_nwk     = nwk;
+    ctx.configure_cmd  = g_cfg_cmd    ? &configure_cmd_bridge  : nullptr;
+    ctx.configure_read = g_cfg_read   ? &configure_read_bridge : nullptr;
+    ctx.state_text     = g_state_text ? &state_text_bridge     : nullptr;
+    ctx.wall_clock     = &wall_clock_bridge;
+    def->on_event(idx, zhc::EventId::Announce, ctx);
+}
+
+extern "C" bool zhac_adapter_answers_read(uint64_t ieee, const char* model_id, const char* manufacturer_name,
+                                          uint16_t cluster_id) {
+    if (!model_id || !model_id[0]) return false;
+    const zhc::PreparedDefinition* def = resolve_definition(ieee, model_id, manufacturer_name);
+    return def && zhc::answers_read(*def, cluster_id);
 }
 
 extern "C" void zhac_adapter_register_seen(zhac_seen_fn_t fn) {

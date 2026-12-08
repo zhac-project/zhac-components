@@ -38,3 +38,11 @@ bool zigbee_parse_basic_identity(const uint8_t* data, uint8_t data_len,
 // the text, and a cut at `cap` never splits a character (review 2026-10-24
 // ZR-03). `dst` may be `src` (in place). Returns the length written.
 size_t zigbee_copy_text(char* dst, size_t cap, const uint8_t* src, size_t len);
+
+// Copy a modelIdentifier (Basic 0x0005). One that starts with a NUL byte and
+// has text after it (z2m's NUL-stripped form would be empty: EcoSmart's 32-byte
+// ids, which z2m matches whole) is kept whole as herdsman decodes it (UTF-8,
+// each invalid sequence as one U+FFFD): each control character, NUL included,
+// becomes '?', each U+FFFD '~'; the definitions list z2m's ids in that form.
+// Any other id: zigbee_copy_text. Returns the length written.
+size_t zigbee_copy_model_id(char* dst, size_t cap, const uint8_t* src, size_t len);

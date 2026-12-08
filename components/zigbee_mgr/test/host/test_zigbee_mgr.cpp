@@ -955,6 +955,24 @@ int main() {
         zigbee_copy_text(t, sizeof(t), ew, sizeof(ew));
         CHECK(strcmp(t, "eWeLi?") == 0, "Lonsonho manufacturer eWeLi 01 00 10 as stored (the NUL ends it)");
 
+        // C9: a NUL-led modelIdentifier (EcoSmart's 32-byte ids, which z2m matches whole) is kept whole in the
+        // form embedded-zhc ecosmart/Eco_D15xx.cpp lists: control -> '?', each invalid UTF-8 sequence -> '~'.
+        uint8_t eco[32] = {0x00, 0x02, 0x00, 0x04, '^', 0xFF, 0xFE, '&'};   // the rest NUL, then 0x0E
+        eco[31] = 0x0E;
+        uint8_t h[3 + 5 + sizeof(eco)] = {0x18, 0x03, 0x01, 0x05, 0x00, 0x00, 0x42, sizeof(eco)};
+        memcpy(h + 8, eco, sizeof(eco));
+        CHECK(zigbee_parse_basic_identity(h, sizeof(h), mo, sizeof(mo), nullptr, 0, nullptr) &&
+              strcmp(mo, "????^~~&????????????????????????") == 0, "EcoSmart D1531 NUL-led id kept whole");
+        const uint8_t sub[] = {0x00, 'A', 0xE2, 0x82, 'B', 0xF0, 0x9F, 0x98, 0x80, 0xC3};
+        zigbee_copy_model_id(t, sizeof(t), sub, sizeof(sub));
+        CHECK(strcmp(t, "?A~B\xF0\x9F\x98\x80~") == 0, "one '~' per maximal invalid subpart (as Node), UTF-8 kept");
+        const uint8_t padded[] = {'T', 'S', '0', '6', '0', '1', 0x00, 0x00};
+        zigbee_copy_model_id(t, sizeof(t), padded, sizeof(padded));
+        CHECK(strcmp(t, "TS0601") == 0, "NUL padding after an id still ends it");
+        const uint8_t nuls[] = {0x00, 0x00, 0x01};
+        zigbee_copy_model_id(t, sizeof(t), nuls, sizeof(nuls));
+        CHECK(t[0] == '\0', "an id of NUL / control bytes only stays empty");
+
         // A record stored before this fix is cleaned when it is restored.
         pool_clear();
         ZapDevice old{};
