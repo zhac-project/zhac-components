@@ -66,8 +66,39 @@ static void test_forget_and_full() {
     assert(t.encode(0, blob, sizeof blob) == 0);              // its blob: empty (the platform drops it)
 }
 
+// Kept (D2 fix round 1, I2): put() only marks the device; one blob per changed device at the tick; a removed
+// device's blob is written empty (dropped) there too; a value already held wins over an older blob.
+static void test_kept_writes_once_per_device() {
+    Kept<16, 4> k;
+    std::uint8_t blob[64];
+    std::uint16_t idx = 0;
+    std::size_t len = 0;
+    k.loaded(1, true, nullptr, 0);
+    for (std::uint16_t a = 0x0600; a <= 0x0605; ++a) k.put(1, 1, 0x0B04, a, a);
+    assert(k.take_dirty(&idx, blob, sizeof blob, &len) && idx == 1 && len == 6 * kRecBytes);
+    assert(!k.take_dirty(&idx, blob, sizeof blob, &len));          // one write for six values
+    k.put(1, 1, 0x0B04, 0x0605, 0x0605);                          // unchanged
+    assert(!k.take_dirty(&idx, blob, sizeof blob, &len));
+
+    k.put(2, 1, 0x0702, 0x0302, 1000);                            // never read back: not written yet
+    assert(!k.take_dirty(&idx, blob, sizeof blob, &len));
+    const std::uint8_t older[kRecBytes] = {1, 0x02, 0x07, 0x02, 0x03, 100, 0, 0, 0};   // flash: divisor 100
+    k.loaded(2, true, older, sizeof older);
+    std::uint32_t v = 0;
+    assert(k.get(2, 1, 0x0702, 0x0302, &v) && v == 1000);         // the newer value stays
+    assert(k.take_dirty(&idx, blob, sizeof blob, &len) && idx == 2);
+
+    k.loaded(3, false, nullptr, 0);                                // flash not readable
+    assert(k.needs_load(3));
+
+    k.forget(1);
+    assert(k.take_dirty(&idx, blob, sizeof blob, &len) && idx == 1 && len == 0);   // dropped at the tick
+    assert(!k.get(1, 1, 0x0B04, 0x0605, &v));
+}
+
 int main() {
     test_get_put();
+    test_kept_writes_once_per_device();
     test_restart_reads_the_blob_back();
     test_encode_whole_records_only();
     test_forget_and_full();

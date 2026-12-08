@@ -1011,7 +1011,8 @@ int main() {
             uint8_t out[32] = {};
             CHECK(g_stub_attr_load(kMeter, out, sizeof(out)) == 0, "nothing kept yet: empty");
             g_stub_attr_save(kMeter, blob, sizeof(blob));
-            CHECK(g_stub_attr_load(kMeter, out, sizeof(out)) == sizeof(blob) && memcmp(out, blob, sizeof(blob)) == 0,
+            CHECK(g_stub_attr_load(kMeter, out, sizeof(out)) == static_cast<int>(sizeof(blob)) &&
+                      memcmp(out, blob, sizeof(blob)) == 0,
                   "the blob comes back after a restart");
             CHECK(g_stub_attr_load(0x2222000000000D03ULL, out, sizeof(out)) == 0, "another device: none");
             g_stub_attr_save(kMeter, nullptr, 0);

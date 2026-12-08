@@ -97,6 +97,42 @@ static std::size_t synth_tuya_exposes(const zhc::PreparedDefinition*, std::uniqu
     return 2;
 }
 
+// The kept meter pairs (attr_* bridges, D2 fix round 1 I2): a slot table of 8 devices, a flash of blobs per IEEE.
+#include <algorithm>
+#include <map>
+#include "attr_store.hpp"
+#ifndef ESP_LOGI
+#define ESP_LOGI(tag, ...) log_sink(tag, __VA_ARGS__)
+#endif
+struct BridgeAddr { std::uint64_t ieee; std::uint16_t nwk; bool ok; };
+static BridgeAddr bridge_addr_for(std::uint16_t idx) {
+    return idx < 8 ? BridgeAddr{0xAB00000000000000ULL + idx, 0x1000, true} : BridgeAddr{0, 0, false};
+}
+static int               g_attr_mtx_storage;
+static SemaphoreHandle_t g_attr_mtx = &g_attr_mtx_storage;
+static zhac_attr::Kept<64, 8> g_kept;
+static std::uint8_t g_attr_blob[64 * zhac_attr::kRecBytes];
+static std::uint8_t g_attr_flush_blob[64 * zhac_attr::kRecBytes];
+static std::map<std::uint64_t, std::vector<std::uint8_t>> g_flash;
+static int  g_flash_writes = 0, g_flash_reads = 0;
+static bool g_flash_broken = false;
+static int flash_load(uint64_t ieee, uint8_t* out, size_t cap) {
+    g_flash_reads++;
+    if (g_flash_broken) return -1;
+    auto it = g_flash.find(ieee);
+    if (it == g_flash.end()) return 0;
+    const std::size_t n = std::min(cap, it->second.size());
+    std::memcpy(out, it->second.data(), n);
+    return static_cast<int>(n);
+}
+static void flash_save(uint64_t ieee, const uint8_t* blob, size_t len) {
+    g_flash_writes++;
+    if (len) g_flash[ieee].assign(blob, blob + len);
+    else g_flash.erase(ieee);
+}
+static zhac_attr_blob_load_fn_t g_attr_load = flash_load;
+static zhac_attr_blob_save_fn_t g_attr_save = flash_save;
+
 #include "adapter_glue.inc"
 
 static int g_fail = 0;
@@ -139,6 +175,61 @@ static void shadow_bridge(uint64_t ieee, const char* key, uint8_t kind, int64_t,
 static std::uint64_t g_seen = 0;
 static void seen(uint64_t ieee) { g_seen = ieee; }
 
+// D2 fix round 1 (I2): the decode (Zigbee stack task) only updates RAM; the wake task's tick writes each changed
+// device's blob once; a restart reads it back once.
+static void kept_meter_pairs() {
+    constexpr std::uint16_t kDev = 2;
+    constexpr std::uint64_t kIeee = 0xAB00000000000002ULL;
+    g_flash.clear();
+    g_flash_writes = g_flash_reads = 0;
+    // A first configure's four read answers on endpoint 1 (8 pair attributes), as the decoder hands them over.
+    const std::uint16_t ids[] = {0x0605, 0x0604, 0x0603, 0x0602, 0x0601, 0x0600};
+    const std::uint32_t vals[] = {10, 1, 1000, 1, 10, 1};
+    for (int i = 0; i < 6; ++i) attr_save_bridge(kDev, 1, 0x0B04, ids[i], vals[i]);
+    attr_save_bridge(kDev, 1, 0x0702, 0x0302, 1000);
+    attr_save_bridge(kDev, 1, 0x0702, 0x0301, 1);
+    std::uint32_t v = 0;
+    expect("pairs: nothing written on the decode path", g_flash_writes == 0);
+    expect("  but in use at once", attr_get_bridge(kDev, 1, 0x0B04, 0x0603, &v) && v == 1000);
+    attr_flush();
+    expect("  the tick writes the device's blob once", g_flash_writes == 1 && g_flash[kIeee].size() == 8 * 9);
+    attr_flush();
+    expect("  and nothing when nothing changed", g_flash_writes == 1);
+    attr_save_bridge(kDev, 1, 0x0B04, 0x0605, 10);   // a re-read of the same value
+    attr_flush();
+    expect("  a value read again unchanged: no write", g_flash_writes == 1);
+
+    // A new value, then a restart before the tick: what was written stays, the device's blob is read once.
+    attr_save_bridge(kDev, 1, 0x0B04, 0x0605, 100);
+    g_kept = zhac_attr::Kept<64, 8>{};
+    g_flash_reads = 0;
+    expect("restart: the written pairs come back",
+           attr_get_bridge(kDev, 1, 0x0B04, 0x0605, &v) && v == 10 && attr_get_bridge(kDev, 1, 0x0702, 0x0302, &v) &&
+               v == 1000);
+    attr_get_bridge(kDev, 1, 0x0B04, 0x0603, &v);
+    expect("  read from flash once per boot", g_flash_reads == 1);
+
+    // Flash not readable: tried again at the next use, and the device's blob is not overwritten meanwhile.
+    g_kept = zhac_attr::Kept<64, 8>{};
+    g_flash_broken = true;
+    g_flash_reads = 0;
+    expect("unreadable flash: nothing restored", !attr_get_bridge(kDev, 1, 0x0B04, 0x0605, &v));
+    attr_save_bridge(kDev, 2, 0x0B04, 0x0605, 10);
+    attr_flush();
+    expect("  the blob is not overwritten by what this boot saw", g_flash_writes == 1 && g_flash[kIeee].size() == 8 * 9);
+    g_flash_broken = false;
+    expect("  the next use reads it", attr_get_bridge(kDev, 1, 0x0B04, 0x0603, &v) && v == 1000 && g_flash_reads == 3);
+    attr_flush();
+    expect("  then both are written", g_flash_writes == 2 && g_flash[kIeee].size() == 9 * 9);
+
+    // The configure walker asks for the endpoints that list a cluster (the meter rows' per-endpoint change).
+    std::uint8_t eps[4] = {};
+    g_node_endpoints = develco_endpoints;
+    expect("endpoints of a cluster for the meter rows", attr_endpoints_bridge(kDev, 0x0402, eps, 4) == 2 && eps[0] == 35);
+    g_node_endpoints = nullptr;
+    expect("  unknown without descriptors", attr_endpoints_bridge(kDev, 0x0402, eps, 4) == -1);
+}
+
 // A mains device, quiet long enough to be pinged; the clock at its ping.
 static std::uint32_t pinged_with(zhac_configure_read_fn_t radio) {
     g_meter.forget(kPlug);
@@ -158,6 +249,7 @@ static std::size_t offline_after_wait(std::uint32_t ping_at) {
 
 int main() {
     g_seen_cb = seen;
+    kept_meter_pairs();
 
     // Review P3 #1: the bridge hands a report's keys to the shadow in one call at the report's end.
     g_shadow_update = shadow_bridge;

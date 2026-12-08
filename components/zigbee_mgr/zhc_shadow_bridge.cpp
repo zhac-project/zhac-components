@@ -353,7 +353,8 @@ void zhc_node_refill(uint64_t ieee) {
 // The values the adapter keeps for a device across a restart (zhac_adapter_register_attr_blob: a meter's
 // multiplier / divisor pairs), one blob a device in NVS namespace zhc_attr on the device store's partition,
 // keyed 'm' + its IEEE in base 36 (NVS keys are 15 characters at most; device_shadow's Q76). A blob is a few
-// dozen bytes, written once per meter at its configure.
+// dozen bytes, read on the decode path once per device per boot and written by the adapter's wake task, once per
+// meter after its configure.
 void zhc_attr_key(char out[16], uint64_t ieee) {
     char tmp[16];
     int  n = 0;
@@ -368,15 +369,25 @@ void zhc_attr_key(char out[16], uint64_t ieee) {
     out[w] = '\0';
 }
 
-size_t zhc_attr_blob_load(uint64_t ieee, uint8_t* out, size_t cap) {
+// The device's blob, its length; 0 when none is kept (no namespace or key yet), -1 when flash could not be read
+// (the adapter asks again at the next use and writes nothing for the device meanwhile).
+int zhc_attr_blob_load(uint64_t ieee, uint8_t* out, size_t cap) {
     nvs_handle_t h;
-    if (nvs_open_from_partition(zap_store_data_part(), zap_nvs::ZHC_ATTR, NVS_READONLY, &h) != ESP_OK) return 0;
+    esp_err_t e = nvs_open_from_partition(zap_store_data_part(), zap_nvs::ZHC_ATTR, NVS_READONLY, &h);
+    if (e == ESP_ERR_NVS_NOT_FOUND) return 0;
+    if (e != ESP_OK) return -1;
     char key[16];
     zhc_attr_key(key, ieee);
     size_t n = cap;
-    const esp_err_t e = nvs_get_blob(h, key, out, &n);
+    e = nvs_get_blob(h, key, out, &n);
     nvs_close(h);
-    return e == ESP_OK ? n : 0;
+    if (e == ESP_ERR_NVS_NOT_FOUND) return 0;
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "0x%016llx: meter multiplier / divisor not readable (%s)", static_cast<unsigned long long>(ieee),
+                 esp_err_to_name(e));
+        return -1;
+    }
+    return static_cast<int>(n);
 }
 
 void zhc_attr_blob_save(uint64_t ieee, const uint8_t* blob, size_t len) {

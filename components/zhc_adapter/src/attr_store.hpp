@@ -66,8 +66,8 @@ public:
         return n;
     }
 
-    // Takes a device's blob back into the table (a trailing partial record is ignored). False when the table
-    // filled up before the blob's last record.
+    // Takes a device's blob back into the table (a trailing partial record is ignored); a value the table already
+    // holds is newer and stays. False when the table filled up before the blob's last record.
     bool decode(std::uint16_t idx, const std::uint8_t* in, std::size_t len) {
         for (std::size_t o = 0; o + kRecBytes <= len; o += kRecBytes) {
             const std::uint32_t v = static_cast<std::uint32_t>(in[o + 5]) | static_cast<std::uint32_t>(in[o + 6]) << 8 |
@@ -75,6 +75,8 @@ public:
                                     static_cast<std::uint32_t>(in[o + 8]) << 24;
             const auto cluster = static_cast<std::uint16_t>(in[o + 1] | in[o + 2] << 8);
             const auto attr = static_cast<std::uint16_t>(in[o + 3] | in[o + 4] << 8);
+            std::uint32_t held = 0;
+            if (get(idx, in[o], cluster, attr, &held)) continue;
             if (put(idx, in[o], cluster, attr, v) < 0) return false;
         }
         return true;
@@ -89,6 +91,66 @@ private:
         std::uint32_t value;
     };
     Rec recs_[N] = {};
+};
+
+// The table plus, per device slot, whether its blob was read back this boot and whether its values changed since
+// they were last written. The decode path (the Zigbee stack task) only touches RAM: put() marks the device dirty;
+// the wake task's tick writes each dirty device's blob once (take_dirty), so the radio task never waits on flash.
+// The adapter holds its lock around every call and does the flash I/O itself.
+template <std::size_t N, std::size_t Slots>
+class Kept {
+public:
+    bool needs_load(std::uint16_t idx) const { return idx < Slots && !loaded_[idx]; }
+    // The platform's answer for the device's blob: its bytes (len 0 = none kept), or `ok` false when flash could
+    // not be read -- then the next call tries again, and nothing is written for the device until it was read.
+    void loaded(std::uint16_t idx, bool ok, const std::uint8_t* blob, std::size_t len) {
+        if (idx >= Slots || !ok) return;
+        loaded_[idx] = true;
+        if (len && !table_.decode(idx, blob, len)) full_ = true;
+    }
+    bool get(std::uint16_t idx, std::uint8_t ep, std::uint16_t cluster, std::uint16_t attr,
+             std::uint32_t* out) const {
+        return idx < Slots && table_.get(idx, ep, cluster, attr, out);
+    }
+    // As Table::put; a change marks the device for the next write.
+    int put(std::uint16_t idx, std::uint8_t ep, std::uint16_t cluster, std::uint16_t attr, std::uint32_t value) {
+        if (idx >= Slots) return -1;
+        const int r = table_.put(idx, ep, cluster, attr, value);
+        if (r > 0) dirty_[idx] = true;
+        if (r < 0) full_ = true;
+        return r;
+    }
+    // A removed device: its values go, and its blob is written empty (dropped) at the next write.
+    void forget(std::uint16_t idx) {
+        if (idx >= Slots) return;
+        table_.forget(idx);
+        loaded_[idx] = true;
+        dirty_[idx] = true;
+    }
+    // The next device to write: its blob into out[0..cap), *len its length (0 = drop it); the device is clean again.
+    // A device whose blob was never read back is left for later (writing it now would lose what flash holds).
+    bool take_dirty(std::uint16_t* idx, std::uint8_t* out, std::size_t cap, std::size_t* len) {
+        for (std::size_t i = 0; i < Slots; ++i) {
+            if (!dirty_[i] || !loaded_[i]) continue;
+            dirty_[i] = false;
+            *idx = static_cast<std::uint16_t>(i);
+            *len = table_.encode(*idx, out, cap);
+            return true;
+        }
+        return false;
+    }
+    // True once, when a value could not be kept (table full) since the last call: the caller logs it.
+    bool take_full() {
+        const bool f = full_;
+        full_ = false;
+        return f;
+    }
+
+private:
+    Table<N> table_;
+    bool loaded_[Slots] = {};
+    bool dirty_[Slots] = {};
+    bool full_ = false;
 };
 
 }  // namespace zhac_attr

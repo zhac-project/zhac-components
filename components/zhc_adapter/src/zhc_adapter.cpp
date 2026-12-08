@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "zhc_adapter.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -1067,16 +1068,17 @@ bool state_text_bridge(std::uint16_t idx, const char* key, char* out, std::size_
 
 // ── Kept attribute values: a meter's multiplier / divisor (zhc::g_cluster_attr_store) ──
 // The meter decoders keep every pair a device answers or reports and scale each reading by it, as z2m does from
-// its database. The table holds them per device slot in RAM; the platform keeps each device's as a blob in flash
-// (zhac_adapter_register_attr_blob), read the first time one of its values is needed after boot and written when
-// one changes -- at the device's configure, so a flash write on the RX task once per meter, not per report.
+// its database. The table holds them per device slot in RAM (attr_store.hpp Kept); the platform keeps each device's
+// as a blob in flash (zhac_adapter_register_attr_blob). The decode path (the Zigbee stack task) only reads flash,
+// once per device per boot; a changed device is written once, by the wake task's tick (attr_flush), so the radio
+// task never waits on a flash write (D2 fix round 1, I2).
 constexpr std::size_t kAttrRecs = 1024;                            // ~8 per metered endpoint; 12 KB in PSRAM
 constexpr std::size_t kAttrBlobMax = 64 * zhac_attr::kRecBytes;    // one device's records
 zhac_attr_blob_load_fn_t g_attr_load = nullptr;
 zhac_attr_blob_save_fn_t g_attr_save = nullptr;
-EXT_RAM_BSS_ATTR zhac_attr::Table<kAttrRecs> g_attrs;
-EXT_RAM_BSS_ATTR bool g_attrs_loaded[kMaxDevices];
-EXT_RAM_BSS_ATTR std::uint8_t g_attr_blob[kAttrBlobMax];
+EXT_RAM_BSS_ATTR zhac_attr::Kept<kAttrRecs, kMaxDevices> g_kept;
+EXT_RAM_BSS_ATTR std::uint8_t g_attr_blob[kAttrBlobMax];         // read back, under the lock (decode path)
+EXT_RAM_BSS_ATTR std::uint8_t g_attr_flush_blob[kAttrBlobMax];   // written out, by the wake task only
 SemaphoreHandle_t g_attr_mtx = xSemaphoreCreateMutex();
 
 struct AttrLock {
@@ -1085,51 +1087,64 @@ struct AttrLock {
     ~AttrLock() { if (ok) xSemaphoreGive(g_attr_mtx); }
 };
 
-// Under the lock: the device's kept values into the table, once per boot.
+// Under the lock: the device's kept values into the table, once per boot (again after flash could not be read).
 void attr_load_locked(std::uint16_t idx, std::uint64_t ieee) {
-    if (g_attrs_loaded[idx]) return;
-    g_attrs_loaded[idx] = true;
-    std::size_t n = g_attr_load ? g_attr_load(ieee, g_attr_blob, sizeof(g_attr_blob)) : 0;
-    if (n > sizeof(g_attr_blob)) n = sizeof(g_attr_blob);
-    if (n && !g_attrs.decode(idx, g_attr_blob, n)) {
-        ESP_LOGW(TAG, "[attr] 0x%016llx: kept values table full, some not restored",
-                 static_cast<unsigned long long>(ieee));
-    }
+    if (!g_kept.needs_load(idx)) return;
+    const int n = g_attr_load ? g_attr_load(ieee, g_attr_blob, sizeof(g_attr_blob)) : 0;
+    g_kept.loaded(idx, n >= 0, g_attr_blob, n > 0 ? std::min(static_cast<std::size_t>(n), sizeof(g_attr_blob)) : 0);
 }
 
 bool attr_get_bridge(std::uint16_t idx, std::uint8_t ep, std::uint16_t cluster, std::uint16_t attr,
                      std::uint32_t* value) {
     const auto a = bridge_addr_for(idx);
-    if (!a.ok || idx >= kMaxDevices) return false;
+    if (!a.ok) return false;
     AttrLock l;
     if (!l.ok) return false;
     attr_load_locked(idx, a.ieee);
-    return g_attrs.get(idx, ep, cluster, attr, value);
+    return g_kept.get(idx, ep, cluster, attr, value);
 }
 
+// RAM only: a change marks the device for the wake task's next tick.
 void attr_save_bridge(std::uint16_t idx, std::uint8_t ep, std::uint16_t cluster, std::uint16_t attr,
                       std::uint32_t value) {
     const auto a = bridge_addr_for(idx);
-    if (!a.ok || idx >= kMaxDevices) return;
+    if (!a.ok) return;
     AttrLock l;
     if (!l.ok) return;
     attr_load_locked(idx, a.ieee);
-    const int r = g_attrs.put(idx, ep, cluster, attr, value);
-    if (r < 0) {
-        static bool warned = false;
-        if (!warned) ESP_LOGW(TAG, "[attr] kept values table full (%u): meter scaling not kept",
-                              static_cast<unsigned>(kAttrRecs));
-        warned = true;
-        return;
-    }
-    if (r == 0 || !g_attr_save) return;
-    g_attr_save(a.ieee, g_attr_blob, g_attrs.encode(idx, g_attr_blob, sizeof(g_attr_blob)));
-    ESP_LOGI(TAG, "[attr] 0x%016llx ep %u cluster 0x%04x attr 0x%04x = %lu kept",
-             static_cast<unsigned long long>(a.ieee), static_cast<unsigned>(ep), static_cast<unsigned>(cluster),
-             static_cast<unsigned>(attr), static_cast<unsigned long>(value));
+    g_kept.put(idx, ep, cluster, attr, value);
 }
 
-// A removed device's kept values go with it, in RAM and in flash.
+// The endpoints that list a cluster, for the configure walker's meter rows (one per endpoint, its own pair).
+int attr_endpoints_bridge(std::uint16_t idx, std::uint16_t cluster, std::uint8_t* out, std::size_t cap) {
+    const auto a = bridge_addr_for(idx);
+    return a.ok && g_node_endpoints ? g_node_endpoints(a.ieee, cluster, out, cap) : -1;
+}
+
+// On the wake task's tick: one blob write per changed or removed device, outside the lock.
+void attr_flush() {
+    bool full = false;
+    for (;;) {
+        std::uint16_t idx = 0;
+        std::size_t len = 0;
+        {
+            AttrLock l;
+            if (!l.ok) return;
+            full = g_kept.take_full() || full;
+            if (!g_kept.take_dirty(&idx, g_attr_flush_blob, sizeof(g_attr_flush_blob), &len)) break;
+        }
+        const auto a = bridge_addr_for(idx);
+        if (!a.ok || !g_attr_save) continue;
+        g_attr_save(a.ieee, g_attr_flush_blob, len);
+        ESP_LOGI(TAG, "[attr] 0x%016llx: meter multiplier / divisor %s (%u values)",
+                 static_cast<unsigned long long>(a.ieee), len ? "kept" : "dropped",
+                 static_cast<unsigned>(len / zhac_attr::kRecBytes));
+    }
+    if (full) ESP_LOGW(TAG, "[attr] kept values table full: a meter's multiplier / divisor not kept");
+}
+
+// A removed device's kept values go with it: from RAM now, from flash at the next tick (or now, when the device
+// was not seen this boot; on the caller's task, device_cmd).
 void attr_forget(std::uint64_t ieee) {
     std::uint16_t idx = kInvalidDeviceIndex;
     {
@@ -1138,10 +1153,8 @@ void attr_forget(std::uint64_t ieee) {
     }
     if (idx < kMaxDevices) {
         AttrLock l;
-        if (l.ok) {
-            g_attrs.forget(idx);
-            g_attrs_loaded[idx] = true;   // nothing left to read back
-        }
+        if (l.ok) g_kept.forget(idx);
+        return;
     }
     if (g_attr_save) g_attr_save(ieee, nullptr, 0);
 }
@@ -1165,7 +1178,7 @@ extern "C" void zhac_adapter_register_state_text(zhac_state_text_fn_t fn) {
 extern "C" void zhac_adapter_register_attr_blob(zhac_attr_blob_load_fn_t load, zhac_attr_blob_save_fn_t save) {
     g_attr_load = load;
     g_attr_save = save;
-    zhc::g_cluster_attr_store = zhc::ClusterAttrStore{&attr_get_bridge, &attr_save_bridge};
+    zhc::g_cluster_attr_store = zhc::ClusterAttrStore{&attr_get_bridge, &attr_save_bridge, &attr_endpoints_bridge};
 }
 
 extern "C" void zhac_adapter_register_node_refill(zhac_node_refill_fn_t fn) { zhc_fallback::set_refill(fn); }
@@ -2307,6 +2320,7 @@ void wake_task(void*) {
             readback_drain();
         }
         meter_tick();
+        attr_flush();   // a meter's changed multiplier / divisor to flash, off the Zigbee stack task
     }
 }
 
