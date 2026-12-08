@@ -228,7 +228,8 @@ static bool parse_attr_blob(const std::vector<uint8_t>& buf, std::vector<ShadowA
     const uint8_t* end = buf.data() + buf.size();
     if (esp_rom_crc32_le(0, p, (uint32_t)(end - p)) != hdr.crc) return false;
     out->clear();
-    for (unsigned i = 0; i < hdr.count; i++) {
+    const unsigned count = hdr.ver == 3 ? hdr.count | (hdr._pad << 8) : hdr.count;   // v3: 16-bit count (W6-T2)
+    for (unsigned i = 0; i < count; i++) {
         ShadowAttr a{};
         if (hdr.ver == kV1BlobVer) {
             if (end - p < (long)sizeof(V1Attr)) return false;
@@ -240,7 +241,7 @@ static bool parse_attr_blob(const std::vector<uint8_t>& buf, std::vector<ShadowA
             if (r.val_type == VAL_STR) snprintf(a.str_val, sizeof(a.str_val), "%.*s", (int)sizeof(r.str_val), r.str_val);
             else a.int_val = r.int_val;
             a.ts = r.ts;
-        } else if (hdr.ver == 2) {
+        } else if (hdr.ver == 2 || hdr.ver == 3) {
             if (end - p < 1) return false;
             const uint8_t kb = *p++;                 // key length; bit 7: "maybe cut by the old firmware"
             const uint8_t kl = kb & 0x7F;
@@ -1535,23 +1536,36 @@ int main() {
         CHECK(holds(K, 0, 100) && device_shadow_get_attrs(K, all, 255) == 100,
               "100 keys: all kept, get_attrs returns 100");
         device_shadow_flush_now();
+        const std::vector<uint8_t> b100 = raw_blob('a', K);
+        CHECK(!b100.empty() && b100[0] == 2 && b100[1] == 100,
+              "a device of 255 keys or fewer still writes the v2 record (a downgrade reads it)");
         const uint64_t K2 = 0x00158D000A0B0C33ULL;
         restore_from_blobs_of(K, K2);
         CHECK(holds(K2, 0, 100) && device_shadow_get_attrs(K2, all, 255) == 100,
               "all 100 are saved and come back after a restart");
-        feed(100, 256);
-        CHECK(holds(K, 0, 255) && device_shadow_get_attrs(K, all, 255) == 255, "255 keys: all kept");
+        // W6-T2: z2m's largest definition (Danfoss Icon2) exposes 276 keys; the cap is 320.
+        feed(100, 321);
+        CHECK(holds(K, 0, 320), "320 keys: all kept");
         ShadowAttr o{};
-        CHECK(!device_shadow_get_attr(K, "k255", &o), "the 256th key is dropped (the cap)");
+        CHECK(!device_shadow_get_attr(K, "k320", &o), "the 321st key is dropped (the cap)");
         feed(7, 8);
         CHECK(holds(K, 7, 8), "a known key still updates at the cap");
-        uint8_t cn = 0;
+        CHECK(device_shadow_get_attrs(K, all, 255) == 255, "get_attrs stops at its caller's 255");
+        uint16_t cn = 0;
         ShadowAttr* copy = device_shadow_copy_attrs(K, &cn);
-        CHECK(copy && cn == 255 && keyeq(copy[0].key, "k0") && copy[254].int_val == 254,
-              "copy_attrs hands back all 255, in a buffer of their size");
+        CHECK(copy && cn == 320 && keyeq(copy[0].key, "k0") && copy[319].int_val == 319,
+              "copy_attrs hands back all 320, in a buffer of their size");
         free(copy);
         CHECK(!device_shadow_copy_attrs(0x0DEADULL, &cn) && cn == 0, "copy_attrs of an unknown device: none");
+        device_shadow_flush_now();
+        const std::vector<uint8_t> b320 = raw_blob('a', K);
+        CHECK(!b320.empty() && b320[0] == 3 && (b320[1] | (b320[2] << 8)) == 320,
+              "320 keys: a v3 record with a 16-bit count");
+        const uint64_t K3 = 0x00158D000A0B0C35ULL;
+        restore_from_blobs_of(K, K3);
+        CHECK(holds(K3, 0, 320), "all 320 come back after a restart");
         free(all);
+        device_shadow_remove(K3);
         device_shadow_remove(K);
         device_shadow_remove(K2);
     }

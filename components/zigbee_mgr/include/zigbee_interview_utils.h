@@ -44,5 +44,6 @@ size_t zigbee_copy_text(char* dst, size_t cap, const uint8_t* src, size_t len);
 // ids, which z2m matches whole) is kept whole as herdsman decodes it (UTF-8,
 // each invalid sequence as one U+FFFD): each control character, NUL included,
 // becomes '?', each U+FFFD '~'; the definitions list z2m's ids in that form.
+// So is an id of NUL bytes only (Trust ZYCT-202's 17 NULs: "?????????????????").
 // Any other id: zigbee_copy_text. Returns the length written.
 size_t zigbee_copy_model_id(char* dst, size_t cap, const uint8_t* src, size_t len);

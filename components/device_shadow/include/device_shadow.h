@@ -37,9 +37,10 @@ static_assert(offsetof(ShadowAttr, ts)       == 148);
 
 // Distinct keys one device can hold. The slots grow on demand, 16 at a time,
 // in PSRAM (DeviceShadowEntry::attrs), so a device with a dozen keys pays for
-// 16, not for the cap. 255 keeps every count a uint8_t; of the z2m
-// definitions only Icon2 exposes more (276).
-static constexpr uint8_t DEVICE_SHADOW_ATTR_MAX = 255;
+// 16, not for the cap. z2m's largest definition (Danfoss Icon2) exposes 276
+// keys; 320 leaves room (W6-T2; 255 before). A device of more than 255 keys
+// pays 152 B a key in PSRAM (320: 48.6 KB) and writes a v3 record.
+static constexpr uint16_t DEVICE_SHADOW_ATTR_MAX = 320;
 
 // ── DeviceConfig — per-device middleware configuration ────────────────────
 // Filter arrays are now string-keyed too. Each slot stores a short attribute
@@ -76,8 +77,8 @@ struct DeviceShadowEntry {
     uint64_t      ieee;
     ShadowAttr*   attrs;            // last-known state cache (persisted in NVS); PSRAM,
                                     // attr_cap slots, null until the first key
-    uint8_t       attr_cap;
-    uint8_t       attr_count;
+    uint16_t      attr_cap;
+    uint16_t      attr_count;
     DeviceConfig  config;           // persisted in NVS
     TimerHandle_t debounce_timer;   // runtime-only
     TimerHandle_t occupancy_timer;  // runtime-only, occupancy TTL
@@ -92,7 +93,7 @@ struct DeviceShadowEntry {
     bool          cfg_crc_valid;    // F26: true once cfg_crc reflects a persisted config
     uint32_t      nvs_crc;          // runtime-only: crc32 of the attr blob on flash (PB-02 dedupe)
     bool          nvs_crc_valid;    // runtime-only: nvs_crc is what flash holds
-    uint8_t       nvs_attr_count;   // runtime-only: attr_count when that blob was written
+    uint16_t      nvs_attr_count;   // runtime-only: attr_count when that blob was written
     bool          nvs_hold;         // runtime-only: the saved record did not load (no PSRAM at boot), so it is
                                     // never written until a later load (task_shadow retries) merges it
     bool          attr_overflow_logged; // T27: once-per-device log gate for the
@@ -236,7 +237,7 @@ uint8_t device_shadow_get_attrs(uint64_t ieee,
 // DEVICE_SHADOW_ATTR_MAX x 152 B, so never a stack array); the caller frees it
 // with free(). Null with *count 0 when the device is unknown, holds nothing or
 // memory runs out.
-ShadowAttr* device_shadow_copy_attrs(uint64_t ieee, uint8_t* count);
+ShadowAttr* device_shadow_copy_attrs(uint64_t ieee, uint16_t* count);
 
 // Read ONE attribute by key. Returns true and copies the matching slot into
 // *out when the device exists and holds an attr whose key equals `key`;

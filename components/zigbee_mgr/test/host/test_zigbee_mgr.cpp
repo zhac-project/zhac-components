@@ -972,6 +972,11 @@ int main() {
         const uint8_t nuls[] = {0x00, 0x00, 0x01};
         zigbee_copy_model_id(t, sizeof(t), nuls, sizeof(nuls));
         CHECK(t[0] == '\0', "an id of NUL / control bytes only stays empty");
+        // W6-T2 (ledger 372): Trust ZYCT-202's old firmware reports 17 NUL bytes, which z2m matches whole (its first
+        // zigbeeModel). Kept in the NUL-led form: one '?' per NUL, so a definition can list it.
+        const uint8_t zyct[17] = {};
+        zigbee_copy_model_id(t, sizeof(t), zyct, sizeof(zyct));
+        CHECK(strcmp(t, "?????????????????") == 0, "an all-NUL id (ZYCT-202) is kept as one '?' per NUL");
 
         // A record stored before this fix is cleaned when it is restored.
         pool_clear();

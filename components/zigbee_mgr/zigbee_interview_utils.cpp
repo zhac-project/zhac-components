@@ -120,9 +120,11 @@ size_t zigbee_copy_text(char* dst, size_t cap, const uint8_t* src, size_t len) {
 }
 
 size_t zigbee_copy_model_id(char* dst, size_t cap, const uint8_t* src, size_t len) {
-    bool text_after = false;
+    bool text_after = false, all_nul = true;
     for (size_t i = 1; src && i < len; i++) text_after |= src[i] >= 0x20;
-    if (!src || len == 0 || src[0] != 0x00 || !text_after) return zigbee_copy_text(dst, cap, src, len);
+    for (size_t i = 0; src && i < len; i++) all_nul &= src[i] == 0x00;
+    // An id of NUL bytes only is kept too (Trust ZYCT-202's 17 NULs, z2m's first zigbeeModel for it; W6-T2).
+    if (!src || len == 0 || src[0] != 0x00 || !(text_after || all_nul)) return zigbee_copy_text(dst, cap, src, len);
     if (!dst || cap == 0) return 0;
     size_t o = 0;
     for (size_t i = 0; i < len;) {
