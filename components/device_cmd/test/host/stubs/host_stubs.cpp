@@ -30,6 +30,8 @@ const char* g_state_mode = "xy";
 int g_state_calls = 0;
 int32_t g_ct_sent = -1;
 double g_ct_asked = 0;
+int32_t g_ct_text_sent = -1;
+char g_ct_text_asked[32] = {};
 bool g_state_key = false;
 char g_state_key_asked[32] = {};
 int64_t g_fake_time_us = 0;
@@ -51,7 +53,7 @@ void stub_reset() {
     g_send = StubSend{}; g_shadow = StubShadow{}; g_store = StubStore{};
     g_send_result = true; g_radio_result = true; g_have_backend = false;
     g_colour_light = true; g_state_hex = "#45ff74"; g_state_mode = "xy"; g_state_calls = 0;
-    g_ct_sent = -1; g_ct_asked = 0;
+    g_ct_sent = -1; g_ct_asked = 0; g_ct_text_sent = -1; g_ct_text_asked[0] = '\0';
     g_state_key = false; g_state_key_asked[0] = '\0';
     g_shadow_brightness = -1; g_shadow_state = -1; g_option_ds = 0xFFFF;
 }
@@ -130,6 +132,10 @@ extern "C" bool zhac_adapter_color_state(uint64_t, const char*, const char*, cha
 extern "C" int32_t zhac_adapter_color_temp_sent(uint64_t, const char*, const char*, double mireds) {
     g_ct_asked = mireds;
     return g_ct_sent;
+}
+extern "C" int32_t zhac_adapter_color_temp_text_sent(uint64_t, const char*, const char*, const char* text) {
+    std::snprintf(g_ct_text_asked, sizeof(g_ct_text_asked), "%s", text ? text : "");
+    return g_ct_text_sent;
 }
 extern "C" bool zhac_adapter_key_is_state(uint64_t, const char*, const char*, const char* key) {
     std::snprintf(g_state_key_asked, sizeof(g_state_key_asked), "%s", key ? key : "");

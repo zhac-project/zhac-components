@@ -54,7 +54,7 @@ bool is_hex_colour(const char* s) {
 // of `key` when it is one of them, else nullptr.
 const char* colour_suffix(const char* key) {
     static constexpr const char* kColourKeys[] = {
-        "color_hex", "color_xy", "color_hs", "color_x", "color_y", "hue", "saturation"};
+        "color_hex", "color", "color_xy", "color_hs", "color_x", "color_y", "hue", "saturation"};
     for (const char* base : kColourKeys)
         if (const char* sfx = suffix_of(key, base); is_channel_suffix(sfx)) return sfx;
     return nullptr;
@@ -198,11 +198,18 @@ DevCmdResult device_cmd_set_attr_ex(uint64_t ieee, uint8_t ep, const char* key, 
     // A light's white and colour are mirrored in the shape its next report
     // takes: the mireds it was sent (rounded, clamped to its range) and the
     // colour from the converter's memory, each with the light's colour mode.
+    // A text pick ("warm", "2700K") is the library's to convert (the same conversion that made the frame,
+    // so the presets and the light's range live in one place): the shadow gets the mireds it was sent, or
+    // nothing when the adapter cannot say. Text never goes into the numeric attribute.
     const char* ct_sfx = suffix_of(key, "color_temp");
-    const bool white = is_channel_suffix(ct_sfx) && (v->kind == DEVCMD_INT || v->kind == DEVCMD_FLOAT);
-    const int32_t ct_sent = white ? zhac_adapter_color_temp_sent(ieee_cp, model_cp, manu_cp,
-                                        v->kind == DEVCMD_INT ? static_cast<double>(v->i) : v->f)
-                                  : -1;
+    const bool is_white_key = is_channel_suffix(ct_sfx);
+    const bool white_num = is_white_key && (v->kind == DEVCMD_INT || v->kind == DEVCMD_FLOAT);
+    const bool white_text = is_white_key && v->kind == DEVCMD_STR;
+    const int32_t ct_sent = white_num ? zhac_adapter_color_temp_sent(ieee_cp, model_cp, manu_cp,
+                                            v->kind == DEVCMD_INT ? static_cast<double>(v->i) : v->f)
+                          : white_text ? zhac_adapter_color_temp_text_sent(ieee_cp, model_cp, manu_cp, v->s)
+                                       : -1;
+    const bool white = white_num || (white_text && ct_sent >= 0);
     switch (v->kind) {
         case DEVCMD_BOOL:
             device_shadow_update_optimistic(ieee_cp, key, VAL_BOOL, v->b ? 1 : 0);
@@ -221,10 +228,14 @@ DevCmdResult device_cmd_set_attr_ex(uint64_t ieee, uint8_t ep, const char* key, 
             // keep_time), and created for a setting its definition exposes as
             // state (z2m STATE_SET: convertSet returns it as state), which a
             // Tuya light never reports; other text waits for the device's
-            // report. A colour is mirrored below, as the light will report it.
-            if (!colour_suffix(key))
+            // report. A colour is mirrored below, as the light will report it, and a
+            // white pick as the mireds it was sent.
+            if (white_text) {
+                if (ct_sent >= 0) device_shadow_update_optimistic(ieee_cp, key, VAL_INT, ct_sent);
+            } else if (!colour_suffix(key)) {
                 device_shadow_update_optimistic_text(ieee_cp, key, v->s,
                     zhac_adapter_key_is_state(ieee_cp, model_cp, manu_cp, key));
+            }
             break;
     }
     if (white) mirror_str(ieee_cp, "color_mode", ct_sfx, "color_temp");

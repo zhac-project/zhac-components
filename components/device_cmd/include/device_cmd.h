@@ -21,10 +21,11 @@
 //     enum such as keep_time); other text waits for the device's report. A
 //     light's white and colour are mirrored as its next report will carry
 //     them: color_temp as the integer mireds it was sent (rounded, clamped to
-//     the light's range), plus color_mode = "color_temp"; any colour key
-//     (color_hex, color_xy, color_hs, color_x / color_y, hue, saturation)
-//     also sets color_hex (the colour at full brightness) and color_mode from
-//     the converter's memory;
+//     the light's range; a text pick such as "warm" or "2700K" too, through
+//     the library's own conversion, never stored as text), plus color_mode =
+//     "color_temp"; any colour key (color_hex, color, color_xy, color_hs,
+//     color_x / color_y, hue, saturation) also sets color_hex (the colour at
+//     full brightness) and color_mode from the converter's memory;
 //   * a color_hex that is not "#rrggbb", or is black, is refused as
 //     DEVCMD_BAD_COLOUR before anything is sent or stored;
 //   * a key the hub owns itself (device timers) is taken by the pre-hook

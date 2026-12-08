@@ -2489,17 +2489,29 @@ extern "C" bool zhac_adapter_color_state(uint64_t ieee, const char* model_id,
     return true;
 }
 
-extern "C" int32_t zhac_adapter_color_temp_sent(uint64_t ieee, const char* model_id,
-                                                const char* manufacturer_name, double mireds) {
+// The mireds the shared color_temp converter sends for `v`, -1 when the definition does not write
+// color_temp through it or refuses the value. One place for the number and the text pick.
+static int32_t color_temp_sent_for(uint64_t ieee, const char* model_id, const char* manufacturer_name,
+                                   const zhc::Value& v) {
     const zhc::PreparedDefinition* def = resolve_definition(ieee, model_id, manufacturer_name);
     if (!def || !def->to_zigbee) return -1;
-    for (std::uint8_t i = 0; i < def->to_zigbee_count; ++i) {
-        if (def->to_zigbee[i] != &zhc::generic::kTzColorTemp) continue;
-        // As zhac_adapter_send_float hands it over; an integer is exact either way.
-        zhc::Value v{}; v.type = zhc::ValueType::Float; v.f = static_cast<float>(mireds);
-        return zhc::generic::color_temp_to_send(*def, v);
-    }
+    for (std::uint8_t i = 0; i < def->to_zigbee_count; ++i)
+        if (def->to_zigbee[i] == &zhc::generic::kTzColorTemp) return zhc::generic::color_temp_to_send(*def, v);
     return -1;
+}
+
+extern "C" int32_t zhac_adapter_color_temp_sent(uint64_t ieee, const char* model_id,
+                                                const char* manufacturer_name, double mireds) {
+    // As zhac_adapter_send_float hands it over; an integer is exact either way.
+    zhc::Value v{}; v.type = zhc::ValueType::Float; v.f = static_cast<float>(mireds);
+    return color_temp_sent_for(ieee, model_id, manufacturer_name, v);
+}
+
+extern "C" int32_t zhac_adapter_color_temp_text_sent(uint64_t ieee, const char* model_id,
+                                                     const char* manufacturer_name, const char* text) {
+    if (!text) return -1;
+    zhc::Value v{}; v.type = zhc::ValueType::StringRef; v.str = text;   // as zhac_adapter_send_string
+    return color_temp_sent_for(ieee, model_id, manufacturer_name, v);
 }
 
 extern "C" bool zhac_adapter_key_is_state(uint64_t ieee, const char* model_id,

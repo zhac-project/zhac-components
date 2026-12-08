@@ -347,6 +347,7 @@ extern "C" bool zhac_adapter_color_state(uint64_t, const char*, const char*, cha
     hex[0] = '\0'; *mode = nullptr; return false;
 }
 extern "C" int32_t zhac_adapter_color_temp_sent(uint64_t, const char*, const char*, double) { return -1; }
+extern "C" int32_t zhac_adapter_color_temp_text_sent(uint64_t, const char*, const char*, const char*) { return -1; }
 extern "C" bool zhac_adapter_key_is_state(uint64_t, const char*, const char*, const char*) { return false; }
 
 // ── zhc_adapter / mqtt_gw: sinks ─────────────────────────────────────────

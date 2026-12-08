@@ -179,6 +179,48 @@ int main() {
     arm(); g_send_result = false; v = device_cmd_int(300);
     CHECK(device_cmd_set_attr(IEEE, 0, "color_temp", &v) == DEVCMD_NO_CONVERTER && g_shadow.writes == 0 &&
           g_shadow.str_writes == 0, "refused white pick mirrors no mode");
+    // L1-T2b: `color` ("rgb(r,g,b)" / "#rrggbb") is a colour key like color_hex: the colour and its
+    // mode are mirrored as the light will report them; the picked text is not stored as `color`
+    arm(); v = device_cmd_str("rgb(52, 199, 89)");
+    CHECK(device_cmd_set_attr(IEEE, 0, "color", &v) == DEVCMD_OK && std::strcmp(g_send.kind, "string") == 0 &&
+          std::strcmp(g_send.key, "color") == 0 && std::strcmp(g_send.s, "rgb(52, 199, 89)") == 0,
+          "color rgb() goes to the adapter as a string");
+    CHECK(g_shadow.str_writes == 2 && std::strcmp(g_shadow.str_key[0], "color_hex") == 0 &&
+          std::strcmp(g_shadow.str_val[0], "#45ff74") == 0 && std::strcmp(g_shadow.str_key[1], "color_mode") == 0 &&
+          std::strcmp(g_shadow.str_val[1], "xy") == 0 && g_shadow.text_writes == 0 && g_shadow.writes == 0,
+          "color rgb(): color_hex and color_mode mirrored, no text under `color`");
+    arm(); v = device_cmd_str("#34C759");
+    CHECK(device_cmd_set_attr(IEEE, 0, "color_l2", &v) == DEVCMD_OK &&
+          std::strcmp(g_shadow.str_key[0], "color_hex_l2") == 0 && std::strcmp(g_shadow.str_key[1], "color_mode_l2") == 0,
+          "color on a channel mirrors that channel's colour and mode");
+    arm(); g_send_result = false; v = device_cmd_str("rgb(52,199,89)");
+    CHECK(device_cmd_set_attr(IEEE, 0, "color", &v) == DEVCMD_NO_CONVERTER && g_shadow.str_writes == 0 &&
+          g_state_calls == 0, "a refused color mirrors nothing");
+    // a text white pick ("warm", "2700K"): the mireds the light was sent (the adapter's answer: the library's
+    // own conversion, clamped to the light's range) as an integer, with color_mode = color_temp
+    arm(); g_ct_text_sent = 370; g_state_key = true; v = device_cmd_str("warm");
+    CHECK(device_cmd_set_attr(IEEE, 0, "color_temp", &v) == DEVCMD_OK && std::strcmp(g_send.kind, "string") == 0 &&
+          std::strcmp(g_ct_text_asked, "warm") == 0, "color_temp warm: the adapter is asked for the mireds it sent");
+    CHECK(g_shadow.writes == 1 && std::strcmp(g_shadow.key, "color_temp") == 0 && g_shadow.vt == VAL_INT &&
+          g_shadow.val == 370 && g_shadow.text_writes == 0 && g_shadow.str_writes == 1 &&
+          std::strcmp(g_shadow.str_key[0], "color_mode") == 0 && std::strcmp(g_shadow.str_val[0], "color_temp") == 0,
+          "color_temp warm on a 160-370 light: 370 mireds (an integer, never the text) and color_mode color_temp");
+    arm(); g_ct_text_sent = 370; v = device_cmd_str("2700K");
+    CHECK(device_cmd_set_attr(IEEE, 0, "color_temp_l2", &v) == DEVCMD_OK && g_shadow.vt == VAL_INT && g_shadow.val == 370 &&
+          std::strcmp(g_shadow.key, "color_temp_l2") == 0 && std::strcmp(g_shadow.str_key[0], "color_mode_l2") == 0 &&
+          std::strcmp(g_ct_text_asked, "2700K") == 0, "Kelvin text on a channel: its integer mireds and its mode");
+    // the adapter cannot say (not the shared converter) or the text is no white: no text under a numeric
+    // key, no mode; the light's own report follows
+    arm(); g_state_key = true; v = device_cmd_str("warm");
+    CHECK(device_cmd_set_attr(IEEE, 0, "color_temp", &v) == DEVCMD_OK && g_shadow.writes == 0 &&
+          g_shadow.text_writes == 0 && g_shadow.str_writes == 0, "no mireds known: nothing stored, no text");
+    arm(); g_send_result = false; g_ct_text_sent = 370; v = device_cmd_str("warm");
+    CHECK(device_cmd_set_attr(IEEE, 0, "color_temp", &v) == DEVCMD_NO_CONVERTER && g_shadow.writes == 0 &&
+          g_shadow.str_writes == 0, "a refused text white pick mirrors nothing");
+    // color_temp_startup text is a setting, not the light's white: left to the text path as before
+    arm(); g_ct_text_sent = 370; g_state_key = true; v = device_cmd_str("previous");
+    CHECK(device_cmd_set_attr(IEEE, 0, "color_temp_startup", &v) == DEVCMD_OK && g_shadow.writes == 0 &&
+          g_shadow.str_writes == 0 && g_ct_text_asked[0] == '\0', "color_temp_startup text is no white pick");
     // every other way a colour can be malformed: short, long, non-hex digit, no '#', bare '#', not text, suffixed key
     arm();
     {

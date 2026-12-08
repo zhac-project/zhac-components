@@ -452,7 +452,7 @@ bool zhac_adapter_send_number(uint64_t ieee,
                                const char* key, double value,
                                uint16_t transition_ds);
 
-// After a colour write (color_hex, color_xy, color_hs, color_x / color_y,
+// After a colour write (color_hex, color, color_xy, color_hs, color_x / color_y,
 // hue, saturation): the light's colour as the hub will publish it, from the
 // shared converter's colour memory, which the write has just updated. `hex`
 // (8 bytes) gets "#rrggbb", or "" when no whole colour is known; `*mode`
@@ -472,6 +472,13 @@ int32_t zhac_adapter_color_temp_sent(uint64_t ieee,
                                      const char* model_id,
                                      const char* manufacturer_name,
                                      double mireds);
+// The same for a text pick ("2700K", "warm", "coolest", ...): the mireds the library's own conversion
+// sends, clamped to the light's range, so the hub shows 370 for "warm" on a 160-370 light. -1 when the
+// definition does not write color_temp through the shared converter, or the text is no white.
+int32_t zhac_adapter_color_temp_text_sent(uint64_t ieee,
+                                          const char* model_id,
+                                          const char* manufacturer_name,
+                                          const char* text);
 
 // True when the device's definition exposes `key` with a state (z2m STATE or
 // STATE_SET): the value is shown as the device's state, not as a write-only

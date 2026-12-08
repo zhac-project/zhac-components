@@ -33,6 +33,9 @@ extern bool g_colour_light; extern const char* g_state_hex; extern const char* g
 extern int g_state_calls;
 // What zhac_adapter_color_temp_sent answers (-1 by default: not the shared converter) and was asked.
 extern int32_t g_ct_sent; extern double g_ct_asked;
+// The same for a text white pick ("warm", "2700K"): zhac_adapter_color_temp_text_sent answers g_ct_text_sent
+// (-1 by default) and records the text it was asked about.
+extern int32_t g_ct_text_sent; extern char g_ct_text_asked[32];
 // What zhac_adapter_key_is_state answers (false by default) and the key it was asked about.
 extern bool g_state_key; extern char g_state_key_asked[32];
 // What the shadow holds for the step mirror (device_shadow_get_attr): brightness as VAL_INT,
