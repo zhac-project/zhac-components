@@ -616,7 +616,7 @@ bool device_shadow_text_put(uint64_t ieee, const char* key, const char* text, si
     if (!key || !text || !slot || len >= ZHAC_TEXT_MAX) return false;
     // A short text that starts with a mark byte (a set-path text cannot be told from a marker otherwise, review M7)
     // goes to the table like a long one.
-    if (len < ATTR_STR_MAX && !json && text[0] != kZclLongMark && text[0] != kZclJsonMark) {
+    if (len < ATTR_STR_MAX && !json && !(len && (text[0] == kZclLongMark || text[0] == kZclJsonMark))) {
         memcpy(slot, text, len);
         slot[len] = '\0';
         if (s_long && s_mutex) {
@@ -800,6 +800,7 @@ static void publish_staged(EventType type = EventType::ZCL_ATTR) {
         payload->cluster  = a.cluster;
         payload->attr_id  = a.attr_id;
         payload->more     = i + 1 < s_staged.count;   // the report's last attr: 0
+        payload->hop      = a.hop;
         // memcpy + explicit NUL avoids the -Wstringop-truncation noise
         // -O2 emits when strncpy's dest size equals the source's worst-
         // case length (the next-line NUL keeps it correct, but gcc's
@@ -1626,6 +1627,33 @@ void device_shadow_update_optimistic(uint64_t ieee, const char* key,
     xSemaphoreGive(s_mutex);
     if (staged) publish_staged(EventType::SHADOW_OPTIMISTIC);
     xSemaphoreGive(s_emit_mutex);
+}
+
+bool device_shadow_keep(uint64_t ieee, const ZclAttribute* a) {
+    if (!a || !s_mutex) return false;
+    xSemaphoreTake(s_emit_mutex, portMAX_DELAY);
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    DeviceShadowEntry* e = find_entry(ieee);
+    bool staged = false;
+    if (e) {
+        bool same = false;
+        for (uint8_t j = 0; j < e->attr_count; j++) {
+            const ShadowAttr& c = e->attrs[j];
+            if (strncmp(c.key, a->key, ATTR_KEY_MAX) != 0) continue;
+            same = c.val_type == a->val_type &&
+                   (a->val_type == VAL_STR ? strncmp(c.str_val, a->str_val, ATTR_STR_MAX) == 0 : c.int_val == a->int_val);
+            break;
+        }
+        if (!same) {
+            upsert_cache(e, a, 1);
+            stage_attrs(e, a, 1);
+            staged = true;
+        }
+    }
+    xSemaphoreGive(s_mutex);
+    if (staged) publish_staged(EventType::ZCL_ATTR);
+    xSemaphoreGive(s_emit_mutex);
+    return staged;
 }
 
 // The string twin of the above: same lock order (s_emit_mutex outermost, held

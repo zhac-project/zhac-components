@@ -1854,6 +1854,45 @@ int main() {
               "a JSON text, even a short one, is kept in the table and read back as JSON");
     }
 
+    // ── G31 keep: a state-only write is a confirmed state change (C10 fix round 2) ──
+    // ZCL_ATTR (rules see it) with the rule hop it came from, past the pipeline's throttle and filter (the value is
+    // final, nothing will report it again), and nothing at all when the shadow already holds that value (a rule that
+    // writes what triggered it stops there).
+    {
+        printf("\nG31 keep\n");
+        const uint64_t K = 0x00158D000A0B0C50ULL;
+        DeviceConfig c{};
+        c.throttle_ms    = 60000;
+        c.filtered_count = 1;
+        snprintf(c.filtered[0], sizeof(c.filtered[0]), "%s", "sensor_mode");
+        device_shadow_set_config(K, &c);
+        ZclAttribute warm{};
+        zcl_attr_set_int(&warm, "battery", 90, VAL_INT);
+        device_shadow_process_ieee(K, &warm, 1);   // takes the throttle window
+        ZclAttrEvent got{};
+        int zcl = 0, opt = 0;
+        auto noop = [](const Event&) {};
+        EventSubHandle hz = event_bus_subscribe(EventType::ZCL_ATTR, noop,
+            [&](const Event& e) { zcl++; got = *reinterpret_cast<const ZclAttrEvent*>(e.data); return false; });
+        EventSubHandle ho = event_bus_subscribe(EventType::SHADOW_OPTIMISTIC, noop,
+            [&](const Event&) { opt++; return false; });
+        ZclAttribute a{};
+        zcl_attr_set_str(&a, "sensor_mode", "contact");
+        a.hop = 3;
+        CHECK(device_shadow_keep(K, &a) && zcl == 1 && opt == 0 && got.hop == 3 && strcmp(got.key, "sensor_mode") == 0,
+              "a kept value: one ZCL_ATTR with its hop, no optimistic event");
+        ShadowAttr o{};
+        CHECK(device_shadow_get_attr(K, "sensor_mode", &o) && strcmp(o.str_val, "contact") == 0,
+              "  kept past the throttle window and the filter list");
+        CHECK(!device_shadow_keep(K, &a) && zcl == 1, "the same value again: nothing, no event (no loop)");
+        zcl_attr_set_str(&a, "sensor_mode", "window");
+        CHECK(device_shadow_keep(K, &a) && zcl == 2, "another value: kept and published");
+        CHECK(!device_shadow_keep(0x0DEADULL, &a) && zcl == 2, "an unknown device: nothing");
+        event_bus_unsubscribe(hz);
+        event_bus_unsubscribe(ho);
+        device_shadow_remove(K);
+    }
+
     printf("\n%s — %d failure(s)\n", s_failures ? "FAILED" : "ALL PASS", s_failures);
     return s_failures ? 1 : 0;
 }

@@ -403,6 +403,16 @@ int main() {
         arm(); v = device_cmd_int(1);
         CHECK(device_cmd_set_attr(IEEE, 0, "linkage", &v) == DEVCMD_OK && g_shadow.kept == 0 && g_shadow.writes == 1,
               "a write with a frame stays optimistic");
+        // Fix round 2 (N2): the rule hop a kept write comes from travels with it (device_cmd_set_hop, set by the rule
+        // engine around its actions), so the rule engine can cut a loop of state-only writes.
+        arm(); g_kept = true; v = device_cmd_int(2);
+        device_cmd_set_hop(3);
+        CHECK(device_cmd_set_attr(IEEE, 0, "linkage", &v) == DEVCMD_OK && g_shadow.kept_hop == 3,
+              "a kept write carries the hop of the rule that made it");
+        device_cmd_set_hop(0);
+        arm(); g_kept = true;
+        CHECK(device_cmd_set_attr(IEEE, 0, "linkage", &v) == DEVCMD_OK && g_shadow.kept_hop == 0,
+              "  0 from any other caller");
     }
 
     // JSON values, as the transports receive them

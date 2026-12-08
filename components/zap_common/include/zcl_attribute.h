@@ -64,7 +64,7 @@ static constexpr char        kZclJsonMark  = '\x1D';
 struct __attribute__((packed)) ZclAttribute {
     char     key[ATTR_KEY_MAX];   // 0-47   null-terminated
     uint8_t  val_type;            // 48     ValType
-    uint8_t  _pad;                // 49
+    uint8_t  hop;                 // 49     rule hops behind a state-only write (C10 fix round 2); 0 = a report
     uint16_t cluster;             // 50-51  origin cluster (0 if synthetic)
     uint16_t attr_id;             // 52-53  origin attr id (0 if synthetic)
     uint16_t _pad2;               // 54-55

@@ -14,7 +14,7 @@ struct StubShadow {
     int str_writes = 0; char str_key[4][32] = {}; char str_val[4][48] = {};
     int text_writes = 0; char text_key[32] = {}; char text_val[32] = {}; bool text_create = false;
     // a state-only write kept as a confirmed state change (device_shadow_process_ieee), C10 fix round 1
-    int kept = 0; char kept_key[48] = {}; uint8_t kept_vt = 0; int32_t kept_val = 0; char kept_str[100] = {};
+    int kept = 0; char kept_key[48] = {}; uint8_t kept_vt = 0; uint8_t kept_hop = 0; int32_t kept_val = 0; char kept_str[100] = {};
     // every device_shadow_update_optimistic call in order (the first four)
     char log_key[4][32] = {}; uint8_t log_vt[4] = {}; int32_t log_val[4] = {};
 };

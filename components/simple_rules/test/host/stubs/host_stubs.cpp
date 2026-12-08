@@ -354,26 +354,43 @@ extern "C" bool zhac_adapter_key_is_state(uint64_t, const char*, const char*, co
 // stub_adapter_kept_next(true); device_cmd then keeps the value through device_shadow_process_ieee,
 // which publishes it as ZCL_ATTR as the real shadow does.
 #include "event_bus.h"
-static bool s_kept_next = false;
+static bool s_kept_next = false, s_kept_always = false;
+static int  s_keeps = 0;   // values device_shadow_keep published
 void stub_adapter_kept_next(bool k) { s_kept_next = k; }
-extern "C" bool zhac_adapter_last_send_kept(void) { const bool k = s_kept_next; s_kept_next = false; return k; }
+void stub_adapter_kept_always(bool k) { s_kept_always = k; }
+int  stub_keeps(void) { return s_keeps; }
+extern "C" bool zhac_adapter_last_send_kept(void) {
+    const bool k = s_kept_next || s_kept_always;
+    s_kept_next = false;
+    return k;
+}
 bool device_shadow_text_put(uint64_t, const char*, const char* text, size_t len, char* slot, bool) {
     if (len >= ATTR_STR_MAX) return false;
     memcpy(slot, text, len);
     slot[len] = '\0';
     return true;
 }
-void device_shadow_process_ieee(uint64_t ieee, const ZclAttribute* a, uint8_t n) {
-    for (uint8_t i = 0; i < n; i++) {
-        Event ev{};
-        ev.type = EventType::ZCL_ATTR;
-        auto& ze = *reinterpret_cast<ZclAttrEvent*>(ev.data);
-        ze.ieee = ieee;
-        ze.val_type = a[i].val_type;
-        memcpy(ze.key, a[i].key, ATTR_KEY_MAX);
-        memcpy(ze.str_val, a[i].str_val, ATTR_STR_MAX);
-        event_bus_publish(ev);
-    }
+// As the real one: nothing when the shadow already holds the value, else stored and published as ZCL_ATTR with
+// its hop.
+void stub_shadow_set(uint64_t ieee, const char* key, uint8_t vt, int32_t iv, const char* sv);
+bool device_shadow_get_attr(uint64_t ieee, const char* key, ShadowAttr* out);
+bool device_shadow_keep(uint64_t ieee, const ZclAttribute* a) {
+    ShadowAttr cur{};
+    if (device_shadow_get_attr(ieee, a->key, &cur) && cur.val_type == a->val_type &&
+        (a->val_type == VAL_STR ? strncmp(cur.str_val, a->str_val, ATTR_STR_MAX) == 0 : cur.int_val == a->int_val))
+        return false;
+    stub_shadow_set(ieee, a->key, a->val_type, a->int_val, a->str_val);
+    s_keeps++;
+    Event ev{};
+    ev.type = EventType::ZCL_ATTR;
+    auto& ze = *reinterpret_cast<ZclAttrEvent*>(ev.data);
+    ze.ieee = ieee;
+    ze.val_type = a->val_type;
+    ze.hop = a->hop;
+    memcpy(ze.key, a->key, ATTR_KEY_MAX);
+    memcpy(ze.str_val, a->str_val, ATTR_STR_MAX);
+    event_bus_publish(ev);
+    return true;
 }
 
 // ── zhc_adapter / mqtt_gw: sinks ─────────────────────────────────────────

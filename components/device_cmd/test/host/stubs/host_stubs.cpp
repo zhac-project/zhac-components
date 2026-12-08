@@ -57,13 +57,12 @@ bool device_shadow_text_put(uint64_t, const char*, const char* text, size_t len,
     else std::snprintf(slot, ATTR_STR_MAX, "%c%08x", kZclLongMark, 0xabcdef01u);
     return true;
 }
-void device_shadow_process_ieee(uint64_t ieee, const ZclAttribute* a, uint8_t n) {
-    for (uint8_t i = 0; i < n; i++) {
-        g_shadow.kept++; g_shadow.ieee = ieee; g_shadow.kept_vt = a[i].val_type;
-        std::snprintf(g_shadow.kept_key, sizeof(g_shadow.kept_key), "%s", a[i].key);
-        if (a[i].val_type == VAL_STR) std::snprintf(g_shadow.kept_str, sizeof(g_shadow.kept_str), "%s", a[i].str_val);
-        else g_shadow.kept_val = a[i].int_val;
-    }
+bool device_shadow_keep(uint64_t ieee, const ZclAttribute* a) {
+    g_shadow.kept++; g_shadow.ieee = ieee; g_shadow.kept_vt = a->val_type; g_shadow.kept_hop = a->hop;
+    std::snprintf(g_shadow.kept_key, sizeof(g_shadow.kept_key), "%s", a->key);
+    if (a->val_type == VAL_STR) std::snprintf(g_shadow.kept_str, sizeof(g_shadow.kept_str), "%s", a->str_val);
+    else g_shadow.kept_val = a->int_val;
+    return true;
 }
 void stub_reset() {
     g_kept = false;

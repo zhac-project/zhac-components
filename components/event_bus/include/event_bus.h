@@ -66,7 +66,10 @@ struct __attribute__((packed)) ZclAttrEvent {
     };
     uint8_t  more;               // 160  1: more attrs of the same report follow (device_shadow);
                                  //      0: the last or only one -- a per-report consumer acts on it
-    uint8_t  _pad[7];            // 161-167 (fills Event::data)
+    uint8_t  hop;                // 161  rule hops behind it: a state-only write a rule made (device_shadow_keep,
+                                 //      C10 fix round 2); 0 for a device's report. The rule engine stops at its
+                                 //      MAX_EVENT_HOPS, as for its own events
+    uint8_t  _pad[6];            // 162-167 (fills Event::data)
 };
 static_assert(sizeof(ZclAttrEvent) == 168);
 

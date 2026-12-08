@@ -1075,6 +1075,16 @@ int main() {
                   device_shadow_get_attr(kFp, "native_zones", &a) && device_shadow_text(kFp, "native_zones", a.str_val, &tp) &&
                   !tp.json,
               "  an unmarked text is not JSON");
+        // Fix round 2 (N1): any device can send the mark. A forged one with JSON that decodes to a control byte is
+        // kept as the device sent it (escapes intact, raw control bytes still made '?'); the publishers then show it
+        // as text (json_text.h, wired host suites device_get / mqtt_state).
+        const std::string forged = std::string(1, kZclJsonMark) + "[\"a\\u0001b\"]\x01";
+        g_stub_shadow_fn(kFp, "forged", 5 /*String*/, 0, 0, 0.0f, false, forged.c_str());
+        g_stub_shadow_fn(kFp, nullptr, ZHAC_SHADOW_KIND_REPORT_END, 0, 0, 0.0f, false, nullptr);
+        ShadowText tf;
+        CHECK(device_shadow_get_attr(kFp, "forged", &a) && device_shadow_text(kFp, "forged", a.str_val, &tf) && tf.json &&
+                  std::string(tf.s) == "[\"a\\u0001b\"]?",
+              "a forged mark from a radio frame: kept as sent, its raw control byte made '?'");
         pool_clear();
     }
 

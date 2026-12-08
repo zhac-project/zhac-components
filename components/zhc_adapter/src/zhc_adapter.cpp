@@ -2528,16 +2528,16 @@ void wake_task(void*) {
     }
 }
 
+// Was this task's last send a state-only write (zhac_adapter_last_send_kept). Per task: device_cmd asks right after
+// its own send, while another task may be sending (device_timer.cpp's t_own is the same pattern).
+thread_local bool t_send_kept = false;
+
 // An encoded write on its way: numbered (a Tuya command), logged, sent, held for a device that sleeps, read back
 // when the converter asked. A converter that took the value and wrote no frame (frame_size 0) is done here: z2m
 // keeps such a setting in the device's state only and sends nothing (MakeDIY MD-GATE sensor_mode, TRV-ZBT linkage
 // ON, TP-WGZBA temporary-mode values while it is off). The write path's context has no configure hooks, so a
 // converter cannot send frames of its own here. A success: zhac_adapter_last_send_kept() says so, and device_cmd
 // keeps the value as a confirmed state change (round 2026-12-07 C10, state-only writes; fix round 1 M1).
-// Was this task's last send a state-only write (zhac_adapter_last_send_kept). Per task: device_cmd asks right after
-// its own send, while another task may be sending (device_timer.cpp's t_own is the same pattern).
-thread_local bool t_send_kept = false;
-
 bool send_encoded(uint64_t ieee, const char* key, const zhc::Value& value, uint16_t nwk, uint8_t target_ep,
                   const zhc::TzDispatchResult& r, std::uint8_t* frame) {
     // A Tuya dataRequest / sendData carries its own 2-byte sequence after the

@@ -175,7 +175,7 @@ static int l_zhac_sleep(lua_State* L) {
     return lua_yield(L, 0);
 }
 
-// ── zhac.set_attr(ieee_hex, key, value) → bool ────────────────────────
+// ── zhac.set_attr(ieee_hex, key, value) → bool [, reason when false] ──
 // bool / integer / decimal / string, through device_cmd.
 static int l_zhac_set_attr(lua_State* L) {
     const char* ieee_s = luaL_checkstring(L, 1);
@@ -198,8 +198,11 @@ static int l_zhac_set_attr(lua_State* L) {
     else return luaL_error(L, "zhac.set_attr: value must be bool/number/string");
     const DevCmdResult r = device_cmd_set_attr(ieee, 0, key, &val);
     if (r == DEVCMD_NOT_FOUND) ESP_LOGW(TAG, "set_attr: device 0x%016" PRIx64 " not in pool", ieee);
+    else if (r != DEVCMD_OK) ESP_LOGW(TAG, "set_attr: 0x%016" PRIx64 " %s: %s", ieee, key, device_cmd_result_str(r));
     lua_pushboolean(L, r == DEVCMD_OK);
-    return 1;
+    if (r == DEVCMD_OK) return 1;
+    lua_pushstring(L, device_cmd_result_str(r));   // false, and why (C10 fix round 2)
+    return 2;
 }
 
 // ── zhac.get_attr(ieee_hex, key) → int|string|bool|nil ───────────────

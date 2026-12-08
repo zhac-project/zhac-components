@@ -107,8 +107,11 @@ void mirror_brightness_step(uint64_t ieee, bool onoff, int64_t delta) {
     device_shadow_update_optimistic(ieee, "brightness", VAL_INT, static_cast<int32_t>(level));
     if (onoff) device_shadow_update_optimistic(ieee, "state", VAL_BOOL, level != 0 ? 1 : 0);
 }
+// The rule hop the next kept write on this task carries (device_cmd_set_hop).
+thread_local uint8_t t_hop = 0;
+
 // A state-only write as a confirmed state change: bool, integer ("state" as a bool), decimal x100, or text (a long
-// one through the long-text table).
+// one through the long-text table). device_shadow_keep: past the pipeline, nothing when the value is already held.
 void keep_value(uint64_t ieee, const char* key, const DevCmdValue* v) {
     ZclAttribute a{};
     switch (v->kind) {
@@ -122,9 +125,12 @@ void keep_value(uint64_t ieee, const char* key, const DevCmdValue* v) {
             if (!device_shadow_text_put(ieee, key, v->s, std::strlen(v->s), a.str_val)) return;
             break;
     }
-    device_shadow_process_ieee(ieee, &a, 1);
+    a.hop = t_hop;
+    device_shadow_keep(ieee, &a);
 }
 }  // namespace
+
+void device_cmd_set_hop(uint8_t hop) { t_hop = hop; }
 
 static device_cmd_local_fn s_local = nullptr;
 void device_cmd_set_local_handler(device_cmd_local_fn fn) { s_local = fn; }

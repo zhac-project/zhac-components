@@ -31,8 +31,10 @@
 //     more than 1023 bytes;
 //   * a write the adapter kept without a frame (a state-only setting,
 //     zhac_adapter_last_send_kept) is a confirmed state change: the shadow takes
-//     it the way a device report goes (device_shadow_process_ieee), so rules and
-//     Lua see it, text included, whether or not the device ever reported the key;
+//     it as ZCL_ATTR (device_shadow_keep), so rules and Lua see it, text included,
+//     whether or not the device ever reported the key -- past the device's
+//     filter / throttle / debounce options, and not at all when the shadow
+//     already holds that value; it carries the rule hop set by device_cmd_set_hop;
 //   * a color_hex that is not "#rrggbb", or is black, is refused as
 //     DEVCMD_BAD_COLOUR before anything is sent or stored;
 //   * a key the hub owns itself (device timers) is taken by the pre-hook
@@ -84,6 +86,12 @@ typedef enum {
 
 // The words every transport answers with. Stable: the web UI and the docs use them.
 const char* device_cmd_result_str(DevCmdResult r);
+
+// The rule hop the next state-only writes on this task carry (C10 fix round 2):
+// the rule engine sets its triggering event's hop + 1 around a rule's actions
+// and 0 after, so a chain of rules writing state-only keys back and forth stops
+// at its MAX_EVENT_HOPS. Per task (thread_local). Others leave it 0.
+void device_cmd_set_hop(uint8_t hop);
 
 // `ep` 0 = the device's first endpoint (its default).
 // = device_cmd_set_attr_ex(..., -1): a light fades by its device option (rules,

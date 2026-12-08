@@ -32,6 +32,8 @@ extern uint8_t     stub_shadow_opt_vt(void);
 extern int32_t     stub_shadow_opt_val(void);
 extern void        stub_adapter_send_set_result(bool r);
 extern void        stub_adapter_kept_next(bool k);
+extern void        stub_adapter_kept_always(bool k);
+extern int         stub_keeps(void);
 extern const char* stub_adapter_last_str_key(void);
 extern const char* stub_adapter_last_str(void);
 extern int         stub_adapter_str_sends(void);
@@ -257,6 +259,33 @@ int main() {
     drain();
     CHECK(stub_shadow_opt_count() == 1 && strcmp(stub_shadow_opt_key(), "state") == 0,
           "the kept linkage=1 fires the rule on linkage (it reached the rules as ZCL_ATTR)");
+
+    // ── C10 fix round 2 (N2): state-only writes cannot loop. A rule that writes what triggered it stops at the
+    //    shadow (same value: no event); two rules that write a key back and forth stop at MAX_EVENT_HOPS (8), as
+    //    the engine's own event chains do. A real device's write is paced by the radio and its report has hop 0.
+    stub_adapter_kept_always(true);
+    {
+        const int before = stub_keeps();
+        CHECK(simple_rules_add("r_self", "ON lamp#mode9=1 DO zigbee.set lamp mode9 1 ENDON", &id),
+              "install a rule that writes what triggered it");
+        publish_attr("mode9", VAL_INT, 1);
+        int passes = 0;
+        while (passes < 64 && event_bus_drain(EventType::ZCL_ATTR, 0) > 0) passes++;
+        CHECK(passes < 64 && stub_keeps() - before == 1, "  it keeps the value once and stops (no event for the same value)");
+    }
+    {
+        const int before = stub_keeps();
+        CHECK(simple_rules_add("r_ping", "ON lamp#flip=1 DO zigbee.set lamp flip 2 ENDON", &id) &&
+                  simple_rules_add("r_pong", "ON lamp#flip=2 DO zigbee.set lamp flip 1 ENDON", &id),
+              "install two rules that write a state-only key back and forth");
+        publish_attr("flip", VAL_INT, 1);
+        int passes = 0;
+        while (passes < 64 && event_bus_drain(EventType::ZCL_ATTR, 0) > 0) passes++;
+        const int n = stub_keeps() - before;
+        printf("  flip: %d kept writes, %d drain passes\n", n, passes);
+        CHECK(passes < 64 && n >= 2 && n <= 8, "  the chain is cut at MAX_EVENT_HOPS");
+    }
+    stub_adapter_kept_always(false);
 
     // ── failed send → NO shadow write (never lie about a command that
     //    didn't go out) ───────────────────────────────────────────────────

@@ -519,6 +519,20 @@ static const char* verb(ActionType t) {
 // index of the first that failed (it logged why, except a publish MQTT refused).
 static uint8_t execute_rule(const ParsedRule& rule, const char* event_val,
                             const Event* ev) {
+    // A ZCL_ATTR a rule's state-only write made carries the hops behind it (device_shadow_keep): a chain of rules
+    // writing state-only keys back and forth -- nothing on air paces it -- is cut at MAX_EVENT_HOPS, as the EVENT
+    // chains below; the writes these actions keep carry hop + 1 (C10 fix round 2). A device's own report is hop 0;
+    // a loop through a real device is paced by the radio, as before.
+    const uint8_t src_hop = (ev && ev->type == EventType::ZCL_ATTR)
+                                ? reinterpret_cast<const ZclAttrEvent*>(ev->data)->hop : 0;
+    if (src_hop >= MAX_EVENT_HOPS) {
+        ESP_LOGW(TAG, "rule %u: state-only write loop cut at hop %u", rule.rule_id, src_hop);
+        return 1;
+    }
+    struct Hop {
+        explicit Hop(uint8_t h) { device_cmd_set_hop(h); }
+        ~Hop() { device_cmd_set_hop(0); }
+    } hop(static_cast<uint8_t>(src_hop + 1));
     uint8_t failed = 0;
     for (uint8_t i = 0; i < rule.action_count; i++) {
         const RuleAction& a = rule.actions[i];

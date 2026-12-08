@@ -164,6 +164,14 @@ void device_shadow_process_ieee(uint64_t ieee, const ZclAttribute* attrs, uint8_
 void device_shadow_update_optimistic(uint64_t ieee, const char* key,
                                      uint8_t val_type, int32_t int_val);
 
+// A state-only write (the converter kept the value, nothing went on air; C10 fix
+// rounds 1-2): final, not optimistic. Stored and published as ZCL_ATTR (rules and
+// Lua see it) with a->hop, the rule hops behind it, past the pipeline's filter,
+// throttle and debounce (nothing will report it again). Nothing at all when the
+// shadow already holds that value, so a rule that writes what triggered it stops
+// there. False then, or for an unknown device (find-only, as the optimistic writes).
+bool device_shadow_keep(uint64_t ieee, const ZclAttribute* a);
+
 // The string twin of device_shadow_update_optimistic (a colour "#rrggbb", a
 // colour mode): stores VAL_STR and emits SHADOW_OPTIMISTIC. The caller
 // validates the text (the push path does not re-check UTF-8).
