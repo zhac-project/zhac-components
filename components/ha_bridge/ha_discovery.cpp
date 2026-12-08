@@ -771,6 +771,111 @@ int config_topic(char* out, size_t cap, const char* prefix, const char* componen
     return (n < 0 || static_cast<size_t>(n) >= cap) ? -1 : n;
 }
 
+namespace {
+
+template <class Fn> void each_line(const char* list, Fn fn) {   // fn(line, length without the '\n')
+    for (const char* p = list; *p;) {
+        const char* nl = strchr(p, '\n');
+        const size_t n = nl ? static_cast<size_t>(nl - p) : strlen(p);
+        fn(p, n);
+        if (!nl) break;
+        p = nl + 1;
+    }
+}
+
+// ponytail: linear scans, a few hundred lines a device at most; a sorted list if one ever holds thousands.
+bool list_has(const char* list, const char* line, size_t n) {
+    bool found = false;
+    each_line(list, [&](const char* l, size_t len) { found = found || (len == n && memcmp(l, line, n) == 0); });
+    return found;
+}
+
+bool list_put(char* list, size_t cap, const char* line, size_t n) {
+    if (list_has(list, line, n)) return true;
+    const size_t len = strlen(list);
+    if (len + n + 2 > cap) return false;
+    memcpy(list + len, line, n);
+    list[len + n]     = '\n';
+    list[len + n + 1] = '\0';
+    return true;
+}
+
+}  // namespace
+
+bool list_add(char* list, size_t cap, const char* topic) {
+    const char* comp = strchr(topic, '/');                   // <prefix>/<component>/zhac_<16 hex>_<key>/config
+    const char* obj  = comp ? strchr(comp + 1, '/') : nullptr;
+    const size_t tl  = strlen(topic);
+    if (!obj || tl < 7 || strcmp(topic + tl - 7, "/config") != 0) return false;
+    comp++;
+    obj++;
+    const char* end = topic + tl - 7;
+    if (end - obj <= 22 || strncmp(obj, "zhac_", 5) != 0 || obj[21] != '_') return false;
+    char line[160];
+    const int n = snprintf(line, sizeof(line), "%.*s/%.*s", static_cast<int>(obj - 1 - comp), comp,
+                           static_cast<int>(end - obj - 22), obj + 22);
+    return n > 0 && static_cast<size_t>(n) < sizeof(line) && list_put(list, cap, line, n);
+}
+
+int list_topic(char* out, size_t cap, const char* prefix, uint64_t ieee, const char* line) {
+    const char* nl    = strchr(line, '\n');
+    const char* end   = nl ? nl : line + strlen(line);
+    const char* slash = static_cast<const char*>(memchr(line, '/', end - line));
+    if (!slash || slash == line || slash + 1 == end) return -1;
+    const int n = snprintf(out, cap, "%s/%.*s/zhac_%016" PRIx64 "_%.*s/config", prefix,
+                           static_cast<int>(slash - line), line, ieee, static_cast<int>(end - slash - 1), slash + 1);
+    return (n < 0 || static_cast<size_t>(n) >= cap) ? -1 : n;
+}
+
+bool list_stale(const char* before, const char* now, char* out, size_t cap) {
+    out[0] = '\0';
+    bool ok = true;
+    each_line(before, [&](const char* l, size_t n) {
+        if (n && !list_has(now, l, n)) ok = list_put(out, cap, l, n) && ok;
+    });
+    return ok;
+}
+
+bool list_retired(const char* now, char* out, size_t cap) {
+    out[0] = '\0';
+    bool ok = true;
+    each_line(now, [&](const char* l, size_t n) {
+        const char* slash = static_cast<const char*>(memchr(l, '/', n));
+        char comp[24], key[128];
+        if (!slash) return;
+        const size_t cl = static_cast<size_t>(slash - l), kl = n - cl - 1;
+        if (cl >= sizeof(comp) || kl >= sizeof(key)) return;
+        memcpy(comp, l, cl);
+        comp[cl] = '\0';
+        memcpy(key, slash + 1, kl);
+        key[kl] = '\0';
+        auto retire = [&](const char* c, const char* base, const char* sfx) {
+            char line[160];
+            const int m = snprintf(line, sizeof(line), "%s/%s%s", c, base, sfx);
+            if (m > 0 && static_cast<size_t>(m) < sizeof(line) && !list_has(now, line, m))
+                ok = list_put(out, cap, line, m) && ok;
+        };
+        if (strcmp(comp, "light") == 0 && strncmp(key, "light_", 6) == 0) {
+            retire("switch", "state", key + 5);
+            retire("number", "brightness", key + 5);
+            retire("number", "color_temp", key + 5);
+        }
+        if (strcmp(comp, "cover") == 0 && strncmp(key, "cover_", 6) == 0) {
+            retire("number", "position", key + 5);
+            retire("select", "state", key + 5);
+            retire("sensor", "state", key + 5);
+            retire("number", "tilt", key + 5);
+        }
+        for (const char* u = strchr(key, '_'); u; u = strchr(u + 1, '_')) {
+            char base[sizeof(key)];
+            memcpy(base, key, u - key);
+            base[u - key] = '\0';
+            if (u > key && zcl_attr_key_channel(key, base) >= 0) retire(comp, base, "");
+        }
+    });
+    return ok;
+}
+
 bool parse_command_topic(const char* topic, size_t len, const char* root,
                          uint64_t* ieee, char* key, size_t key_cap) {
     const size_t rlen = strlen(root);

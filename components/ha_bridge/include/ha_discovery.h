@@ -102,6 +102,30 @@ int state_topic(char* out, size_t cap, const char* root, uint64_t ieee, const ch
 int config_topic(char* out, size_t cap, const char* prefix, const char* component,
                  uint64_t ieee, const char* key);
 
+// A device's discovery configs as a list, which ha_bridge keeps per device (in NVS) to clear what a later pass no
+// longer produces (task C8, z2m parity 2026-12-07): one "<component>/<key>\n" line per config topic
+// <prefix>/<component>/zhac_<ieee>_<key>/config, the prefix and the device being the holder's (~20 bytes a config
+// instead of ~70). A list is a C string; `cap` counts its NUL.
+
+// Adds `topic`'s line unless the list has it. False when it does not fit, or `topic` is no device config topic.
+bool list_add(char* list, size_t cap, const char* topic);
+
+// The config topic of the line `line` points at (up to its '\n'). Returns length, or -1.
+int list_topic(char* out, size_t cap, const char* prefix, uint64_t ieee, const char* line);
+
+// Into `out`: the lines of `before` that `now` lacks -- an earlier pass's configs to clear. False when they do not
+// all fit.
+bool list_stale(const char* before, const char* now, char* out, size_t cap);
+
+// Into `out`: for a device with no earlier list (the first pass after the upgrade that brought the lists), what the
+// firmware before may have published for the entities `now` lists and `now` no longer produces:
+//   light/light_<ch>  <- switch/state_<ch>, number/brightness_<ch>, number/color_temp_<ch>   (composed since C7)
+//   cover/cover_<ch>  <- number/position_<ch>, select/state_<ch>, sensor/state_<ch>, number/tilt_<ch>
+//   <c>/<base>_<ch>   <- <c>/<base>, <ch> a channel by its shape (zcl_attr_key_channel): state -> state_l1,
+//                        water_leak -> water_leak_alarm_1, cover -> cover_l1, on_for -> on_for_l1
+// False when they do not all fit.
+bool list_retired(const char* now, char* out, size_t cap);
+
 // Recognise "<root>/devices/<IEEE>/<key>/set". Fills ieee and key; false for
 // any other topic, including the device's own state topics.
 bool parse_command_topic(const char* topic, size_t len, const char* root,

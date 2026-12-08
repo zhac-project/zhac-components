@@ -78,3 +78,22 @@ target_include_directories(ha_publish_attrs_host_test PRIVATE
 )
 target_compile_options(ha_publish_attrs_host_test PRIVATE -Wall -Wextra -Werror)
 add_test(NAME ha_publish_attrs COMMAND ha_publish_attrs_host_test)
+
+# The configs a device's earlier pass published and a later one no longer produces (task C8): publish_device, the
+# per-device lists it keeps in NVS and removal, cut out of ha_bridge.cpp like the slices above and run against the
+# real ha_discovery.cpp.
+set(LO_SLICE ${CMAKE_CURRENT_BINARY_DIR}/leftovers.inc)
+add_custom_command(
+    OUTPUT ${LO_SLICE}
+    COMMAND sh -c "sed -n -e '/^constexpr .*kList/p' -e '/^void retract_topics(/,/^}/p' -e '/^void retract_device(/,/^}/p' -e '/^struct Collect {/,/^};/p' -e '/^void emit_config(/,/^}/p' -e '/^void list_key(/,/^}/p' -e '/^bool load_list(/,/^}/p' -e '/^void store_list(/,/^}/p' -e '/^void clear_leftovers(/,/^}/p' -e '/^void publish_device(/,/^}/p' -e '/^void remove_device(/,/^}/p' \"$0\" > \"$1\"" ${HA_BRIDGE_CPP} ${LO_SLICE}
+    DEPENDS ${HA_BRIDGE_CPP}
+    VERBATIM)
+add_executable(ha_leftovers_host_test test_leftovers.cpp ${LO_SLICE} ${COMPONENTS_DIR}/ha_bridge/ha_discovery.cpp)
+target_include_directories(ha_leftovers_host_test PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${COMPONENTS_DIR}/ha_bridge/include
+    ${COMPONENTS_DIR}/arduinojson/src
+    ${COMPONENTS_DIR}/zap_common/include
+)
+target_compile_options(ha_leftovers_host_test PRIVATE -Wall -Wextra -Werror)
+add_test(NAME ha_leftovers COMMAND ha_leftovers_host_test)

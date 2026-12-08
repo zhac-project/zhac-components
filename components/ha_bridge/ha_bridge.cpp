@@ -20,6 +20,7 @@
 #include "freertos/task.h"
 #include "mqtt_gw.h"
 #include "nvs.h"
+#include "zap_store.h"       // zap_store_data_part: the device lists live beside the device store
 #include "zcl_attribute.h"   // zcl_attr_key_is_secret, zcl_attr_key_is_timer_read
 #include "zhac_task.h"   // zhac_task_create: PSRAM stacks only where flash access is safe
 
@@ -43,6 +44,12 @@ constexpr uint32_t    kTaskStack    = 12288;
 // they only report on change, so silence proves nothing. The availability
 // ping decides for them (set_online).
 constexpr uint32_t    kPassiveSilenceS = 48 * 3600;
+// Per device, the configs its last pass produced (ha::list_*), so the next one -- also after a reboot -- clears what
+// it no longer produces (task C8). In NVS beside the device store (zhac_data on wired-core, 1 MB): one blob a device,
+// ~20 bytes a config, written only when the list changed. Lines past the cap are not remembered.
+constexpr const char* kListNs      = "ha_pub";
+constexpr size_t      kListCap     = 2048;
+constexpr size_t      kListGoneCap = 4096;   // the configs one pass clears
 
 enum class Op : uint8_t { RepublishAll, Device, Removed, Command, RetractAll, Online, Offline };
 // A command (MQTT `/set`) carries any z2m key and a text value as JSON (quoted,
@@ -180,10 +187,15 @@ struct Collect {
     char   buf[8192];
     size_t len  = 0;
     bool   full = false;
+    // Every config the pass produced, also one the broker did not take (still the device's): what
+    // clear_leftovers compares with the last pass. Lines are a third of a topic: this fills after buf.
+    char   list[8192];
+    bool   list_full = false;
 };
 
 void emit_config(const char*, const char* topic, const char* payload, void* user) {
     auto* c = static_cast<Collect*>(user);
+    if (!ha::list_add(c->list, sizeof(c->list), topic)) c->list_full = true;
     if (!publish(topic, payload, 1, true)) return;
     const size_t n = strlen(topic);
     if (c->len + n + 2 < sizeof(c->buf)) {
@@ -194,6 +206,79 @@ void emit_config(const char*, const char* topic, const char* payload, void* user
     } else {
         c->full = true;
     }
+}
+
+// A device's list key: 'p' and its IEEE in base 36 (NVS keys are 15 characters at most; device_shadow's Q76).
+void list_key(char out[16], uint64_t ieee) {
+    char tmp[16];
+    int  n = 0;
+    do {
+        const unsigned d = static_cast<unsigned>(ieee % 36);
+        tmp[n++] = static_cast<char>(d < 10 ? '0' + d : 'a' + d - 10);
+        ieee /= 36;
+    } while (ieee);
+    int w = 0;
+    out[w++] = 'p';
+    while (n) out[w++] = tmp[--n];
+    out[w] = '\0';
+}
+
+// The list the device's last pass kept, into `out` (kListCap + 1 bytes). False when it has none.
+bool load_list(uint64_t ieee, char* out) {
+    out[0] = '\0';
+    nvs_handle_t h;
+    if (nvs_open_from_partition(zap_store_data_part(), kListNs, NVS_READONLY, &h) != ESP_OK) return false;
+    char key[16];
+    list_key(key, ieee);
+    size_t n = kListCap;
+    const bool ok = nvs_get_blob(h, key, out, &n) == ESP_OK;
+    nvs_close(h);
+    out[ok ? n : 0] = '\0';
+    return ok;
+}
+
+// Keeps `list`'s first `n` bytes as the device's list; `n` 0 drops it. Never into the partition's last quarter:
+// that room is the device store's and the shadow cache's.
+void store_list(uint64_t ieee, const char* list, size_t n) {
+    nvs_stats_t st{};
+    if (n && (nvs_get_stats(zap_store_data_part(), &st) != ESP_OK || st.free_entries < st.total_entries / 4)) {
+        ESP_LOGW(TAG, "0x%016llx: storage short, its discovery list is not kept", (unsigned long long)ieee);
+        return;
+    }
+    nvs_handle_t h;
+    if (nvs_open_from_partition(zap_store_data_part(), kListNs, NVS_READWRITE, &h) != ESP_OK) return;
+    char key[16];
+    list_key(key, ieee);
+    if ((n ? nvs_set_blob(h, key, list, n) : nvs_erase_key(h, key)) == ESP_OK) nvs_commit(h);
+    nvs_close(h);
+}
+
+// Clears the configs the device's last pass published that this one (`now`, complete) no longer produces --
+// renamed keys, recomposed entities (C7: switch + number -> light_<ch>) -- each once, then keeps `now` for the next
+// pass. In NVS: the reboot of the upgrade that renames them would lose a list in RAM. A device with no list yet
+// (the first pass after the upgrade that brought them) gets the shapes this release retired (ha::list_retired).
+// A clear the broker did not take keeps the old list, so the next pass tries again.
+void clear_leftovers(uint64_t ieee, const char* now) {
+    char* before = static_cast<char*>(ext_alloc(kListCap + 1 + kListGoneCap));
+    if (!before) return;
+    char* gone = before + kListCap + 1;
+    const bool known = load_list(ieee, before);
+    if (!(known ? ha::list_stale(before, now, gone, kListGoneCap) : ha::list_retired(now, gone, kListGoneCap)))
+        ESP_LOGW(TAG, "0x%016llx: more old discovery configs than fit, the rest stay in Home Assistant",
+                 (unsigned long long)ieee);
+    bool cleared = true;
+    for (const char* l = gone; *l; l = strchr(l, '\n') + 1) {   // every line ends in '\n'
+        char t[160];
+        if (ha::list_topic(t, sizeof(t), s_prefix, ieee, l) > 0) cleared = publish(t, "", 1, true) && cleared;
+    }
+    size_t n = strlen(now);
+    if (n > kListCap) {   // whole lines only
+        for (n = kListCap; n && now[n - 1] != '\n'; n--) {}
+        ESP_LOGW(TAG, "0x%016llx: discovery list past %u bytes, the rest is not kept", (unsigned long long)ieee,
+                 (unsigned)kListCap);
+    }
+    if (cleared && !(known && strlen(before) == n && memcmp(before, now, n) == 0)) store_list(ieee, now, n);
+    free(before);
 }
 
 void publish_attrs(uint64_t ieee, const char* attrs_json);
@@ -253,6 +338,9 @@ void publish_device(const HaDeviceSnapshot& d, void*) {
     if (n < 0) ESP_LOGW(TAG, "0x%016llx: exposes are not a JSON array", (unsigned long long)d.ieee);
     if (col->full) ESP_LOGW(TAG, "0x%016llx: more discovery topics than fit in 8 KB -- the rest stay in Home Assistant "
                                  "after the device is removed", (unsigned long long)d.ieee);
+    // Only a pass that saw the device's exposes says what it no longer has: with none ("[]", the adapter had none
+    // yet) only the hub's timers would be left.
+    if (n > 0 && !col->list_full && strcmp(d.exposes, "[]") != 0) clear_leftovers(d.ieee, col->list);
     if (Published* s = slot_for(d.ieee, true)) {
         free(s->topics);
         s->topics  = col->len ? dup_str(col->buf) : nullptr;
@@ -261,6 +349,12 @@ void publish_device(const HaDeviceSnapshot& d, void*) {
     free(col);
     if (ha::names_secret(d.exposes)) clear_secret_state(d.ieee);
     publish_attrs(d.ieee, d.attrs);   // HA shows the current values right away
+}
+
+// A device left the network: its configs go (from the RAM list, as ever) and so does its kept list.
+void remove_device(uint64_t ieee) {
+    retract_device(ieee);
+    store_list(ieee, nullptr, 0);
 }
 
 // Once a second on the bridge task. Battery devices silent for too long go
@@ -337,7 +431,7 @@ void task(void*) {
             switch (m.op) {
                 case Op::RepublishAll: republish_all(); break;
                 case Op::RetractAll:   retract_all(); break;
-                case Op::Removed:      retract_device(m.ieee); break;
+                case Op::Removed:      remove_device(m.ieee); break;
                 case Op::Command:      handle_command(m); break;
                 case Op::Online:       set_online(m.ieee, true); break;
                 case Op::Offline:      set_online(m.ieee, false); break;
