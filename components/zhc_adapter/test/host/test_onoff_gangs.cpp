@@ -88,11 +88,26 @@ static zhc::PreparedDefinition def_with(const zhc::EndpointLabel* labels, std::u
 }
 // The endpoint a write for `key` goes to, the caller having asked for endpoint 9; `base` gets the key the
 // converters see.
+// The converters are told the same endpoint (ctx.tz_endpoint).
 static std::uint8_t route(const char* key, const zhc::PreparedDefinition& d, std::string* base) {
     std::string_view k(key);
-    const std::uint8_t ep = route_write(k, d, 9);
+    zhc::RuntimeContext ctx{};
+    const std::uint8_t ep = route_write(k, d, 9, ctx);
+    assert(ctx.tz_endpoint == ep);
     *base = k;
     return ep;
+}
+
+// Bosch BMCT-SLZ (C3 fix round 1): `state` is the shutter's on default endpoint 1, state_left / state_right the
+// relays' on 2 / 3; the definition's `state` converter reads ctx.tz_endpoint to pick tz.cover_state or tz.on_off.
+static void test_route_tells_converters_the_endpoint() {
+    const zhc::EndpointLabel labels[] = {{"left", 2}, {"right", 3}};
+    const auto d = def_with(labels, 2, 1);
+    std::string base;
+    assert(route("state", d, &base) == 1 && base == "state");
+    assert(route("position", d, &base) == 1 && base == "position");
+    assert(route("state_left", d, &base) == 2 && base == "state");
+    assert(route("state_right", d, &base) == 3 && base == "state");
 }
 
 static void test_route_label_with_underscore() {
@@ -220,6 +235,7 @@ int main() {
     test_route_overlapping_labels_longest_wins();
     test_route_unknown_suffix_falls_back();
     test_route_label_without_underscore_unchanged();
+    test_route_tells_converters_the_endpoint();
     test_multiword_label_is_a_gang();
     test_dp_map_multi_gang();
     test_dp_map_state_all_excluded();

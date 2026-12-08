@@ -2375,9 +2375,10 @@ bool dispatch_and_send(uint64_t ieee,
     // Multi-endpoint Tz routing: `<key>_<label>` for a whole endpoint_map
     // label (R4_5 too) goes to that endpoint as `<key>`; any other key to
     // the def's default_endpoint (z2m's `endpoint:{default:N}`), else to
-    // the caller's dst_ep (onoff_gangs.hpp, host-tested).
+    // the caller's dst_ep (onoff_gangs.hpp, host-tested). ctx.tz_endpoint
+    // tells the converters, for keys z2m routes by endpoint.
     std::string_view dispatch_key(key);
-    std::uint8_t     target_ep = zhac_gangs::route_write(dispatch_key, *def, dst_ep);
+    std::uint8_t     target_ep = zhac_gangs::route_write(dispatch_key, *def, dst_ep, ctx);
 
     std::uint8_t frame[64] = {};
     auto r = zhc::dispatch_to_zigbee(*def, dispatch_key, value, ctx,
