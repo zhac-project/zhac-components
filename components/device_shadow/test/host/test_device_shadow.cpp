@@ -1869,6 +1869,7 @@ int main() {
         ZclAttribute warm{};
         zcl_attr_set_int(&warm, "battery", 90, VAL_INT);
         device_shadow_process_ieee(K, &warm, 1);   // takes the throttle window
+        device_shadow_flush_now();                  // saved: from here only a kept value can mark the entry dirty
         ZclAttrEvent got{};
         int zcl = 0, opt = 0;
         auto noop = [](const Event&) {};
@@ -1887,7 +1888,18 @@ int main() {
         CHECK(!device_shadow_keep(K, &a) && zcl == 1, "the same value again: nothing, no event (no loop)");
         zcl_attr_set_str(&a, "sensor_mode", "window");
         CHECK(device_shadow_keep(K, &a) && zcl == 2, "another value: kept and published");
-        CHECK(!device_shadow_keep(0x0DEADULL, &a) && zcl == 2, "an unknown device: nothing");
+        // C10 phase B: a kept value persists like a reported one (the entry is marked dirty) ...
+        device_shadow_flush_now();
+        ShadowAttr p{};
+        CHECK(read_attr_blob(K, "sensor_mode", &p) && strcmp(p.str_val, "window") == 0,
+              "  a kept value reaches the saved record");
+        // ... and a device with no entry yet gets one, as its first report would (process_ieee).
+        const uint64_t U = 0x0DEADULL;
+        CHECK(device_shadow_keep(U, &a) && zcl == 3 && device_shadow_get_attr(U, "sensor_mode", &o) &&
+              strcmp(o.str_val, "window") == 0, "a device with no entry: one is made, the value kept and published");
+        device_shadow_flush_now();
+        CHECK(read_attr_blob(U, "sensor_mode", &p), "  and saved");
+        device_shadow_remove(U);
         event_bus_unsubscribe(hz);
         event_bus_unsubscribe(ho);
         device_shadow_remove(K);

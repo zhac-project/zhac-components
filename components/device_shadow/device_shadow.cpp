@@ -1633,7 +1633,9 @@ bool device_shadow_keep(uint64_t ieee, const ZclAttribute* a) {
     if (!a || !s_mutex) return false;
     xSemaphoreTake(s_emit_mutex, portMAX_DELAY);
     xSemaphoreTake(s_mutex, portMAX_DELAY);
-    DeviceShadowEntry* e = find_entry(ieee);
+    // As a report (device_shadow_process_ieee): a device with no entry yet gets one; the value persists like a
+    // reported one (C10 ruling: z2m keeps it in its saved state).
+    DeviceShadowEntry* e = find_or_create_entry(ieee);
     bool staged = false;
     if (e) {
         bool same = false;
@@ -1647,8 +1649,11 @@ bool device_shadow_keep(uint64_t ieee, const ZclAttribute* a) {
         if (!same) {
             upsert_cache(e, a, 1);
             stage_attrs(e, a, 1);
+            mark_attrs_dirty(e);
             staged = true;
         }
+    } else if (a->val_type == VAL_STR && a->str_val[0] == kZclLongMark) {
+        long_drop_locked(ieee, a->key);   // the table is full: the long text put for it is not kept after all
     }
     xSemaphoreGive(s_mutex);
     if (staged) publish_staged(EventType::ZCL_ATTR);

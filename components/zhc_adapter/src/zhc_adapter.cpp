@@ -38,6 +38,7 @@
 
 #include "zhc/runtime/attr_store.hpp"   // zhc::g_cluster_attr_store
 #include "zhc/runtime/expose_range.hpp"
+#include "zhc/runtime/poll.hpp"         // zhc::kStepFlagPoll: the library's side of the definition polls
 #include <memory>
 
 #include "definitions/lumi/_shared.hpp"
@@ -2279,6 +2280,9 @@ std::uint8_t meter_flags_for(const zhac_poll_device_t& d, const zhc::PreparedDef
 // A config step flagged kStepFlagPoll (meter_poll.hpp) is read on its interval, not at configure: a Read (cluster,
 // attributes, endpoint, manufacturer code), or a Callback for z2m's conditional polls (the FP400 zone list). The
 // scheduler keeps the first kPollRows of a device that stays awake, read at most kMaxPerTick a tick.
+static_assert(zhac_meter::kStepFlagPoll == zhc::kStepFlagPoll && zhac_meter::kPollRows == zhc::kPollRowsMax &&
+              zhac_meter::kMinPollS == zhc::kPollMinS,
+              "the hub's poll rows are the library's (poll.hpp)");
 std::size_t poll_rows_of(const zhc::PreparedDefinition& def, zhac_meter::PollRow* out) {
     std::size_t n = 0;
     for (std::uint8_t i = 0; def.config_steps && i < def.config_steps_count; ++i) {
