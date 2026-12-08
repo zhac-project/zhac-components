@@ -17,6 +17,7 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 ### Fixed
 
+- **`rule_cron` stack 8 → 10 KB** (`kRuleCron`, round 2026-12-07 C11 fix round 1, W6-T2 ruling): a cron rule's set runs the same chain as a rule on `TaskEventBus` (~6.6 KB deep by `-fstack-usage`, ~1.4 KB left of 8 KB). +2 KB internal RAM on the P4; PSRAM on the S31.
 - **An enum of more than 255 values no longer hangs the exposes list** (`zhc_adapter`): embedded-zhc W6-T1 widened `Expose::enum_count` to 16 bits; the list's 8-bit index would have wrapped forever (FreePad-12K / 20K actions).
 - **A light whose colour memory lives on the hub keeps white after a restart** (W3-T3 concern): the colour temperature a write sent is mirrored from the frame that went out (a moveToColorTemp, whoever made it), so Tuya led_control lights (Lidl light bar, TS0505A_led) get `color_temp` (clamped mireds, also for a text pick such as "warm") and `color_mode` in the shadow, which their converter reads after a hub restart.
 - **The library's own warnings reach the log** (`zhc_adapter`, W6-T1 review M6): a frame whose keys did not all fit (32 per frame) or that left keys unsuffixed is logged, no longer silent.

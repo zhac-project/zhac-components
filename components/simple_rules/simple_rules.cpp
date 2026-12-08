@@ -138,7 +138,7 @@ static uint16_t next_rule_id() {
 // ParsedRule carries 4 RuleActions, each embedding an ExprProg, so it is large.
 // reload_locked() keeps it OFF the stack by parsing into the PSRAM pool; the
 // fire-path snapshots (dispatch_event / task_cron) keep a stack copy but run on
-// 8 KB task stacks (kEventBus / kRuleCron). This cap trips if the struct
+// 10 KB task stacks (kEventBus / kRuleCron). This cap trips if the struct
 // balloons past what those task stacks can safely hold as a local — recheck
 // both the pool-parse and the snapshot paths if it ever fires.
 // Round 2026-12-07 C4: zigbee.set values to ATTR_STR_MAX (4 × 76 B more) and the
