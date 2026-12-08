@@ -287,6 +287,33 @@ static bool token_overflowed(const char* after) { return *after != '\0' && *afte
 static ParseResult parse_value_arg(const char* s, RuleAction* a,
                                    char* dst, size_t dst_cap) {
     s = skip_ws(s);
+
+    // `rgb( 255 , 180 , 0 )` is ONE value: everything up to the first ')',
+    // blanks dropped, stored as `rgb(255,180,0)` (the device library parses it).
+    // Checked before the %value% scan: %value% in it is refused, not compiled.
+    if (strncasecmp(s, "rgb(", 4) == 0) {
+        const char* close = strchr(s, ')');
+        const char* end   = close ? close + 1 : s + strlen(s);
+        for (const char* p = s; p + 7 <= end; p++) {
+            if (memcmp(p, "%value%", 7) == 0) {
+                dsl_set_err("rgb(): %%value%% is not supported");
+                return ParseResult::ERR_BAD_ACTION;
+            }
+        }
+        if (!close) { dsl_set_err("rgb(): missing ')'"); return ParseResult::ERR_BAD_ACTION; }
+        size_t n = 0;
+        for (const char* p = s; p < end; p++) {
+            if (*p == ' ' || *p == '\t') continue;
+            if (n >= dst_cap - 1) {
+                dsl_set_err("value too long (max %u)", (unsigned)(dst_cap - 1));
+                return ParseResult::ERR_BAD_ACTION;
+            }
+            dst[n++] = *p;
+        }
+        dst[n] = '\0';
+        return ParseResult::OK;
+    }
+
     size_t tlen = strlen(s);
     while (tlen > 0 && (s[tlen - 1] == ' ' || s[tlen - 1] == '\t')) tlen--;
 

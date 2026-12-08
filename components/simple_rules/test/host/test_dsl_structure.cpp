@@ -289,6 +289,50 @@ int main() {
         }
     }
 
+    // ── F. rgb( … ) is ONE value token (light colour values, L1-T2) ───────
+    {
+        ParsedRule r{};
+        CHECK(dsl_parse("ON Time#Cron=0 0 20 * * * DO zigbee.set strip color rgb( 255 , 180 , 0 ) ENDON", 1, &r) == ParseResult::OK &&
+              r.action_count == 1 && r.actions[0].type == ActionType::ZIGBEE_SET &&
+              strcmp(r.actions[0].arg0, "strip") == 0 && strcmp(r.actions[0].arg1, "color") == 0 &&
+              strcmp(r.actions[0].arg2, "rgb(255,180,0)") == 0 && !r.actions[0].has_expr,
+              "rgb( 255 , 180 , 0 ) is stored as rgb(255,180,0), one action");
+        CHECK(dsl_parse("ON Time#Cron=0 0 20 * * * DO zigbee.set strip color rgb(255,180,0) ENDON", 1, &r) == ParseResult::OK &&
+              strcmp(r.actions[0].arg2, "rgb(255,180,0)") == 0,
+              "rgb(255,180,0) without spaces gives the same value");
+        CHECK(dsl_parse("ON x#a=1 DO zigbee.set strip color RGB(\t1 , 2,3 ) ENDON", 1, &r) == ParseResult::OK &&
+              strcmp(r.actions[0].arg2, "RGB(1,2,3)") == 0,
+              "RGB( is matched in any case; tabs go too");
+        CHECK(dsl_parse("ON x#a=1 DO zigbee.set strip color rgb(255,180,0) ; zigbee.set strip brightness 80 ENDON", 1, &r) == ParseResult::OK &&
+              r.action_count == 2 && strcmp(r.actions[0].arg2, "rgb(255,180,0)") == 0 &&
+              strcmp(r.actions[1].arg1, "brightness") == 0 && strcmp(r.actions[1].arg2, "80") == 0,
+              "rgb(…) ; next action: two actions");
+        CHECK(dsl_parse("ON x#a=1 DO zigbee.set strip color_temp warm ENDON", 1, &r) == ParseResult::OK &&
+              strcmp(r.actions[0].arg2, "warm") == 0 && !r.actions[0].has_expr,
+              "color_temp warm: the plain token path, unchanged");
+        // %value% inside rgb( ) is refused, not sent and not compiled.
+        CHECK(dsl_parse("ON x#a=1 DO zigbee.set strip color rgb(%value%,0,0) ENDON", 1, &r) == ParseResult::ERR_BAD_ACTION &&
+              strstr(dsl_last_error(), "rgb()") != nullptr,
+              "%value% inside rgb( ) is rejected with an error naming rgb()");
+        CHECK(dsl_parse("ON x#a=1 DO zigbee.set strip color rgb(1, %value% ,0) ENDON", 1, &r) == ParseResult::ERR_BAD_ACTION &&
+              strstr(dsl_last_error(), "rgb()") != nullptr,
+              "%value% with spaces inside rgb( ) is rejected too");
+        // A missing ')' is an error, not a value.
+        CHECK(dsl_parse("ON x#a=1 DO zigbee.set strip color rgb(255,180,0 ENDON", 1, &r) == ParseResult::ERR_BAD_ACTION &&
+              strstr(dsl_last_error(), "rgb()") != nullptr,
+              "rgb( without ')' is rejected");
+        // The value limit counts the stored text (spaces removed): 95 fits, 96 does not.
+        {
+            const std::string fits = "ON x#a=1 DO zigbee.set strip color rgb( " + std::string(88, '1') + " , 2 ) ENDON";
+            CHECK(dsl_parse(fits.c_str(), 1, &r) == ParseResult::OK && strlen(r.actions[0].arg2) == 95,
+                  "rgb( value of 95 stored characters accepted (spaces not counted)");
+            const std::string over = "ON x#a=1 DO zigbee.set strip color rgb(" + std::string(89, '1') + ",2) ENDON";
+            CHECK(dsl_parse(over.c_str(), 1, &r) == ParseResult::ERR_BAD_ACTION &&
+                  strstr(dsl_last_error(), "value too long (max 95)") != nullptr,
+                  "rgb( value of 96 stored characters is refused with 'value too long (max 95)'");
+        }
+    }
+
     printf("%s (%d failure%s)\n", s_failures ? "FAILED" : "OK",
            s_failures, s_failures == 1 ? "" : "s");
     return s_failures ? 1 : 0;
