@@ -2448,7 +2448,11 @@ bool dispatch_and_send(uint64_t ieee,
     ctx.device_index = resolve_device_index(ieee);
     ctx.device_nwk   = nwk_addr;
     // What the command asks for, and what the platform kept of the device's state (a light's fade reads its
-    // brightness and on/off state through it, as the decode path reads a setting).
+    // brightness and on/off state through it, as the decode path reads a setting). Writes that merge with
+    // another value z2m keeps in meta.state read it here too: Niko 552-721X2 led_state_<l> / led_sync_mode_<l>
+    // (the other channel's bit), Lumi led-night schedule ends, WT-A03E presets. Without it they lose the
+    // other part (Niko sends the given value for both channels). No host test: dispatch_and_send needs the
+    // slot cache, the fallback registry, the radio hook and the readback queue.
     ctx.transition_ds = transition_ds;
     ctx.state_text    = g_state_text ? &state_text_bridge : nullptr;
 
