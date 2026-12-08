@@ -39,7 +39,6 @@ static ParsedRule make_rule_device_attr(uint16_t id, uint64_t ieee,
     r.trigger.op              = op;
     set_attr_key(r.trigger, key);
     r.trigger.match_val_type  = vt;
-    strncpy(r.trigger.value, val, sizeof(r.trigger.value) - 1);
     if (vt == VAL_STR) {
         set_trigger_str_val(r.trigger, val);
         r.trigger.int_val = 0;

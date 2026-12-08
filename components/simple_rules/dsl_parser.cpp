@@ -198,8 +198,6 @@ static ParseResult parse_trigger(const char* s, RuleTrigger* t) {
     if (*op_pos) {
         const char* after_op = nullptr;
         t->op = parse_op(op_pos, &after_op);
-        strncpy(t->value, after_op, sizeof(t->value) - 1);
-        t->value[sizeof(t->value) - 1] = '\0';
 
         const char* v = after_op;
         while (*v == ' ' || *v == '\t') v++;

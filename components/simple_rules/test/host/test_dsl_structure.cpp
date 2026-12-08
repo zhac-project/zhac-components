@@ -102,10 +102,10 @@ int main() {
           "zigbee.set attr key of 48 chars (>max 47) rejected");
     CHECK(pr(("ON dev#a=1 DO zigbee.toggle " + std::string(32, 'd') + " state ENDON").c_str()) == ParseResult::ERR_BAD_ACTION,
           "zigbee.toggle device ref of 32 chars (>max 31) rejected");
-    CHECK(pr(("ON dev#a=1 DO zigbee.set lamp state " + std::string(19, '9') + " ENDON").c_str()) == ParseResult::OK,
-          "zigbee.set value of 19 chars accepted");
-    CHECK(pr(("ON dev#a=1 DO zigbee.set lamp state " + std::string(20, '9') + " ENDON").c_str()) == ParseResult::ERR_BAD_ACTION,
-          "zigbee.set value of 20 chars (>max 19) rejected");
+    CHECK(pr(("ON dev#a=1 DO zigbee.set lamp state " + std::string(95, '9') + " ENDON").c_str()) == ParseResult::OK,
+          "zigbee.set value of 95 chars accepted");
+    CHECK(pr(("ON dev#a=1 DO zigbee.set lamp state " + std::string(96, '9') + " ENDON").c_str()) == ParseResult::ERR_BAD_ACTION,
+          "zigbee.set value of 96 chars (>max 95) rejected");
     CHECK(pr(("ON dev#a=1 DO publish " + std::string(31, 't') + " on ENDON").c_str()) == ParseResult::OK,
           "publish topic of 31 chars accepted");
     CHECK(pr(("ON dev#a=1 DO publish " + std::string(32, 't') + " on ENDON").c_str()) == ParseResult::ERR_BAD_ACTION,

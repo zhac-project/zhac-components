@@ -141,6 +141,9 @@ static uint16_t next_rule_id() {
 // 8 KB task stacks (kEventBus / kRuleCron). This cap trips if the struct
 // balloons past what those task stacks can safely hold as a local — recheck
 // both the pool-parse and the snapshot paths if it ever fires.
+// Round 2026-12-07 C4: zigbee.set values to ATTR_STR_MAX (4 × 76 B more) and the
+// unread RuleTrigger::value dropped (20 B less) took it from 1264 to 1544 B
+// (host build), under the cap the stacks were sized against.
 static_assert(sizeof(ParsedRule) <= 2048,
               "ParsedRule too large — see the reload_locked / fire-path stack note");
 
@@ -514,7 +517,8 @@ static uint8_t execute_rule(const ParsedRule& rule, const char* event_val,
         switch (a.type) {
 
         case ActionType::ZIGBEE_SET: {
-            char val_buf[32];
+            // The value with %value% (event_val, under 32) in place: never cut.
+            char val_buf[sizeof(a.arg2) + 32];
             if (!resolve_action_value(a, a.arg2, event_val,
                                       val_buf, sizeof(val_buf))) {
                 fail();

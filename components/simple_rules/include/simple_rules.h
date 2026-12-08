@@ -38,8 +38,10 @@ struct RuleTrigger {
     // raw, as it always was. Fills padding: sizeof(RuleTrigger) is unchanged.
     bool        lit_x100;
     int32_t     int_val;         // parsed int value
-    char        str_val[ATTR_STR_MAX]; // parsed string value (STR type)
-    char        value[20];       // original DSL literal text
+    // Parsed string value (STR type): a literal up to ATTR_STR_MAX - 1, the
+    // longest the shadow stores. (A `value[20]` copy of the literal text sat
+    // here, never read; dropped in round 2026-12-07 C4.)
+    char        str_val[ATTR_STR_MAX];
     // Friendly name before resolution; empty if ieee literal. As wide as the
     // name it is compared with -- it was 20, so any device named with 20-29
     // characters could never be matched and its rules stayed inert.
@@ -113,7 +115,9 @@ struct RuleAction {
     ActionType type;
     char       arg0[32];  // device ref / topic / event name / message
     char       arg1[ATTR_KEY_MAX];  // attr key (any z2m key) / payload / timer index
-    char       arg2[20];  // attr value
+    // attr value: any z2m enum / string the shadow can store (ATTR_STR_MAX - 1;
+    // it was 19, under many option and preset names). Longer: "value too long".
+    char       arg2[ATTR_STR_MAX];
     // Tier-2 value expression (extra/docs/2026-07-08-simple-rules-expr-tier2-plan.md):
     // when the VALUE argument of zigbee.set / publish uses %value% beyond the
     // bare passthrough, it is compiled ONCE here at parse time and evaluated

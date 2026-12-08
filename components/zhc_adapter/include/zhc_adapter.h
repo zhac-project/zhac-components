@@ -303,6 +303,17 @@ size_t zhac_adapter_build_exposes_json(uint64_t ieee,
                                          const char* manufacturer_name,
                                          char* buf, size_t cap);
 
+// The same list whole, whatever its size: a NUL-terminated PSRAM buffer sized
+// to it (the caller frees it with heap_caps_free), its length in *len (len may
+// be null). Null (and *len 0) when memory runs out or the list passes
+// ZHAC_EXPOSES_JSON_MAX, a safety limit far above any definition (logged; the
+// largest, 8 KB, in test/host/test_exposes_size.cpp). Every consumer of a
+// device's exposes takes it from here: a fixed buffer dropped a list that did
+// not fit, and the device showed no exposes at all (round 2026-12-07 C4).
+#define ZHAC_EXPOSES_JSON_MAX (64u * 1024u)
+char* zhac_adapter_exposes_json(uint64_t ieee, const char* model_id,
+                                const char* manufacturer_name, size_t* len);
+
 // The device's on/off gangs: the state keys of its switchable channels, in expose order ("state"; with an
 // endpoint map "state_<label>" for each one-word label, without one (a Tuya datapoint map) "state_l<N>";
 // not state_all, a lamp or a buzzer). Writes up to `max` keys into `out` and returns how many, 0 = none.

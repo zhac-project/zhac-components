@@ -768,9 +768,9 @@ static void remote_objects_init_once(void) {
 // Cloud commands run on this task: handle_rx_frame -> dispatch_envelope_for_remote -> the same
 // handlers the local WebSocket runs on the 12 KB httpd worker. On the dual-chip S3 those handlers
 // are short HAP round trips and 6 KB is plenty; on the single-chip builds (wired, mono) they call
-// the Zigbee, rules and Lua code directly -- wired's device.get alone keeps a 2 KB exposes buffer
-// and a 32-entry attribute snapshot on the stack -- so those builds size it like the httpd worker
-// through CONFIG_ZHAC_REMOTE_TASK_STACK_KB.
+// the Zigbee, rules and Lua code directly -- wired's device.get kept a 2 KB exposes buffer (PSRAM
+// since round 2026-12-07 C4) and a 32-entry attribute snapshot on the stack -- so those builds size
+// it like the httpd worker through CONFIG_ZHAC_REMOTE_TASK_STACK_KB.
 #ifndef CONFIG_ZHAC_REMOTE_TASK_STACK_KB
 #define CONFIG_ZHAC_REMOTE_TASK_STACK_KB 6
 #endif

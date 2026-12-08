@@ -13,10 +13,12 @@
 #include "event_bus.h"
 #include "zigbee_pool.h"
 #include "zcl_attribute.h"
+#include "rule_store.h"
 
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
+#include <string>
 
 // Provided by stubs/host_stubs.cpp.
 extern void        stub_pool_seed(const ZapDevice* dev);
@@ -51,6 +53,17 @@ static void publish_attr(const char* key, uint8_t vt, int32_t v) {
     std::strncpy(ze.key, key, ATTR_KEY_MAX - 1);
     ze.key[ATTR_KEY_MAX - 1] = '\0';
     ze.int_val = v;
+    event_bus_publish(ev);
+}
+
+static void publish_attr_str(const char* key, const char* sval) {
+    Event ev{};
+    ev.type = EventType::ZCL_ATTR;
+    auto& ze = *reinterpret_cast<ZclAttrEvent*>(ev.data);
+    ze.ieee = kIeee;
+    ze.val_type = VAL_STR;
+    std::snprintf(ze.key, sizeof(ze.key), "%s", key);
+    std::snprintf(ze.str_val, sizeof(ze.str_val), "%s", sval);
     event_bus_publish(ev);
 }
 
@@ -164,6 +177,51 @@ int main() {
         CHECK(stub_adapter_str_sends() == 1 && stub_shadow_opt_count() == 1 &&
               strcmp(stub_shadow_opt_key(), "state") == 0 && stub_shadow_opt_val() == w.want,
               "zigbee.set lamp state <on/off/true/false> goes out as 1/0, not text");
+    }
+
+    // ── z2m values longer than 19 characters (round 2026-12-07 C4): a value of up
+    //    to ATTR_STR_MAX - 1 goes out whole, a longer one is refused at save,
+    //    never cut ──────────────────────────────────────────────────────────
+    {
+        const std::string mode = "manual_control_with_external_sensor_and_window_detection";   // 56
+        const std::string longest(ATTR_STR_MAX - 1, 'v');
+        int trig = 30;
+        for (const std::string* v : {&mode, &longest}) {
+            const std::string rule = "ON lamp#illuminance=" + std::to_string(trig) + " DO zigbee.set lamp mode " + *v + " ENDON";
+            CHECK(simple_rules_add("r_long", rule.c_str(), &id), "a zigbee.set value of 40+ characters is accepted");
+            const int sends = stub_adapter_str_sends();
+            publish_attr("illuminance", VAL_INT, trig++);
+            drain();
+            CHECK(stub_adapter_str_sends() == sends + 1 && strcmp(stub_adapter_last_str(), v->c_str()) == 0,
+                  "... and fires with the whole value");
+        }
+        const std::string over = "ON lamp#illuminance=40 DO zigbee.set lamp mode " + std::string(ATTR_STR_MAX, 'v') + " ENDON";
+        CHECK(!simple_rules_add("r_over", over.c_str(), &id) && strstr(dsl_last_error(), "value too long (max 95)"),
+              "a value over ATTR_STR_MAX - 1 is refused: value too long (max 95)");
+
+        // A trigger literal as long: matched whole.
+        const std::string preset = "comfort_preset_for_the_living_room_evening";   // 42
+        CHECK(simple_rules_add("r_lit", ("ON lamp#preset=\"" + preset + "\" DO zigbee.set lamp brightness 41 ENDON").c_str(), &id),
+              "a trigger literal of 40+ characters is accepted");
+        stub_shadow_opt_reset();
+        publish_attr_str("preset", preset.c_str());
+        drain();
+        CHECK(stub_shadow_opt_count() == 1 && stub_shadow_opt_val() == 41, "... and matches the whole value");
+
+        // A rule saved before (RuleSlot.src text, as NVS holds it) still loads and runs.
+        RuleSlot slot{};
+        slot.rule_id = 900;
+        slot.enabled = 1;
+        const char kSaved[] = "ON lamp#illuminance=42 DO zigbee.set lamp effect colorloop ENDON";
+        slot.src_len = sizeof(kSaved) - 1;
+        std::memcpy(slot.src, kSaved, sizeof(kSaved));
+        rule_store_mark_dirty(&slot);
+        simple_rules_reload();
+        const int sends = stub_adapter_str_sends();
+        publish_attr("illuminance", VAL_INT, 42);
+        drain();
+        CHECK(stub_adapter_str_sends() == sends + 1 && strcmp(stub_adapter_last_str(), "colorloop") == 0,
+              "a saved rule loads and runs after a reload");
     }
 
     // ── failed send → NO shadow write (never lie about a command that

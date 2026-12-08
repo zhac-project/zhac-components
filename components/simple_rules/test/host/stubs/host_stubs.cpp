@@ -377,7 +377,7 @@ bool zhac_adapter_send_bool(uint64_t ieee, const char* model_id, const char* man
     return s_send_result;
 }
 static char s_last_str_key[32] = "";
-static char s_last_str[64] = "";
+static char s_last_str[128] = "";   // a zigbee.set value runs to ATTR_STR_MAX - 1
 static int  s_str_sends = 0;
 const char* stub_adapter_last_str_key() { return s_last_str_key; }
 const char* stub_adapter_last_str() { return s_last_str; }

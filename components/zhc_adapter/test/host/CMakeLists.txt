@@ -52,10 +52,11 @@ add_test(NAME tuya_mcu COMMAND tuya_mcu_host_test)
 # embedded-zhc ($EMBEDDED_ZHC_PATH, else the sibling checkout).
 set(ZHC_ADAPTER_CPP ${CMAKE_CURRENT_SOURCE_DIR}/../../src/zhc_adapter.cpp)
 if(DEFINED ENV{EMBEDDED_ZHC_PATH})
-    set(EZHC_INCLUDE $ENV{EMBEDDED_ZHC_PATH}/include)
+    set(EZHC_ROOT $ENV{EMBEDDED_ZHC_PATH})
 else()
-    set(EZHC_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../embedded-zhc/include)
+    get_filename_component(EZHC_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../embedded-zhc ABSOLUTE)
 endif()
+set(EZHC_INCLUDE ${EZHC_ROOT}/include)
 set(GLUE_SLICE ${CMAKE_CURRENT_BINARY_DIR}/adapter_glue.inc)
 add_custom_command(
     OUTPUT ${GLUE_SLICE}
@@ -104,3 +105,23 @@ target_include_directories(fallback_supplement_host_test PRIVATE
     ${EZHC_INCLUDE}/..)   # definitions/_generic/_shared.hpp
 target_compile_options(fallback_supplement_host_test PRIVATE -Wall -Wextra -Werror)
 add_test(NAME fallback_supplement COMMAND fallback_supplement_host_test)
+
+# Every definition in the hub's merged registry (merge_registries, cut out of zhc_adapter.cpp) through the real exposes
+# writer and zhac_adapter_exposes_json (round 2026-12-07 C4): no list cut or dropped, and the largest ones. Links
+# embedded-zhc's definitions from EZHC_ROOT; its own ~400 tests stay out of this suite's ctest (CTestCustom.cmake).
+add_subdirectory(${EZHC_ROOT} ezhc EXCLUDE_FROM_ALL)
+get_property(EZHC_TESTS DIRECTORY ${EZHC_ROOT} PROPERTY TESTS)
+file(WRITE ${CMAKE_BINARY_DIR}/CTestCustom.cmake "set(CTEST_CUSTOM_TESTS_IGNORE ${EZHC_TESTS})\n")
+set(REGISTRY_SLICE ${CMAKE_CURRENT_BINARY_DIR}/adapter_registry.inc)
+add_custom_command(
+    OUTPUT ${REGISTRY_SLICE}
+    COMMAND sh -c "sed -n -e '/^#include \"zhc.devices.*registr/p' -e '/^constexpr std::size_t kMaxRegistry/,/^std::atomic<bool> g_merged_ready/p' -e '/^void merge_registries() {/,/^}/p' -e '/^static std::size_t synth_tuya_exposes(/,/^}/p' -e '/^extern \"C\" size_t zhac_adapter_build_exposes_json(/,/^}/p' -e '/^extern \"C\" char\\* zhac_adapter_exposes_json(/,/^}/p' \"$0\" > \"$1\"" ${ZHC_ADAPTER_CPP} ${REGISTRY_SLICE}
+    DEPENDS ${ZHC_ADAPTER_CPP}
+    VERBATIM)
+add_executable(exposes_size_host_test test_exposes_size.cpp ${REGISTRY_SLICE})
+target_include_directories(exposes_size_host_test PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../zap_common/include)
+target_link_libraries(exposes_size_host_test PRIVATE zhc_definitions)
+add_test(NAME exposes_size COMMAND exposes_size_host_test)

@@ -12,6 +12,7 @@
 #include <span>
 
 #include "esp_attr.h"
+#include "esp_heap_caps.h"   // zhac_adapter_exposes_json: PSRAM
 #include "sdkconfig.h"      // CONFIG_ZHAC_METER_POLL_S
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -1527,6 +1528,28 @@ extern "C" size_t zhac_adapter_build_exposes_json(uint64_t ieee,
     if (pos + 1 >= cap) return 0;   // truncated
     buf[pos] = '\0';
     return pos;
+}
+
+// Written into a PSRAM buffer at the safety limit, then shrunk to the list: one pass, and the hub-local devices'
+// writers (zhac_local_exposes_fn) need no size query. ponytail: a transient 64 KB PSRAM block per call; a size
+// query first (buf = nullptr) if that ever shows in the heap.
+extern "C" char* zhac_adapter_exposes_json(uint64_t ieee, const char* model_id, const char* manufacturer_name,
+                                           size_t* len) {
+    char* buf = static_cast<char*>(heap_caps_malloc(ZHAC_EXPOSES_JSON_MAX, MALLOC_CAP_SPIRAM));
+    const size_t n = buf ? zhac_adapter_build_exposes_json(ieee, model_id, manufacturer_name, buf, ZHAC_EXPOSES_JSON_MAX)
+                         : 0;
+    if (len) *len = n;
+    if (!n) {
+        if (buf) ESP_LOGW(TAG, "%s / %s: exposes past %u B, not given", model_id ? model_id : "?",
+                          manufacturer_name ? manufacturer_name : "?", ZHAC_EXPOSES_JSON_MAX);
+        else     ESP_LOGW(TAG, "%s / %s: no memory for the exposes", model_id ? model_id : "?",
+                          manufacturer_name ? manufacturer_name : "?");
+        heap_caps_free(buf);
+        return nullptr;
+    }
+    // Shrinking stays in place; should it not, the whole block is still a valid answer.
+    if (char* fit = static_cast<char*>(heap_caps_realloc(buf, n + 1, MALLOC_CAP_SPIRAM))) buf = fit;
+    return buf;
 }
 
 // The on/off gangs of a device (onoff_gangs.hpp): the same definition, supplement and Tuya datapoint
