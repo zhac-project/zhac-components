@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include "device_cmd.h"
 #include "device_cmd_json.h"
 #include "esp_timer.h"
@@ -364,6 +365,45 @@ int main() {
     CHECK(device_cmd_set_attr(IEEE, 0, "x", &v) == DEVCMD_BAD_VALUE, "NaN -> BAD_VALUE");
     v = device_cmd_str(nullptr);
     CHECK(device_cmd_set_attr(IEEE, 0, "x", &v) == DEVCMD_BAD_VALUE && g_send.calls == 0, "null string -> BAD_VALUE, nothing sent");
+
+    // C10 fix round 1 (I2): a text of ZHAC_TEXT_MAX bytes or more is refused before anything reaches a converter,
+    // whatever the transport; 1023 bytes go through.
+    {
+        const std::string over(ZHAC_TEXT_MAX, 'x'), max(ZHAC_TEXT_MAX - 1, 'x');
+        arm(); v = device_cmd_str(over.c_str());
+        CHECK(device_cmd_set_attr(IEEE, 0, "plan", &v) == DEVCMD_TOO_LONG && g_send.calls == 0,
+              "a 1024-byte text -> TOO_LONG, nothing sent");
+        CHECK(std::strcmp(device_cmd_result_str(DEVCMD_TOO_LONG), "text value too long (max 1023 bytes)") == 0,
+              "  in words the transports answer with");
+        arm(); v = device_cmd_str(max.c_str());
+        CHECK(device_cmd_set_attr(IEEE, 0, "plan", &v) == DEVCMD_OK && g_send.calls == 1, "a 1023-byte text is sent");
+    }
+
+    // C10 fix round 1 (M1): a write the adapter kept without a frame (state-only) is a confirmed state change: the
+    // shadow takes it the way a device report goes (device_shadow_process_ieee: ZCL_ATTR, rules and Lua see it), not
+    // as an optimistic value.
+    {
+        arm(); g_kept = true; v = device_cmd_int(1);
+        CHECK(device_cmd_set_attr(IEEE, 0, "linkage", &v) == DEVCMD_OK && g_shadow.kept == 1 &&
+                  std::strcmp(g_shadow.kept_key, "linkage") == 0 && g_shadow.kept_vt == VAL_INT &&
+                  g_shadow.kept_val == 1 && g_shadow.writes == 0,
+              "kept integer -> a confirmed VAL_INT state change, no optimistic write");
+        arm(); g_kept = true; v = device_cmd_str("contact");
+        CHECK(device_cmd_set_attr(IEEE, 0, "sensor_mode", &v) == DEVCMD_OK && g_shadow.kept == 1 &&
+                  g_shadow.kept_vt == VAL_STR && std::strcmp(g_shadow.kept_str, "contact") == 0 &&
+                  g_shadow.text_writes == 0,
+              "kept text -> confirmed VAL_STR (also for a key the device never reported)");
+        arm(); g_kept = true; v = device_cmd_float(21.5);
+        CHECK(device_cmd_set_attr(IEEE, 0, "temporary_temp", &v) == DEVCMD_OK && g_shadow.kept_vt == VAL_FLOAT &&
+                  g_shadow.kept_val == 2150,
+              "kept decimal -> confirmed VAL_FLOAT x100");
+        arm(); g_kept = true; v = device_cmd_bool(true);
+        CHECK(device_cmd_set_attr(IEEE, 0, "state", &v) == DEVCMD_OK && g_shadow.kept_vt == VAL_BOOL && g_shadow.kept_val == 1,
+              "kept bool -> confirmed VAL_BOOL");
+        arm(); v = device_cmd_int(1);
+        CHECK(device_cmd_set_attr(IEEE, 0, "linkage", &v) == DEVCMD_OK && g_shadow.kept == 0 && g_shadow.writes == 1,
+              "a write with a frame stays optimistic");
+    }
 
     // JSON values, as the transports receive them
     JsonDocument d;

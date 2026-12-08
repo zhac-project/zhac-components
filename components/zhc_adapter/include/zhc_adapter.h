@@ -467,7 +467,8 @@ bool zhac_adapter_configure(uint64_t ieee, uint16_t nwk,
 // sends them, one read frame per cluster. A converter that takes the value and
 // writes no frame (returns true with out_size 0) is a state-only write (round
 // 2026-12-07 C10, z2m settings kept in the device's state and sent nowhere):
-// true, nothing on air, nothing held or read back; device_cmd keeps the value.
+// true, nothing on air, nothing held or read back, and zhac_adapter_last_send_kept()
+// says so; device_cmd keeps the value as a confirmed state change.
 //
 // Definition polls (z2m m.poll, C10): config steps flagged 0x40
 // (zhac_meter::kStepFlagPoll, src/meter_poll.hpp) -- a Read, or a Callback with
@@ -510,6 +511,11 @@ bool zhac_adapter_send_number(uint64_t ieee,
                                uint16_t nwk_addr, uint8_t dst_endpoint,
                                const char* key, double value,
                                uint16_t transition_ds);
+
+// Was the last zhac_adapter_send_* call on this task a state-only write (the
+// converter took the value and wrote no frame)? Per task (thread_local), so a
+// caller asks right after its own send (C10 fix round 1, M1).
+bool zhac_adapter_last_send_kept(void);
 
 // After a colour write (color_hex, color, color_xy, color_hs, color_x / color_y,
 // hue, saturation): the light's colour as the hub will publish it, from the

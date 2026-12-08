@@ -202,7 +202,8 @@ bool Scheduler::offline(std::uint64_t ieee) const {
 
 namespace {
 std::uint32_t row_every_ms(std::uint16_t every_s) {
-    return every_s ? static_cast<std::uint32_t>(every_s) * 1000u : kDefaultPollMs;
+    if (!every_s) return kDefaultPollMs;
+    return static_cast<std::uint32_t>(every_s < kMinPollS ? kMinPollS : every_s) * 1000u;
 }
 }  // namespace
 
@@ -221,14 +222,31 @@ bool Scheduler::set_rows(std::uint64_t ieee, const void* def, const PollRow* row
     return true;
 }
 
-std::size_t Scheduler::take_rows_due(std::uint32_t now_ms, RowDue* out, std::size_t max) {
-    std::size_t n = 0;
-    for (const auto& s : slots_) {
-        for (std::uint8_t r = 0; s.ieee && r < s.rows && n < max; ++r) {
-            if (static_cast<std::int32_t>(now_ms - s.row_due_ms[r]) < 0) continue;
-            out[n++] = RowDue{s.ieee, s.nwk, s.def, s.row_step[r]};
+std::size_t Scheduler::take_rows_due(std::uint32_t now_ms, RowDue* out, std::size_t max, std::size_t* due) {
+    // ponytail: one scan of the table per row handed out (max is kMaxPerTick, 2): 2 x 800 row checks a tick.
+    std::size_t n = 0, total = 0;
+    for (const auto& s : slots_)
+        for (std::uint8_t r = 0; s.ieee && r < s.rows; ++r)
+            total += static_cast<std::int32_t>(now_ms - s.row_due_ms[r]) >= 0;
+    if (due) *due = total;
+    while (n < max && n < total) {
+        const Slot*  best = nullptr;
+        std::uint8_t best_r = 0;
+        std::uint32_t best_late = 0;
+        for (const auto& s : slots_) {
+            for (std::uint8_t r = 0; s.ieee && r < s.rows; ++r) {
+                const std::int32_t late = static_cast<std::int32_t>(now_ms - s.row_due_ms[r]);
+                if (late < 0) continue;
+                bool taken = false;   // handed out already this call
+                for (std::size_t i = 0; i < n && !taken; ++i) taken = out[i].ieee == s.ieee && out[i].step == s.row_step[r];
+                if (taken || (best && static_cast<std::uint32_t>(late) <= best_late)) continue;
+                best = &s;
+                best_r = r;
+                best_late = static_cast<std::uint32_t>(late);
+            }
         }
-        if (n >= max) break;
+        if (!best) break;
+        out[n++] = RowDue{best->ieee, best->nwk, best->def, best->row_step[best_r]};
     }
     return n;
 }

@@ -2281,17 +2281,28 @@ std::uint8_t meter_flags_for(const zhac_poll_device_t& d, const zhc::PreparedDef
 // scheduler keeps the first kPollRows of a device that stays awake, read at most kMaxPerTick a tick.
 std::size_t poll_rows_of(const zhc::PreparedDefinition& def, zhac_meter::PollRow* out) {
     std::size_t n = 0;
-    for (std::uint8_t i = 0; def.config_steps && i < def.config_steps_count && n < zhac_meter::kPollRows; ++i) {
+    for (std::uint8_t i = 0; def.config_steps && i < def.config_steps_count; ++i) {
         const zhc::ConfigStep& s = def.config_steps[i];
         if (!(s.flags & zhac_meter::kStepFlagPoll)) continue;
-        if (s.op != zhc::ConfigStepOp::Read && s.op != zhc::ConfigStepOp::Callback) continue;
+        if (s.op != zhc::ConfigStepOp::Read && s.op != zhc::ConfigStepOp::Callback) {
+            ESP_LOGW(TAG, "[poll] %s: step %u is flagged poll but neither Read nor Callback -- never run",
+                     def.model ? def.model : "?", static_cast<unsigned>(i));
+            continue;
+        }
+        if (n == zhac_meter::kPollRows) {
+            ESP_LOGW(TAG, "[poll] %s: more than %u poll steps -- step %u and later never run",
+                     def.model ? def.model : "?", static_cast<unsigned>(zhac_meter::kPollRows), static_cast<unsigned>(i));
+            break;
+        }
         out[n++] = zhac_meter::PollRow{i, s.wait_ms};
     }
     return n;
 }
 
 // A Callback row: the definition's callback with the configure context (its hooks reach the device by slot), on the
-// row's endpoint (0 = 1, as the configure walk).
+// row's endpoint (0 = 1, as the configure walk). No configure_sleep: it runs on the wake task, which also sends the
+// held writes of sleeping devices and the read-backs, so a poll must not wait (review M2). One callback row counts
+// once against the tick budget, however many reads it sends.
 bool poll_callback(const zhc::PreparedDefinition& def, const zhc::ConfigStep& s, std::uint64_t ieee,
                    std::uint16_t nwk) {
     if (!def.config_callbacks || s.cmd_id >= def.config_callbacks_count || !def.config_callbacks[s.cmd_id]) return false;
@@ -2300,6 +2311,7 @@ bool poll_callback(const zhc::PreparedDefinition& def, const zhc::ConfigStep& s,
     latch_cfg_nwk(idx, nwk);
     zhc::RuntimeContext ctx{};
     configure_ctx(ctx, idx, nwk);
+    ctx.configure_sleep = nullptr;
     return def.config_callbacks[s.cmd_id](nwk, s.endpoint ? s.endpoint : 1, ctx);
 }
 
@@ -2428,10 +2440,16 @@ void meter_tick() {
 
     // Definition polls: a row goes again one interval later whether it went or not (as the meter's I-2).
     zhac_meter::RowDue rows_due[zhac_meter::kMaxPerTick];
-    std::size_t nrd = 0;
+    std::size_t nrd = 0, due_all = 0;
     {
         MeterLock l;
-        if (l.ok) nrd = g_meter.take_rows_due(now, rows_due, zhac_meter::kMaxPerTick);
+        if (l.ok) nrd = g_meter.take_rows_due(now, rows_due, zhac_meter::kMaxPerTick, &due_all);
+    }
+    static bool s_poll_over = false;   // said once a boot: the most overdue go first, every interval stretches
+    if (due_all > zhac_meter::kMaxPerTick && !s_poll_over) {
+        s_poll_over = true;
+        ESP_LOGW(TAG, "[poll] %u definition polls due, %u run a tick -- polls run later than their interval",
+                 static_cast<unsigned>(due_all), static_cast<unsigned>(zhac_meter::kMaxPerTick));
     }
     for (std::size_t i = 0; i < nrd; ++i) {
         const auto* def = static_cast<const zhc::PreparedDefinition*>(rows_due[i].def);
@@ -2513,9 +2531,13 @@ void wake_task(void*) {
 // An encoded write on its way: numbered (a Tuya command), logged, sent, held for a device that sleeps, read back
 // when the converter asked. A converter that took the value and wrote no frame (frame_size 0) is done here: z2m
 // keeps such a setting in the device's state only and sends nothing (MakeDIY MD-GATE sensor_mode, TRV-ZBT linkage
-// ON, TP-WGZBA temporary-mode values while it is off), or the converter sent its frames itself through the
-// configure hooks. Either way a success: device_cmd keeps the value in the shadow and publishes it (round
-// 2026-12-07 C10, state-only writes).
+// ON, TP-WGZBA temporary-mode values while it is off). The write path's context has no configure hooks, so a
+// converter cannot send frames of its own here. A success: zhac_adapter_last_send_kept() says so, and device_cmd
+// keeps the value as a confirmed state change (round 2026-12-07 C10, state-only writes; fix round 1 M1).
+// Was this task's last send a state-only write (zhac_adapter_last_send_kept). Per task: device_cmd asks right after
+// its own send, while another task may be sending (device_timer.cpp's t_own is the same pattern).
+thread_local bool t_send_kept = false;
+
 bool send_encoded(uint64_t ieee, const char* key, const zhc::Value& value, uint16_t nwk, uint8_t target_ep,
                   const zhc::TzDispatchResult& r, std::uint8_t* frame) {
     // A Tuya dataRequest / sendData carries its own 2-byte sequence after the
@@ -2548,7 +2570,8 @@ bool send_encoded(uint64_t ieee, const char* key, const zhc::Value& value, uint1
              static_cast<unsigned long long>(ieee), key, shown, target_ep, r.cluster_id,
              static_cast<unsigned>(r.frame_size));
 
-    if (r.frame_size == 0) {
+    t_send_kept = r.frame_size == 0;
+    if (t_send_kept) {
         ESP_LOGI(TAG, "[zhc-send] 0x%016llx %s kept in its state, no frame", static_cast<unsigned long long>(ieee), key);
         return true;
     }
@@ -2569,6 +2592,7 @@ bool dispatch_and_send(uint64_t ieee,
                         uint16_t nwk_addr, uint8_t dst_ep,
                         const char* key, const zhc::Value& value,
                         std::uint16_t transition_ds) {
+    t_send_kept = false;   // until send_encoded says otherwise
     if (!model_id || !key) return false;
 
     // Reuse the per-ieee cached def that try_decode maintains (def 6)
@@ -2647,6 +2671,8 @@ bool dispatch_and_send(uint64_t ieee,
     return send_encoded(ieee, key, value, nwk_addr, target_ep, r, frame);
 }
 }  // namespace
+
+extern "C" bool zhac_adapter_last_send_kept(void) { return t_send_kept; }
 
 extern "C" void zhac_adapter_register_send(zhac_af_send_fn_t fn) {
     g_af_send = fn;

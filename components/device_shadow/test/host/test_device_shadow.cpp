@@ -1839,6 +1839,19 @@ int main() {
         g_stub_spiram_fail = true;
         CHECK(!device_shadow_text_put(M, "k70", max.data(), max.size(), slot), "no PSRAM: the long text is refused");
         g_stub_spiram_fail = false;
+        // Fix round 1 (review M7): a set-path text that looks like a marker is still that text.
+        const char forged[] = "\x1e" "12345678";
+        char fslot[ATTR_STR_MAX] = {};
+        ShadowText tf;
+        CHECK(device_shadow_text_put(M, "forged", forged, 9, fslot) && device_shadow_text(M, "forged", fslot, &tf) &&
+                  strcmp(tf.s, forged) == 0,
+              "a text shaped like a marker reads back as itself");
+        // A JSON-marked put keeps the flag, short or long.
+        char jslot[ATTR_STR_MAX] = {};
+        ShadowText tj;
+        CHECK(device_shadow_text_put(M, "zones", "[1]", 3, jslot, true) && jslot[0] == kZclLongMark &&
+                  device_shadow_text(M, "zones", jslot, &tj) && tj.json && strcmp(tj.s, "[1]") == 0,
+              "a JSON text, even a short one, is kept in the table and read back as JSON");
     }
 
     printf("\n%s — %d failure(s)\n", s_failures ? "FAILED" : "ALL PASS", s_failures);

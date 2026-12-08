@@ -178,15 +178,18 @@ extern "C" void zhc_shadow_update_cb(uint64_t ieee,
             // Up to ZHAC_TEXT_MAX - 1 bytes (a zone list, a schedule as JSON text): a longer one is not kept,
             // never cut (a cut composite is garbage). Past a slot it goes to the shadow's long-text table and the
             // slot gets its marker (device_shadow_text_put). Often radio bytes (a keypad's action_code): made
-            // JSON-safe first (ZR-03).
-            const size_t n = strnlen(str_val, ZHAC_TEXT_MAX);
+            // JSON-safe first (ZR-03). A leading kZclJsonMark says the text is JSON: stripped here (copy_text would
+            // make it '?'), kept as JSON (C10 fix round 1).
+            const bool  json = str_val[0] == kZclJsonMark;
+            const char* body = str_val + (json ? 1 : 0);
+            const size_t n = strnlen(body, ZHAC_TEXT_MAX);
             if (n >= ZHAC_TEXT_MAX) {
                 ESP_LOGW(TAG, "0x%016llx %s: text of %u+ bytes not kept", static_cast<unsigned long long>(ieee), key,
                          static_cast<unsigned>(ZHAC_TEXT_MAX));
                 return;
             }
-            const size_t len = zigbee_copy_text(s_text, sizeof(s_text), reinterpret_cast<const uint8_t*>(str_val), n);
-            if (!device_shadow_text_put(ieee, attr.key, s_text, len, attr.str_val)) return;
+            const size_t len = zigbee_copy_text(s_text, sizeof(s_text), reinterpret_cast<const uint8_t*>(body), n);
+            if (!device_shadow_text_put(ieee, attr.key, s_text, len, attr.str_val, json)) return;
             break;
         }
         default:

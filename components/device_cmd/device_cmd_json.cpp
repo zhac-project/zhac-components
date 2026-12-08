@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "device_cmd_json.h"
 
+#include "esp_heap_caps.h"
 #include "zcl_attribute.h"   // ZHAC_TEXT_MAX
 
 bool device_cmd_value_from_json(JsonVariantConst v, DevCmdValue* out, DevCmdText* text) {
@@ -10,7 +11,9 @@ bool device_cmd_value_from_json(JsonVariantConst v, DevCmdValue* out, DevCmdText
         const size_t n = measureJson(v);
         if (n >= ZHAC_TEXT_MAX) return false;
         std::free(text->s);
-        text->s = static_cast<char*>(std::malloc(n + 1));   // the command's while, at most 1 KB
+        // The command's while, at most 1 KB: PSRAM, else wherever there is room (C10 fix round 1). free() takes both.
+        text->s = static_cast<char*>(heap_caps_malloc(n + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!text->s) text->s = static_cast<char*>(std::malloc(n + 1));
         if (!text->s) return false;
         serializeJson(v, text->s, n + 1);
         *out = device_cmd_str(text->s);

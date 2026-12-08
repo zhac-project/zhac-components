@@ -26,6 +26,7 @@ const char* device_cmd_result_str(DevCmdResult r) {
         case DEVCMD_LOCAL:        return "hub I/O device: change its pins in Settings > I/O";
         case DEVCMD_TIMER_ORDER:  return "Turn-off time is before turn-on time";
         case DEVCMD_TIMER_FULL:   return "Too many timers";
+        case DEVCMD_TOO_LONG:     return "text value too long (max 1023 bytes)";
     }
     return "failed";
 }
@@ -106,6 +107,23 @@ void mirror_brightness_step(uint64_t ieee, bool onoff, int64_t delta) {
     device_shadow_update_optimistic(ieee, "brightness", VAL_INT, static_cast<int32_t>(level));
     if (onoff) device_shadow_update_optimistic(ieee, "state", VAL_BOOL, level != 0 ? 1 : 0);
 }
+// A state-only write as a confirmed state change: bool, integer ("state" as a bool), decimal x100, or text (a long
+// one through the long-text table).
+void keep_value(uint64_t ieee, const char* key, const DevCmdValue* v) {
+    ZclAttribute a{};
+    switch (v->kind) {
+        case DEVCMD_BOOL:  zcl_attr_set_int(&a, key, v->b ? 1 : 0, VAL_BOOL); break;
+        case DEVCMD_INT:
+            zcl_attr_set_int(&a, key, static_cast<int32_t>(v->i), std::strcmp(key, "state") == 0 ? VAL_BOOL : VAL_INT);
+            break;
+        case DEVCMD_FLOAT: zcl_attr_set_int(&a, key, static_cast<int32_t>(std::lround(v->f * 100.0)), VAL_FLOAT); break;
+        case DEVCMD_STR:
+            zcl_attr_set_str(&a, key, "");
+            if (!device_shadow_text_put(ieee, key, v->s, std::strlen(v->s), a.str_val)) return;
+            break;
+    }
+    device_shadow_process_ieee(ieee, &a, 1);
+}
 }  // namespace
 
 static device_cmd_local_fn s_local = nullptr;
@@ -123,6 +141,8 @@ DevCmdResult device_cmd_set_attr_ex(uint64_t ieee, uint8_t ep, const char* key, 
     if (v->kind == DEVCMD_STR && !v->s) return DEVCMD_BAD_VALUE;
     if (v->kind > DEVCMD_STR) return DEVCMD_BAD_VALUE;
     if (v->kind == DEVCMD_FLOAT && v->f != v->f) return DEVCMD_BAD_VALUE;   // NaN
+    // Every transport's text stops here at ZHAC_TEXT_MAX - 1 bytes, so no converter gets more (C10 fix round 1, I2).
+    if (v->kind == DEVCMD_STR && std::strlen(v->s) >= ZHAC_TEXT_MAX) return DEVCMD_TOO_LONG;
     // 0xFFFF is the adapter's "none", so 65534 is the largest fade.
     if (transition_ds != -1 && (transition_ds < 0 || transition_ds > 65534)) return DEVCMD_BAD_VALUE;
 
@@ -182,6 +202,13 @@ DevCmdResult device_cmd_set_attr_ex(uint64_t ieee, uint8_t ep, const char* key, 
             break;
     }
     if (!ok) return DEVCMD_NO_CONVERTER;
+
+    // A state-only write (the converter kept the value, nothing went on air): final, not optimistic -- a confirmed
+    // state change, the way a device report goes, so rules and Lua see it (C10 fix round 1, M1).
+    if (zhac_adapter_last_send_kept()) {
+        keep_value(ieee_cp, key, v);
+        return DEVCMD_OK;
+    }
 
     // A move or step is a command, not a state: no shadow attribute is made
     // for it (brightness_step still shifts the brightness it leads to).

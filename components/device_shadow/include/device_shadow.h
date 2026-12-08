@@ -193,7 +193,10 @@ static constexpr uint8_t kLongTexts = 64;
 // text, if any, is dropped), else its marker with the text kept in the table.
 // False when len >= ZHAC_TEXT_MAX or the table cannot be had (no memory): the
 // caller keeps nothing. Takes the shadow's leaf lock; allocates; no flash.
-bool device_shadow_text_put(uint64_t ieee, const char* key, const char* text, size_t len, char* slot);
+// `json`: the text is JSON (an object or array the decoder marked, kZclJsonMark):
+// kept in the table whatever its length, and readers get ShadowText::json.
+bool device_shadow_text_put(uint64_t ieee, const char* key, const char* text, size_t len, char* slot,
+                            bool json = false);
 
 // A VAL_STR value as readers show it (WS, REST, MQTT, Home Assistant, Lua's
 // get_attr, a converter's kept state): `s` is the text, NUL-terminated, valid
@@ -202,6 +205,7 @@ bool device_shadow_text_put(uint64_t ieee, const char* key, const char* text, si
 struct ShadowText {
     const char* s = nullptr;
     size_t      len = 0;
+    bool        json = false;               // JSON text: publish it as JSON (WS / MQTT), not as a string
     char*       owned = nullptr;            // a long text's PSRAM copy
     char        small[ATTR_STR_MAX + 1] = {};
     ShadowText() = default;

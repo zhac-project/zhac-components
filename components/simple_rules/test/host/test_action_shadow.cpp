@@ -31,6 +31,7 @@ extern const char* stub_shadow_opt_key(void);
 extern uint8_t     stub_shadow_opt_vt(void);
 extern int32_t     stub_shadow_opt_val(void);
 extern void        stub_adapter_send_set_result(bool r);
+extern void        stub_adapter_kept_next(bool k);
 extern const char* stub_adapter_last_str_key(void);
 extern const char* stub_adapter_last_str(void);
 extern int         stub_adapter_str_sends(void);
@@ -245,6 +246,17 @@ int main() {
         CHECK(stub_mqtt_last_payload() == v37, "a publish of %value% carries it whole");
         CHECK(stub_log_count('I', ("(lamp#action=" + v37 + ")").c_str()) == 1, "the fired line shows it whole");
     }
+
+    // ── C10 fix round 1 (M1): a state-only write (kept, no frame) is a state change rules see ─────────
+    stub_shadow_opt_reset();
+    CHECK(simple_rules_add("r_keep", "ON lamp#vibration=1 DO zigbee.set lamp linkage 1 ENDON", &id) &&
+              simple_rules_add("r_linked", "ON lamp#linkage=1 DO zigbee.set lamp state 1 ENDON", &id),
+          "install a rule that keeps linkage and one that fires on it");
+    stub_adapter_kept_next(true);   // the converter keeps linkage in the device's state, no frame
+    publish_attr("vibration", VAL_BOOL, 1);
+    drain();
+    CHECK(stub_shadow_opt_count() == 1 && strcmp(stub_shadow_opt_key(), "state") == 0,
+          "the kept linkage=1 fires the rule on linkage (it reached the rules as ZCL_ATTR)");
 
     // ── failed send → NO shadow write (never lie about a command that
     //    didn't go out) ───────────────────────────────────────────────────

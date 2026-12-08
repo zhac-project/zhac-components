@@ -55,6 +55,11 @@ static constexpr uint8_t ATTR_STR_MAX = 96;
 static constexpr std::size_t ZHAC_TEXT_MAX = 1024;
 static constexpr char        kZclLongMark  = '\x1E';
 static constexpr std::size_t kZclLongMarkLen = 9;   // the mark + 8 hex digits
+// A decoded text that starts with this byte is JSON (an object or array: a z2m list or composite expose such as the
+// FP400 zone list): the hub strips it, keeps the text as JSON (device_shadow_text_put `json`) and publishes it as JSON
+// on WS, REST and MQTT, as z2m does; JSON that does not parse goes out as text (C10 fix round 1). The library sets it
+// (embedded-zhc, phase B: the same value).
+static constexpr char        kZclJsonMark  = '\x1D';
 
 struct __attribute__((packed)) ZclAttribute {
     char     key[ATTR_KEY_MAX];   // 0-47   null-terminated

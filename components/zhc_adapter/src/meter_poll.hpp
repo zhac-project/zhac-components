@@ -92,6 +92,7 @@ std::uint32_t stagger(std::uint64_t ieee, std::uint32_t interval_ms);
 constexpr std::uint8_t  kStepFlagPoll  = 0x40;          // == zhc::kStepFlagPoll (embedded-zhc, phase B)
 constexpr std::size_t   kPollRows      = 4;
 constexpr std::uint32_t kDefaultPollMs = 60u * 1000u;   // z2m's usual defaultIntervalSeconds
+constexpr std::uint16_t kMinPollS      = 10;            // a shorter interval runs at this (z2m polls are >= 10 s)
 
 struct PollRow {
     std::uint8_t  step;      // index into the definition's config_steps
@@ -182,8 +183,10 @@ public:
     // offset inside its interval, then every interval. Rows past kPollRows are dropped. False when the device is
     // unknown. forget / end_scan drop them with the device.
     bool set_rows(std::uint64_t ieee, const void* def, const PollRow* rows, std::size_t n, std::uint32_t now_ms);
-    // Up to `max` rows due at `now_ms`, in table order. They stay due until row_polled().
-    std::size_t take_rows_due(std::uint32_t now_ms, RowDue* out, std::size_t max);
+    // Up to `max` rows due at `now_ms`, the most overdue first, so a tick budget smaller than the demand stretches
+    // every row's interval alike instead of starving the end of the table. They stay due until row_polled().
+    // `due`, when given, gets how many rows were due in all (more than `max`: over budget).
+    std::size_t take_rows_due(std::uint32_t now_ms, RowDue* out, std::size_t max, std::size_t* due = nullptr);
     // The row went (or could not): its next turn is one interval from now.
     void row_polled(std::uint64_t ieee, std::uint8_t step, std::uint32_t now_ms);
 

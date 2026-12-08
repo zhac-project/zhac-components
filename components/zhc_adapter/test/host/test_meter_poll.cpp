@@ -453,18 +453,18 @@ static void test_def_rows_poll_on_their_own_interval() {
 static void test_def_rows_capped_and_dropped() {
     Scheduler s;
     assert(s.add(kPlug, 1, 0, 0, kMin) && s.add(kPlug2, 2, 0, 0, kMin));
-    const PollRow many[6] = {{0, 1}, {1, 1}, {2, 1}, {3, 1}, {4, 1}, {5, 1}};
+    const PollRow many[6] = {{0, 10}, {1, 10}, {2, 10}, {3, 10}, {4, 10}, {5, 10}};
     assert(s.set_rows(kPlug, &kDefTag, many, 6, 0));         // only the first kPollRows are kept
     assert(s.set_rows(kPlug2, &kDefTag, many, 1, 0));
     RowDue d[16];
-    const std::size_t n = s.take_rows_due(5000, d, 16);
+    const std::size_t n = s.take_rows_due(10000, d, 16);
     assert(n == kPollRows + 1);
     for (std::size_t i = 0; i < n; ++i) assert(d[i].step < kPollRows);
-    assert(s.take_rows_due(5000, d, kMaxPerTick) == kMaxPerTick);   // the per-tick cap
+    assert(s.take_rows_due(10000, d, kMaxPerTick) == kMaxPerTick);   // the per-tick cap
     const PollRow none[1] = {{0, 0}};
     assert(s.set_rows(kPlug2, nullptr, none, 0, 0));          // no rows any more
     s.forget(kPlug);
-    assert(s.take_rows_due(10000, d, 16) == 0);
+    assert(s.take_rows_due(20000, d, 16) == 0);
 }
 
 static void test_def_rows_default_interval() {
@@ -476,6 +476,48 @@ static void test_def_rows_default_interval() {
     std::uint32_t t = 0;
     while (take_rows(s, t, d) == 0) t += 1000;
     assert(take_rows(s, t + kDefaultPollMs - 1000, d) == 0 && take_rows(s, t + kDefaultPollMs, d) == 1);
+}
+
+// Fix round 1 (review I1): more rows due than a tick runs -- 13 devices x 2 rows at 60 s = 26 a minute against 24 --
+// every row still runs, most overdue first, within two intervals of its last run; the over-budget count is told.
+static void test_def_rows_fair_over_budget() {
+    Scheduler s;
+    const PollRow rows[2] = {{1, 60}, {2, 60}};
+    for (std::uint64_t i = 0; i < 13; ++i) {
+        assert(s.add(0x1000 + i, static_cast<std::uint16_t>(i), 0, 0, kMin));
+        assert(s.set_rows(0x1000 + i, &kDefTag, rows, 2, 0));
+    }
+    std::uint32_t last[13][3] = {}, worst = 0;
+    bool told = false;
+    RowDue d[kMaxPerTick];
+    for (std::uint32_t t = 0; t <= 30u * 60u * 1000u; t += kTickMs) {
+        std::size_t due = 0;
+        const std::size_t n = s.take_rows_due(t, d, kMaxPerTick, &due);
+        told |= due > kMaxPerTick;
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::size_t dev = static_cast<std::size_t>(d[i].ieee - 0x1000);
+            if (last[dev][d[i].step] && t - last[dev][d[i].step] > worst) worst = t - last[dev][d[i].step];
+            last[dev][d[i].step] = t ? t : 1;
+            s.row_polled(d[i].ieee, d[i].step, t);
+        }
+    }
+    for (int dev = 0; dev < 13; ++dev) assert(last[dev][1] > 25u * 60u * 1000u && last[dev][2] > 25u * 60u * 1000u);
+    assert(worst <= 2 * 60000u);
+    assert(told);
+}
+
+// Review M3: an interval under kMinPollS runs at kMinPollS, not every tick.
+static void test_def_rows_interval_floor() {
+    Scheduler s;
+    assert(s.add(kPlug, 1, 0, 0, kMin));
+    const PollRow row[1] = {{4, 1}};
+    assert(s.set_rows(kPlug, &kDefTag, row, 1, 0));
+    RowDue d[kMaxPerTick];
+    std::uint32_t first = 0, second = 0;
+    for (std::uint32_t t = 0; t <= 60000 && !second; t += 1000) {
+        if (take_rows(s, t, d)) (first ? second : first) = t ? t : 1;
+    }
+    assert(first && second && second - first == kMinPollS * 1000u);
 }
 
 int main() {
@@ -509,6 +551,8 @@ int main() {
     test_def_rows_poll_on_their_own_interval();
     test_def_rows_capped_and_dropped();
     test_def_rows_default_interval();
+    test_def_rows_fair_over_budget();
+    test_def_rows_interval_floor();
     std::puts("meter_poll: all passed");
     return 0;
 }

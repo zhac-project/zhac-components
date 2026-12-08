@@ -26,6 +26,13 @@
 //     "color_temp"; any colour key (color_hex, color, color_xy, color_hs,
 //     color_x / color_y, hue, saturation) also sets color_hex (the colour at
 //     full brightness) and color_mode from the converter's memory;
+//   * a text of ZHAC_TEXT_MAX (1024) bytes or more is refused as DEVCMD_TOO_LONG
+//     before anything is sent, from every transport, so a converter never gets
+//     more than 1023 bytes;
+//   * a write the adapter kept without a frame (a state-only setting,
+//     zhac_adapter_last_send_kept) is a confirmed state change: the shadow takes
+//     it the way a device report goes (device_shadow_process_ieee), so rules and
+//     Lua see it, text included, whether or not the device ever reported the key;
 //   * a color_hex that is not "#rrggbb", or is black, is refused as
 //     DEVCMD_BAD_COLOUR before anything is sent or stored;
 //   * a key the hub owns itself (device timers) is taken by the pre-hook
@@ -72,6 +79,7 @@ typedef enum {
     DEVCMD_LOCAL,          // remove: a device on the hub itself (Hub I/O) goes with its pin config
     DEVCMD_TIMER_ORDER,    // device timers: the turn-off time is before the turn-on time
     DEVCMD_TIMER_FULL,     // device timers: no room for one more timer
+    DEVCMD_TOO_LONG,       // a text value of ZHAC_TEXT_MAX bytes or more (C10 fix round 1): nothing sent
 } DevCmdResult;
 
 // The words every transport answers with. Stable: the web UI and the docs use them.

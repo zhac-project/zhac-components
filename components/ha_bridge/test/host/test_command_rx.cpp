@@ -69,9 +69,11 @@ int main() {
     expect("a 630-byte object is taken whole as its JSON text",
            rx("zhac/devices/00158D0007A1B2C3/configure_device_setup/set", obj.c_str()) && g_posted == 1 &&
                g_value == quoted);
-    const std::string huge(2 * ZHAC_TEXT_MAX + 1, 'h');
-    expect("a payload past twice ZHAC_TEXT_MAX is ours but dropped",
-           rx(set, huge.c_str()) && g_posted == 0);
+    // Fix round 1 (I2): the converter never gets more than ZHAC_TEXT_MAX - 1 bytes: a payload of ZHAC_TEXT_MAX is
+    // dropped (an object would reach it as a string of that length), 1023 bytes are taken.
+    const std::string over(ZHAC_TEXT_MAX, 'h'), max(ZHAC_TEXT_MAX - 1, 'h');
+    expect("a payload of ZHAC_TEXT_MAX bytes is ours but dropped", rx(set, over.c_str()) && g_posted == 0);
+    expect("  1023 bytes are taken", rx(set, max.c_str()) && g_posted == 1 && g_value == "\"" + max + "\"");
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail;
 }

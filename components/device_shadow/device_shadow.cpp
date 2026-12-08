@@ -584,6 +584,7 @@ struct LongText {
     uint32_t hash;                 // what the slot's marker carries
     uint32_t seq;                  // put order: the smallest gives way when the table is full
     uint16_t len;
+    bool     json;                 // JSON text (device_shadow_text_put `json`)
     char*    text;
 };
 static LongText* s_long     = nullptr;
@@ -611,9 +612,11 @@ static void long_drop_locked(uint64_t ieee, const char* key) {
     }
 }
 
-bool device_shadow_text_put(uint64_t ieee, const char* key, const char* text, size_t len, char* slot) {
+bool device_shadow_text_put(uint64_t ieee, const char* key, const char* text, size_t len, char* slot, bool json) {
     if (!key || !text || !slot || len >= ZHAC_TEXT_MAX) return false;
-    if (len < ATTR_STR_MAX) {
+    // A short text that starts with a mark byte (a set-path text cannot be told from a marker otherwise, review M7)
+    // goes to the table like a long one.
+    if (len < ATTR_STR_MAX && !json && text[0] != kZclLongMark && text[0] != kZclJsonMark) {
         memcpy(slot, text, len);
         slot[len] = '\0';
         if (s_long && s_mutex) {
@@ -624,7 +627,7 @@ bool device_shadow_text_put(uint64_t ieee, const char* key, const char* text, si
         return true;
     }
     if (!s_mutex || !ieee) return false;
-    const uint32_t h = long_hash(text, len);
+    const uint32_t h = long_hash(text, len) ^ (json ? 0x5bd1e995u : 0u);   // JSON or not is part of the value
     bool ok = false;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     if (!s_long) {
@@ -655,6 +658,7 @@ bool device_shadow_text_put(uint64_t ieee, const char* key, const char* text, si
             buf[len] = '\0';
             t->text = buf;
             t->len  = static_cast<uint16_t>(len);
+            t->json = json;
             t->hash = h;
             t->seq  = ++s_long_seq;
             t->ieee = ieee;
@@ -686,7 +690,8 @@ bool device_shadow_text(uint64_t ieee, const char* key, const char* str_val, Sha
     char* copy = t ? static_cast<char*>(heap_caps_malloc(t->len + 1u, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) : nullptr;
     if (copy) {
         memcpy(copy, t->text, t->len + 1u);
-        out->len = t->len;
+        out->len  = t->len;
+        out->json = t->json;
     }
     xSemaphoreGive(s_mutex);
     if (!copy) return false;

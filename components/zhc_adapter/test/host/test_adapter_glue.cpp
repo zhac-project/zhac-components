@@ -197,6 +197,7 @@ static void latch_cfg_nwk(std::uint16_t, std::uint16_t nwk) { g_latched_nwk = nw
 static void configure_ctx(zhc::RuntimeContext& ctx, std::uint16_t idx, std::uint16_t nwk) {
     ctx.device_index = idx;
     ctx.device_nwk   = nwk;
+    ctx.configure_sleep = [](std::uint16_t) {};   // as the real one: the poll callback must take it away
 }
 static zhc::TimerScheduler g_timer_scheduler{};   // hub_ctx hands it over; never called here
 
@@ -469,8 +470,10 @@ static bool poll_radio(uint64_t ieee, uint16_t nwk, uint8_t ep, uint16_t cluster
 static int           g_cb_runs = 0;
 static std::uint8_t  g_cb_ep   = 0;
 static std::uint16_t g_cb_idx  = 0;
+static bool          g_cb_sleep = true;
 static bool zones_poll(std::uint16_t, std::uint8_t ep, zhc::RuntimeContext& ctx) {
     g_cb_runs++;
+    g_cb_sleep = ctx.configure_sleep != nullptr;
     g_cb_ep  = ep;
     g_cb_idx = ctx.device_index;
     return true;
@@ -495,6 +498,17 @@ static void def_polls() {
     expect("poll rows: the flagged Read and Callback steps, each with its interval",
            n == 3 && rows[0].step == 1 && rows[0].every_s == 60 && rows[1].step == 2 && rows[1].every_s == 300 &&
                rows[2].step == 3 && rows[2].every_s == 0);
+    static const zhc::ConfigStep kFive[] = {
+        {zhc::ConfigStepOp::Read, 1, 0x0006, 0, zhac_meter::kStepFlagPoll, kOnOffAttr, 2, 60, 0},
+        {zhc::ConfigStepOp::Read, 1, 0x0006, 0, zhac_meter::kStepFlagPoll, kOnOffAttr, 2, 60, 0},
+        {zhc::ConfigStepOp::Read, 1, 0x0006, 0, zhac_meter::kStepFlagPoll, kOnOffAttr, 2, 60, 0},
+        {zhc::ConfigStepOp::Read, 1, 0x0006, 0, zhac_meter::kStepFlagPoll, kOnOffAttr, 2, 60, 0},
+        {zhc::ConfigStepOp::Read, 1, 0x0006, 0, zhac_meter::kStepFlagPoll, kOnOffAttr, 2, 60, 0},
+    };
+    zhc::PreparedDefinition five{};
+    five.config_steps       = kFive;
+    five.config_steps_count = 5;
+    expect("  the first kPollRows of more (the rest logged)", poll_rows_of(five, rows) == zhac_meter::kPollRows);
     zhc::PreparedDefinition plain{};
     expect("  none for a definition without them", poll_rows_of(plain, rows) == 0);
 
@@ -511,6 +525,7 @@ static void def_polls() {
     expect("a due Callback row runs the definition's callback with the configure context, on its endpoint",
            run_poll_row(def, 2, kPlug, 0x4321) && g_cb_runs == 1 && g_cb_ep == 2 && g_cb_idx == 3 &&
                g_latched_nwk == 0x4321);
+    expect("  with no configure_sleep: a poll never stalls the wake task (review M2)", !g_cb_sleep);
     expect("  a row that is neither (or out of range) does nothing",
            !run_poll_row(def, 4, kPlug, 0x1234) && !run_poll_row(def, 9, kPlug, 0x1234) && g_poll_reads.size() == 2);
     g_node_endpoints = nullptr;
@@ -536,12 +551,14 @@ static void state_only_write() {
     expect("a write with no frame: done, nothing sent, held or read back",
            send_encoded(kPlug, "sensor_mode", v, 0x1234, 1, r, frame) && g_af_calls == 0 && g_holds.empty() &&
                g_readbacks == 0);
+    expect("  and the task is told it was kept (state-only)", zhac_adapter_last_send_kept());
     r.frame_size = 3;
     frame[0] = 0x01;
     frame[2] = 0x01;
     expect("a write with a frame goes out, is held for a sleeper and read back",
            send_encoded(kPlug, "state", v, 0x1234, 1, r, frame) && g_af_calls == 1 && g_holds.size() == 1 &&
                g_holds[0].len == 3 && g_readbacks == 1);
+    expect("  and is not kept", !zhac_adapter_last_send_kept());
     g_af_send = nullptr;
 }
 

@@ -663,9 +663,10 @@ bool ha_bridge_on_mqtt_rx(const char* topic, int topic_len, const char* data, in
                                  &ieee, key, sizeof(key)))
         return false;
     // A value up to ZHAC_TEXT_MAX - 1 bytes (C10: an object as its JSON text), quoted with its escapes doubling
-    // it: a long one in PSRAM, not on the MQTT task's stack. A payload past twice that is dropped, never cut.
+    // it: a long one in PSRAM, not on the MQTT task's stack. A longer payload is dropped, never cut: no converter
+    // gets more than ZHAC_TEXT_MAX - 1 bytes (C10 fix round 1, I2).
     const size_t len = data_len > 0 ? static_cast<size_t>(data_len) : 0;
-    if (len > 2 * ZHAC_TEXT_MAX) return true;   // ours, but unusable: drop it
+    if (len >= ZHAC_TEXT_MAX) return true;   // ours, but unusable: drop it
     char small[kValueJsonCap];
     const size_t cap = 2 * len + 3;
     char* value = cap <= sizeof(small) ? small : static_cast<char*>(ext_alloc(cap));

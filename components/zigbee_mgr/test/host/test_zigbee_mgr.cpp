@@ -1061,6 +1061,20 @@ int main() {
         char small[100];
         CHECK(g_stub_state_text_fn && !g_stub_state_text_fn(kFp, "native_zones", small, sizeof(small)),
               "  and gets false, not a prefix, when it does not fit");
+        // Fix round 1 (C10 ruling): a text the decoder marks JSON (a leading kZclJsonMark) is kept as JSON without
+        // the mark, short ones too, so WS / MQTT publish it as JSON; the mark never reaches a reader.
+        const std::string list = "[{\"zone_id\":1}]";
+        g_stub_shadow_fn(kFp, "zones_json", 5 /*String*/, 0, 0, 0.0f, false, (std::string(1, kZclJsonMark) + list).c_str());
+        g_stub_shadow_fn(kFp, nullptr, ZHAC_SHADOW_KIND_REPORT_END, 0, 0, 0.0f, false, nullptr);
+        ShadowText tj;
+        CHECK(device_shadow_get_attr(kFp, "zones_json", &a) && device_shadow_text(kFp, "zones_json", a.str_val, &tj) &&
+                  tj.json && tj.s == list,
+              "a JSON-marked text (14 bytes) is kept as JSON, the mark stripped");
+        ShadowText tp;
+        CHECK(device_shadow_text(kFp, "native_zones", nullptr, &tp) == false &&
+                  device_shadow_get_attr(kFp, "native_zones", &a) && device_shadow_text(kFp, "native_zones", a.str_val, &tp) &&
+                  !tp.json,
+              "  an unmarked text is not JSON");
         pool_clear();
     }
 
