@@ -180,12 +180,13 @@ void retract_device(uint64_t ieee) {
 }
 
 // Collects a device's config topics while ha::build_device emits them.
-// 8 KB (PSRAM, per publish): device triggers add one topic per press value
-// (research 2026-11-18 A11) -- a 6-button remote alone has ~30 of ~80 B,
-// past the 2 KB this was. A topic that does not fit stays in HA after the
-// device is removed, so that is logged.
+// 16 KB (PSRAM, per publish): device triggers add one topic per press value
+// (research 2026-11-18 A11) -- a 6-button remote alone has ~30 of ~80 B --
+// and the registry's longest exposes list has 102 entities (round 2026-12-07
+// C4b), past the 8 KB this was. A topic that does not fit stays in HA after
+// the device is removed, so that is logged.
 struct Collect {
-    char   buf[8192];
+    char   buf[16384];
     size_t len  = 0;
     bool   full = false;
     // Every config the pass produced, also one the broker did not take (still the device's): what
@@ -367,17 +368,21 @@ void publish_device(const HaDeviceSnapshot& d, void*) {
     auto* col = static_cast<Collect*>(ext_alloc(sizeof(Collect)));
     if (!col) return;
     new (col) Collect();
-    bool passive = false;
+    bool   passive = false;
+    size_t skipped = 0;
     const int n = ha::build_device({d.ieee, d.name, d.vendor, d.model, d.exposes, d.battery_powered},
-                                   ctx, emit_config, col, &passive, d.timer_gangs, d.n_timer_gangs);
+                                   ctx, emit_config, col, &passive, d.timer_gangs, d.n_timer_gangs, &skipped);
     if (n < 0) ESP_LOGW(TAG, "0x%016llx: exposes are not a JSON array", (unsigned long long)d.ieee);
-    if (col->full) ESP_LOGW(TAG, "0x%016llx: more discovery topics than fit in 8 KB -- the rest stay in Home Assistant "
+    if (skipped) ESP_LOGW(TAG, "0x%016llx: %u exposes past the %u Home Assistant gets -- not sent, none cleared",
+                          (unsigned long long)d.ieee, (unsigned)skipped, (unsigned)ha::kMaxExposes);
+    if (col->full) ESP_LOGW(TAG, "0x%016llx: more discovery topics than fit in 16 KB -- the rest stay in Home Assistant "
                                  "after the device is removed", (unsigned long long)d.ieee);
     if (col->list_full) ESP_LOGW(TAG, "0x%016llx: discovery list past 8 KB, no old config cleared",
                                  (unsigned long long)d.ieee);
     // Only a pass that saw all of the device says what it no longer has: with no exposes ("[]", the adapter had none
     // yet) only the hub's timers would be left, and a partial snapshot lacks what the platform could not add.
-    if (n > 0 && !col->list_full && !d.partial && strcmp(d.exposes, "[]") != 0) clear_leftovers(d.ieee, col->list);
+    if (n > 0 && !col->list_full && !d.partial && !skipped && strcmp(d.exposes, "[]") != 0)
+        clear_leftovers(d.ieee, col->list);
     if (Published* s = slot_for(d.ieee, true)) {
         free(s->topics);
         s->topics  = col->len ? dup_str(col->buf) : nullptr;

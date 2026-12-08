@@ -396,7 +396,21 @@ static void test_unreadable_list() {
     CHECK(clears() == 0 && g_nvs_writes == 0 && g_nvs[key].size() == 3000);
 }
 
+// C4b: a device past the expose cap is published as far as the cap goes and logged; what lies past it is not
+// taken as gone.
+static void test_past_expose_cap() {
+    reset();
+    pass(kA, kPlugBare);
+    const int writes = g_nvs_writes;
+    std::string ex = "[";
+    for (size_t i = 0; i <= ha::kMaxExposes; i++)
+        ex += (i ? "," : "") + std::string(R"({"name":"m_)") + std::to_string(i) + R"(","type":"numeric","access":1})";
+    pass(kA, (ex + "]").c_str());
+    CHECK(clears() == 0 && g_nvs_writes == writes);
+}
+
 int main() {
+    test_past_expose_cap();
     test_partial_snapshot();
     test_oversize_config_kept();
     test_first_boot_keeps_bare_forms();

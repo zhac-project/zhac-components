@@ -728,17 +728,21 @@ static void test_timer_entities_suffix() {
 }
 
 static void test_timer_entities_beyond_cap() {
-    // 70 read-only exposes: the 64-expose cap drops the last six, the timers come on top.
+    // Six read-only exposes past the cap: it drops them, the timers come on top.
+    const int cap = static_cast<int>(ha::kMaxExposes);
     std::string ex = "[";
-    for (int i = 0; i < 70; i++) {
+    for (int i = 0; i < cap + 6; i++) {
         char one[96];
-        std::snprintf(one, sizeof(one), "%s{\"name\":\"m%02d\",\"type\":\"numeric\",\"access\":1}", i ? "," : "", i);
+        std::snprintf(one, sizeof(one), "%s{\"name\":\"m%03d\",\"type\":\"numeric\",\"access\":1}", i ? "," : "", i);
         ex += one;
     }
     ex += "]";
     char gangs[1][ATTR_KEY_MAX] = {"state"};
-    CHECK(build_timers(ex.c_str(), gangs, 1) == 64 + 5);
-    CHECK(get("zhac_00158d0007a1b2c3_m63") && !get("zhac_00158d0007a1b2c3_m64"));
+    CHECK(build_timers(ex.c_str(), gangs, 1) == cap + 5);
+    char last[48], next[48];
+    std::snprintf(last, sizeof(last), "zhac_00158d0007a1b2c3_m%03d", cap - 1);
+    std::snprintf(next, sizeof(next), "zhac_00158d0007a1b2c3_m%03d", cap);
+    CHECK(get(last) && !get(next));
     CHECK(count_component("number") == 3);
     CHECK(get("zhac_00158d0007a1b2c3_on_for") && get("zhac_00158d0007a1b2c3_off_at"));
 }
@@ -778,7 +782,27 @@ static void test_config_past_cap() {
     CHECK(g_too_long == 1 && !get("zhac_00158d0007a1b2c3_mode"));
 }
 
+// The registry's longest exposes list (Ensystec-Leak-Protect-Zigbee, 102; round 2026-12-07 C4b) reaches Home
+// Assistant whole, a supplement's 16 on top too; past kMaxExposes the rest is counted, never dropped unseen.
+static std::string measurements(size_t n) {
+    std::string ex = "[";
+    for (size_t i = 0; i < n; i++)
+        ex += (i ? "," : "") + std::string(R"({"name":"measurement_)") + std::to_string(i) + R"(","type":"numeric","access":1})";
+    return ex + "]";
+}
+static void test_expose_cap() {
+    size_t skipped = 99;
+    const std::string longest = measurements(102 + 16), past = measurements(ha::kMaxExposes + 5);
+    g_out.clear();
+    CHECK(ha::build_device({0xA1, "d", "V", "M", longest.c_str(), false}, kCtx, collect, nullptr, nullptr, nullptr, 0,
+                           &skipped) == 118 && skipped == 0);
+    g_out.clear();
+    CHECK(ha::build_device({0xA1, "d", "V", "M", past.c_str(), false}, kCtx, collect, nullptr, nullptr, nullptr, 0,
+                           &skipped) == static_cast<int>(ha::kMaxExposes) && skipped == 5);
+}
+
 int main() {
+    test_expose_cap();
     test_config_past_cap();
     test_sensors_and_binary();
     test_channel_binary_classes();

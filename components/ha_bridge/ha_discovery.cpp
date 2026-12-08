@@ -518,18 +518,24 @@ struct Writer {
 }  // namespace
 
 int build_device(const Device& d, const Context& c, EmitFn emit, void* user, bool* passive_out,
-                 const char (*timer_gangs)[ATTR_KEY_MAX], size_t n_timer_gangs) {
+                 const char (*timer_gangs)[ATTR_KEY_MAX], size_t n_timer_gangs, size_t* skipped_out) {
     if (passive_out) *passive_out = false;
+    if (skipped_out) *skipped_out = 0;
     JsonDocument in;
     if (!d.exposes || deserializeJson(in, d.exposes) || !in.is<JsonArrayConst>()) return -1;
     JsonArrayConst arr = in.as<JsonArrayConst>();
 
-    constexpr size_t kMax = 64;
-    std::unique_ptr<Expose[]> ex(new (std::nothrow) Expose[kMax]);   // ~5 KB: off the stack
+    // 128 x 48 B on the hub (riscv32) = 6 KB: past malloc's 4 KB internal threshold (SPIRAM_MALLOC_ALWAYSINTERNAL),
+    // so PSRAM -- the 64 it was (3 KB) came out of internal RAM on every publish.
+    constexpr size_t kMax = kMaxExposes;
+    std::unique_ptr<Expose[]> ex(new (std::nothrow) Expose[kMax]);
     if (!ex) return -1;
     size_t n = 0;
     for (JsonObjectConst o : arr) {
-        if (n == kMax) break;
+        if (n == kMax) {
+            if (skipped_out) ++*skipped_out;
+            continue;
+        }
         Expose e = read_expose(o);
         if (!e.name || !e.name[0] || !e.type) continue;
         ex[n++] = e;
@@ -660,7 +666,7 @@ int build_device(const Device& d, const Context& c, EmitFn emit, void* user, boo
         if (ex[i].used || !ex[i].publishes()) continue;
         w.one(ex[i]);
     }
-    // After the exposes, so the 64-expose cap above never takes a timer entity.
+    // After the exposes, so the expose cap (kMaxExposes) never takes a timer entity.
     if (timer_gangs) for (size_t i = 0; i < n_timer_gangs; i++) w.timers(timer_gangs[i]);
     return w.count;
 }

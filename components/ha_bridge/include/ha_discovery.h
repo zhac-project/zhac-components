@@ -70,12 +70,17 @@ using EmitFn = void (*)(const char* component, const char* topic,
 //
 // `timer_gangs` / `n_timer_gangs`: the device's on/off gangs the hub keeps timers for ("state" or
 // "state_<label>", as zhac_adapter_onoff_gangs lists them; null / 0 = none). Each gang gets five entities
-// beside the exposes' own, which do not count against the 64-expose cap: the numbers `on_for`, `on_in`,
+// beside the exposes' own, which do not count against the kMaxExposes cap: the numbers `on_for`, `on_in`,
 // `off_in` (minutes 0-1440, 0 cancels; commands only) and the timestamp sensors `on_at`, `off_at`. A gang
 // `state_<label>` names them `on_for_<label>`, ... `off_at_<label>`.
+//
+// The first kMaxExposes exposes are read; `skipped_out`, when given, gets how many came after them (none in the
+// registry today: its longest list, Ensystec-Leak-Protect-Zigbee, has 102, and a supplement adds 16 at most).
+inline constexpr size_t kMaxExposes = 128;
 int build_device(const Device& d, const Context& c, EmitFn emit, void* user,
                  bool* passive_out,
-                 const char (*timer_gangs)[ATTR_KEY_MAX], size_t n_timer_gangs);
+                 const char (*timer_gangs)[ATTR_KEY_MAX], size_t n_timer_gangs,
+                 size_t* skipped_out = nullptr);
 
 // <root>/devices/<IEEE>/availability. Returns length, or -1 if it does not fit.
 int device_availability_topic(char* out, size_t cap, const char* root, uint64_t ieee);
