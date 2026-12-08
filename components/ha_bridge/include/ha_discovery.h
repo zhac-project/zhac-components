@@ -43,7 +43,9 @@ struct Context {
     const char* bridge_id;  // stable id of this hub on the broker (sanitised root)
 };
 
-// One call per entity. `topic` is the config topic; `payload` the JSON config.
+// One call per entity. `topic` is the config topic; `payload` the JSON config, or null for a device's config past
+// the payload cap (1536 B): not to be sent, yet the device's all the same -- ha_bridge keeps it on the device's list,
+// so a config an earlier pass sent is not cleared as a leftover (round 2026-12-07 C8 review M4).
 using EmitFn = void (*)(const char* component, const char* topic,
                         const char* payload, void* user);
 

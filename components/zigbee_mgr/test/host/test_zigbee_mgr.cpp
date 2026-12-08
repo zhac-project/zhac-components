@@ -40,6 +40,7 @@
 // the test) or the contract genuinely drifted (investigate).
 #include <cstddef>         // size_t — zigbee_mgr.h uses it without including it
 #include <cstdint>
+#include <string>
 #include "zigbee_mgr.h"
 #include "zigbee_pool.h"
 #include "zigbee_configure_queue.h"
@@ -119,6 +120,8 @@ extern zhac_poll_device_fn_t g_stub_poll_source;
 extern zhac_seen_fn_t g_stub_seen_fn;
 extern zhac_seen_fn_t g_stub_offline_fn;
 extern zhac_node_endpoints_fn_t g_stub_node_endpoints;
+extern zhac_node_refill_fn_t g_stub_node_refill;
+extern std::string g_stub_registered;
 extern "C" void zhc_shadow_bridge_register(void);
 
 int main() {
@@ -1134,6 +1137,36 @@ int main() {
         d->clusters[0][1] = 0x0003;
         CHECK(lookup(kPart, 0x0402, 8) == -1, "partial read, cluster not found: not known (-1), not 'none'");
         CHECK(lookup(kPart, 0x0003, 8) == 1 && eps[0] == 1, "partial read, cluster found: the endpoints it knows");
+        pool_clear();
+    }
+
+    // ── G18: the adapter's cluster fallback refilled from the stored descriptors (round 2026-12-07 C8 fix 1, I1) ──
+    // The fallback gets a device's clusters from its interview, which does not run again after a reboot; a registry
+    // definition's supplement (exposes, decoding, binds) is built from them. The bridge hands them back endpoint by
+    // endpoint, as the interview registered them (a zero is an empty slot; genBasic, 0x0000, the fallback never maps).
+    {
+        printf("\nG18 cluster fallback refilled from the stored descriptors\n");
+        pool_clear();
+        zhc_shadow_bridge_register();
+        CHECK(g_stub_node_refill != nullptr, "shadow bridge registers the refill");
+        const uint64_t kDev = 0x0015BC0000000211ULL;
+        ZapDevice* d = pool_add();
+        d->ieee_addr      = kDev;
+        d->endpoint_count = 2;
+        d->endpoints[0] = 1;
+        d->endpoints[1] = 2;
+        d->clusters[0][0] = 0x0000;
+        d->clusters[0][1] = 0x0006;
+        d->clusters[0][2] = 0x0702;
+        d->clusters_out[0][0] = 0x0019;
+        d->clusters[1][0] = 0x0006;
+        g_stub_registered.clear();
+        if (g_stub_node_refill) g_stub_node_refill(kDev);
+        CHECK(g_stub_registered == "11:1 in 0006 0702 out 0019;11:2 in 0006 out;",
+              "every stored endpoint, its input and output clusters");
+        g_stub_registered.clear();
+        if (g_stub_node_refill) g_stub_node_refill(0xDEADULL);
+        CHECK(g_stub_registered.empty(), "an unknown node: nothing");
         pool_clear();
     }
 

@@ -1077,6 +1077,8 @@ extern "C" void zhac_adapter_register_state_text(zhac_state_text_fn_t fn) {
     g_state_text = fn;
 }
 
+extern "C" void zhac_adapter_register_node_refill(zhac_node_refill_fn_t fn) { zhc_fallback::set_refill(fn); }
+
 extern "C" void zhac_adapter_register_node_endpoints(zhac_node_endpoints_fn_t fn) {
     g_node_endpoints = fn;
 }

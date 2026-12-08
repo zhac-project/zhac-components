@@ -56,6 +56,12 @@ inline constexpr const char* AUTH           = "zhac_auth";
 // both the S3 mqtt_gw and the P4 forwarder.
 inline constexpr const char* MQTT_CFG       = "mqtt_cfg";
 
+// Home Assistant discovery: per device, the configs its last discovery
+// pass produced (ha_bridge, one blob a device, keyed 'p' + IEEE in base
+// 36), on the device store's partition (zhac_data). Lets a pass after a
+// reboot clear what the device no longer has (round 2026-12-07 C8).
+inline constexpr const char* HA_PUB         = "ha_pub";
+
 // WiFi STA + AP credentials, captive-portal disable flag, last
 // known SSID. Plaintext today — encryption is a TODO
 // (CC-F8 in docs/FINDINGS.md).

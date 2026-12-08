@@ -184,8 +184,8 @@ struct Writer {
         if (config_topic(topic, sizeof(topic), c.prefix, component, d.ieee, key) < 0) return;
         char payload[kPayloadCap];
         const size_t n = serializeJson(doc, payload, sizeof(payload));
-        if (n == 0 || n >= sizeof(payload)) return;   // would be truncated JSON
-        emit(component, topic, payload, user);
+        // Past the cap the JSON would be cut: no payload, but the config is still the device's (EmitFn).
+        emit(component, topic, (n == 0 || n >= sizeof(payload)) ? nullptr : payload, user);
         if (entity) count++;
     }
 

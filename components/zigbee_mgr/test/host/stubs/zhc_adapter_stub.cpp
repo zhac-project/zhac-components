@@ -14,7 +14,9 @@
 #include "zhc_adapter.h"
 #include "znp_stub.h"   // spy accessor declarations
 
+#include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace {
 uint64_t g_last_invalidated_ieee = 0;
@@ -53,9 +55,21 @@ void zhac_adapter_register_configure_ex(zhac_configure_cmd_fn_t,
 void zhac_adapter_register_configure_write(zhac_configure_write_fn_t) {}
 void zhac_adapter_set_runtime_addr(uint64_t, uint16_t) {}
 void zhac_adapter_fallback_clear(uint64_t) {}
-void zhac_adapter_register_endpoint(uint64_t, uint8_t, uint16_t, uint16_t,
-                                    const uint16_t*, size_t,
-                                    const uint16_t*, size_t) {}
+zhac_node_refill_fn_t g_stub_node_refill = nullptr;
+void zhac_adapter_register_node_refill(zhac_node_refill_fn_t fn) { g_stub_node_refill = fn; }
+// Every registration, "<ieee low byte>:<ep> in <clusters> out <clusters>;", for G18.
+std::string g_stub_registered;
+void zhac_adapter_register_endpoint(uint64_t ieee, uint8_t ep, uint16_t, uint16_t,
+                                    const uint16_t* in, size_t n_in,
+                                    const uint16_t* out, size_t n_out) {
+    char b[16];
+    std::snprintf(b, sizeof b, "%02X:%u in", (unsigned)(ieee & 0xFF), (unsigned)ep);
+    g_stub_registered += b;
+    for (size_t i = 0; i < n_in; i++) { std::snprintf(b, sizeof b, " %04X", (unsigned)in[i]); g_stub_registered += b; }
+    g_stub_registered += " out";
+    for (size_t i = 0; i < n_out; i++) { std::snprintf(b, sizeof b, " %04X", (unsigned)out[i]); g_stub_registered += b; }
+    g_stub_registered += ";";
+}
 
 void zhac_adapter_invalidate_def_cache(uint64_t ieee) {
     g_last_invalidated_ieee = ieee;

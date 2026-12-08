@@ -33,6 +33,9 @@ struct HaDeviceSnapshot {
     // entities (ha::build_device). Null / 0: none.
     const char (*timer_gangs)[ATTR_KEY_MAX] = nullptr;
     size_t      n_timer_gangs = 0;
+    // The platform could not complete the snapshot (the timer gangs' memory): published as it is, but what it lacks
+    // is not taken as gone -- no discovery config is cleared for it (round 2026-12-07 C8 fix round 1, I1).
+    bool        partial = false;
 };
 using HaDeviceCb = void (*)(const HaDeviceSnapshot& dev, void* ctx);
 

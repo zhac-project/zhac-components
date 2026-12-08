@@ -33,6 +33,11 @@ void register_endpoint(std::uint64_t ieee,
 // Drop all fallback state for this IEEE (device removal / re-pair).
 void clear(std::uint64_t ieee);
 
+// The pool gets a device's clusters from its interview, which runs once, not every boot, and keeps 16 devices
+// (LRU). `fn(ieee)` puts them back (register_endpoint per endpoint) from the descriptors the interview stored:
+// synth_definition calls it for a device the pool holds nothing for, outside the pool mutex. Null: none.
+void set_refill(void (*fn)(std::uint64_t ieee));
+
 // Return true if we hold cluster data for this IEEE. Used by has_def
 // to flip UNMATCHED → MATCHED when a synthetic def can carry the
 // device.

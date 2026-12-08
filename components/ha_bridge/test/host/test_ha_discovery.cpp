@@ -18,7 +18,9 @@ static int g_fail = 0;
 struct Entity { std::string component, topic; JsonDocument cfg; };
 static std::map<std::string, Entity> g_out;   // keyed by unique_id
 
+static int g_too_long = 0;   // configs past the payload cap: emitted without a payload, not sent
 static void collect(const char* component, const char* topic, const char* payload, void*) {
+    if (!payload) { g_too_long++; return; }
     Entity e;
     e.component = component;
     e.topic = topic;
@@ -765,7 +767,19 @@ static void test_support_url() {
     CHECK(url && std::string(url) == "https://github.com/zhac-project/zhac-docs");
 }
 
+// A config past the payload cap comes out without a payload: still the device's entity (counted), never cut JSON
+// (round 2026-12-07 C8 review M4; ha_bridge keeps it on the device's list and does not send it).
+static void test_config_past_cap() {
+    std::string ex = R"([{"name":"mode","type":"enum","access":7,"values":[)";
+    for (int i = 0; i < 60; i++) ex += (i ? ",\"" : "\"") + std::string("a_fairly_long_mode_value_") + std::to_string(i) + "\"";
+    ex += "]}]";
+    g_too_long = 0;
+    CHECK(build("plug", "V", "M", ex.c_str()) == 1);
+    CHECK(g_too_long == 1 && !get("zhac_00158d0007a1b2c3_mode"));
+}
+
 int main() {
+    test_config_past_cap();
     test_sensors_and_binary();
     test_channel_binary_classes();
     test_climate();

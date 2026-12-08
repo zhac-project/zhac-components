@@ -320,10 +320,37 @@ int zhc_node_endpoints(uint64_t ieee, uint16_t cluster, uint8_t* out, size_t cap
     return (n == 0 && !known) ? -1 : n;
 }
 
+// The adapter's cluster fallback refilled from the descriptors the interview stored (zhac_adapter_register_node_refill):
+// it gets them from the interview, which does not run again after a reboot, and a registry definition's supplement --
+// exposes, decoding, binds -- is built from them. Endpoint by endpoint, as the interview registered them, with the
+// pool unlocked while the adapter takes its own lock. A zero is an empty slot (and genBasic, which the fallback does
+// not map); the profile and device ids are not stored, and the fallback builds nothing from them.
+void zhc_node_refill(uint64_t ieee) {
+    for (uint8_t e = 0;; ++e) {
+        uint8_t  ep = 0;
+        uint16_t in[ZAP_CLUSTERS_PER_EP], out[ZAP_CLUSTERS_PER_EP];
+        size_t   n_in = 0, n_out = 0;
+        zigbee_pool_lock();
+        const ZapDevice* d = pool_find_by_ieee(ieee);
+        const bool more = d && e < d->endpoint_count && e < sizeof(d->endpoints);
+        if (more) {
+            ep = d->endpoints[e];
+            for (uint8_t c = 0; c < ZAP_CLUSTERS_PER_EP; ++c) {
+                if (d->clusters[e][c]) in[n_in++] = d->clusters[e][c];
+                if (d->clusters_out[e][c]) out[n_out++] = d->clusters_out[e][c];
+            }
+        }
+        zigbee_pool_unlock();
+        if (!more) return;
+        zhac_adapter_register_endpoint(ieee, ep, 0, 0, in, n_in, out, n_out);
+    }
+}
+
 }  // namespace
 
 extern "C" void zhc_shadow_bridge_register(void) {
     zhac_adapter_register_node_endpoints(&zhc_node_endpoints);
+    zhac_adapter_register_node_refill(&zhc_node_refill);
     zhac_adapter_register_shadow(&zhc_shadow_update_cb);
     zhac_adapter_register_state_text(&zhc_state_text);
     zhac_adapter_register_poll_source(&zhc_poll_device_at);

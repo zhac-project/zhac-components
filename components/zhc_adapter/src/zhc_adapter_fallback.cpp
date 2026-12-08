@@ -116,6 +116,8 @@ EXT_RAM_BSS_ATTR FallbackSlot g_pool[kPoolSize];
 // through IeeeSlot.cached_def), so this lock is off the per-frame
 // critical path by construction.
 SemaphoreHandle_t g_pool_mtx = nullptr;
+
+void (*g_refill)(std::uint64_t ieee) = nullptr;   // zhc_fallback::set_refill
 struct PoolMtxInit { PoolMtxInit() { g_pool_mtx = xSemaphoreCreateMutex(); } };
 PoolMtxInit g_pool_mtx_init;
 
@@ -601,6 +603,8 @@ void clear(std::uint64_t ieee) {
     }
 }
 
+void set_refill(void (*fn)(std::uint64_t ieee)) { g_refill = fn; }
+
 bool has_data(std::uint64_t ieee) {
     PoolLock lock;
     const FallbackSlot* s = find_slot(ieee);
@@ -632,6 +636,11 @@ const zhc::PreparedDefinition* synth_definition(std::uint64_t ieee,
     std::size_t n_exposes = 0, n_fz = 0, n_tz = 0,
                 n_bindings = 0, n_reports = 0, n_steps = 0;
     const zhc::PreparedDefinition* result = nullptr;
+    // Nothing held for the device (a reboot since its interview, or an LRU eviction): put its clusters back from what
+    // the interview stored, so the definition does not depend on the boot (round 2026-12-07 C8 fix round 1, I1).
+    // ponytail: more than kPoolSize devices that keep needing a slot rebuild on each other's eviction (logged
+    // "pool full"); a bigger pool if a hub shows that.
+    if (g_refill && !has_data(ieee)) g_refill(ieee);
     {
         PoolLock lock;
         FallbackSlot* s = find_slot(ieee);

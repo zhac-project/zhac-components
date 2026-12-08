@@ -276,6 +276,13 @@ typedef int (*zhac_node_endpoints_fn_t)(uint64_t ieee, uint16_t cluster_id,
                                         uint8_t* out, size_t cap);
 void zhac_adapter_register_node_endpoints(zhac_node_endpoints_fn_t fn);
 
+// Puts node `ieee`'s clusters back into the cluster fallback, zhac_adapter_register_endpoint per endpoint, from the
+// simple descriptors its interview stored. The fallback gets them from the interview, which does not run again after
+// a reboot, and keeps 16 devices; a registry definition's supplement (its exposes, the frames it decodes, its binds)
+// is built from them. Called when the fallback holds nothing for the device (round 2026-12-07 C8 fix round 1, I1).
+typedef void (*zhac_node_refill_fn_t)(uint64_t ieee);
+void zhac_adapter_register_node_refill(zhac_node_refill_fn_t fn);
+
 // Look up a device's ZHC definition by (model_id, manufacturer_name)
 // and copy the friendly vendor + model labels into the supplied
 // buffers. Returns true when a def was found. On false the buffers

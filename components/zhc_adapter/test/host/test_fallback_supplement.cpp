@@ -241,7 +241,43 @@ static void untouched_cluster_still_supplemented() {
     }());
 }
 
+// A reboot empties the pool, and the interview that filled it does not run again: the clusters come back from the
+// descriptors it stored (the refill hook, zigbee_mgr's), so the supplement -- exposes, decoding, binds -- does not
+// depend on the boot (round 2026-12-07 C8 fix round 1, I1: Home Assistant lost its entities after a restart).
+static std::uint64_t g_refilled = 0;
+static void refill_from_store(std::uint64_t ieee) {
+    g_refilled = ieee;
+    static const std::uint16_t kIn[] = {0x0001, 0x0006, 0x0402};
+    zhc_fallback::register_endpoint(ieee, 1, 0, 0, kIn, 3, nullptr, 0);
+}
+static void refilled_after_reboot() {
+    static const zhc::FzConverter   kFz = fz("msTemperatureMeasurement");
+    static const zhc::FzConverter*  fzs[] = {&kFz};
+    static const zhc::Expose        exs[] = {ex("temperature", zhc::ExposeType::Numeric, zhc::Access::State)};
+    static const zhc::BindingSpec   binds[] = {{1, 0x0402}};
+    zhc::PreparedDefinition d{};
+    d.model = "range-extender"; d.vendor = "test";
+    d.exposes = exs; d.exposes_count = 1;
+    d.from_zigbee = fzs; d.from_zigbee_count = 1;
+    d.bindings = binds; d.bindings_count = 1;
+    const auto* s = supplement(d, 1, {0x0001, 0x0006, 0x0402});
+    const std::uint64_t ieee = g_ieee;
+    expect("interviewed this boot: supplement with state, voltage, battery", s && s->exposes_count == 3);
+    zhc_fallback::clear(ieee);   // the reboot
+    expect("after a reboot, no hook: no supplement (the gap)", !zhc_fallback::synth_definition(ieee, d.model, d.vendor, &d));
+    zhc_fallback::set_refill(&refill_from_store);
+    s = zhc_fallback::synth_definition(ieee, d.model, d.vendor, &d);
+    expect("after a reboot, with the hook: refilled from the stored descriptors", g_refilled == ieee);
+    expect("  the same supplement as after the interview", s && s->exposes_count == 3 && exposes(s, "state") &&
+           exposes(s, "battery") && !exposes(s, "temperature"));
+    g_refilled = 0;
+    zhc_fallback::synth_definition(ieee, d.model, d.vendor, &d);
+    expect("  once: a slot with data is not refilled again", g_refilled == 0);
+    zhc_fallback::set_refill(nullptr);
+}
+
 int main() {
+    refilled_after_reboot();
     livolo_decoding_onoff();
     livolo_decoding_powercfg();
     halemeier_per_endpoint_colour();

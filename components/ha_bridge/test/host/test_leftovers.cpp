@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "ha_bridge.h"
+#include "nvs_namespaces.h"
 
 #define ESP_LOGW(tag, ...) ((void)(tag))
 #define ESP_LOGI(tag, ...) ((void)(tag))
@@ -27,7 +28,8 @@ static int g_fail = 0;
 typedef uint32_t nvs_handle_t;
 typedef int      esp_err_t;
 enum nvs_open_mode_t { NVS_READONLY, NVS_READWRITE };
-constexpr esp_err_t ESP_OK = 0, ESP_FAIL = -1;
+constexpr esp_err_t ESP_OK = 0, ESP_FAIL = -1, ESP_ERR_NVS_NOT_FOUND = 0x1102, ESP_ERR_NVS_INVALID_LENGTH = 0x110c;
+[[maybe_unused]] static const char* esp_err_to_name(esp_err_t) { return "error"; }
 struct nvs_stats_t { size_t used_entries, free_entries, available_entries, total_entries, namespace_count; };
 static std::map<std::string, std::string> g_nvs;
 static int    g_nvs_writes = 0;
@@ -45,7 +47,8 @@ static bool key_ok(const char* key) {
 }
 static esp_err_t nvs_get_blob(nvs_handle_t, const char* key, void* out, size_t* len) {
     auto it = key_ok(key) ? g_nvs.find(key) : g_nvs.end();
-    if (it == g_nvs.end() || it->second.size() > *len) return ESP_FAIL;
+    if (it == g_nvs.end()) return ESP_ERR_NVS_NOT_FOUND;
+    if (it->second.size() > *len) return ESP_ERR_NVS_INVALID_LENGTH;
     std::memcpy(out, it->second.data(), it->second.size());
     *len = it->second.size();
     return ESP_OK;
@@ -104,9 +107,10 @@ static void publish_attrs(uint64_t, const char*) {}
 constexpr uint64_t kA = 0x00158D0007A1B2C3ULL, kB = 0x00158D0007A1B2C4ULL, kC = 0x00158D0007A1B2C5ULL,
                    kD = 0x00158D0007A1B2C6ULL;
 
-static void pass(uint64_t ieee, const char* exposes, const char (*gangs)[ATTR_KEY_MAX] = nullptr, size_t ng = 0) {
+static void pass(uint64_t ieee, const char* exposes, const char (*gangs)[ATTR_KEY_MAX] = nullptr, size_t ng = 0,
+                 bool partial = false) {
     g_sent.clear();
-    const HaDeviceSnapshot d{ieee, "dev", "Vendor", "Model", exposes, nullptr, false, false, gangs, ng};
+    const HaDeviceSnapshot d{ieee, "dev", "Vendor", "Model", exposes, nullptr, false, false, gangs, ng, partial};
     publish_device(d, nullptr);
 }
 static std::string cfg(uint64_t ieee, const char* comp, const char* key) {
@@ -335,7 +339,68 @@ static void test_guards() {
     CHECK(g_nvs.size() == 2);
 }
 
+// --- Fix round 1 (review c8-review.md)
+
+static std::string mode_exposes(int values) {   // a settable enum; 60 long values make a config past 1536 B
+    std::string ex = R"([{"name":"state","type":"binary","access":7},{"name":"mode","type":"enum","access":7,"values":[)";
+    for (int i = 0; i < values; i++) ex += (i ? ",\"" : "\"") + std::string("a_fairly_long_mode_value_") + std::to_string(i) + "\"";
+    return ex + "]}]";
+}
+
+// I1: a snapshot the platform could not complete (the timer gangs' memory) decides nothing: its missing entities
+// are not the device's loss.
+static void test_partial_snapshot() {
+    reset();
+    pass(kD, kRenamed, kGangL1, 1);
+    const int writes = g_nvs_writes;
+    pass(kD, kRenamed, nullptr, 0, /*partial=*/true);
+    CHECK(clears() == 0 && g_nvs_writes == writes);
+    CHECK(published(cfg(kD, "switch", "state_l1")));   // still published as ever
+}
+
+// M4: a config past the payload cap is not published but is still the device's: HA keeps the working entity.
+static void test_oversize_config_kept() {
+    reset();
+    const std::string fits = mode_exposes(3), big = mode_exposes(60);
+    pass(kA, fits.c_str());
+    CHECK(published(cfg(kA, "select", "mode")));
+    const int writes = g_nvs_writes;
+    pass(kA, big.c_str());
+    CHECK(!published(cfg(kA, "select", "mode")) && cleared(cfg(kA, "select", "mode")) == 0);
+    CHECK(clears() == 0 && g_nvs_writes == writes);
+    g_sent.clear();
+    remove_device(kA);
+    CHECK(cleared(cfg(kA, "select", "mode")) == 1);   // the one an earlier pass sent goes with the device
+}
+
+// M5: the first pass after the upgrade never clears what the hub still produces -- a bare state next to its
+// channels (avatto _TZE204_o9gyszw2: state + state_l1 + state_l2; 129 shipped definitions), power next to power_l1.
+static void test_first_boot_keeps_bare_forms() {
+    reset();
+    pass(kA, R"([{"name":"state","type":"binary","access":7},{"name":"state_l1","type":"binary","access":7},
+                 {"name":"state_l2","type":"binary","access":7},{"name":"power","type":"numeric","access":5,"unit":"W"},
+                 {"name":"power_l1","type":"numeric","access":5,"unit":"W"}])");
+    CHECK(published(cfg(kA, "switch", "state")) && cleared(cfg(kA, "switch", "state")) == 0);
+    CHECK(published(cfg(kA, "sensor", "power")) && cleared(cfg(kA, "sensor", "power")) == 0);
+    CHECK(clean());
+}
+
+// M6: a kept list that cannot be read (longer than this firmware keeps: a newer one wrote it) is neither replaced
+// nor taken as "none": no clears, no write.
+static void test_unreadable_list() {
+    reset();
+    char key[16];
+    list_key(key, kA);
+    g_nvs[key] = std::string(3000, 'x');
+    pass(kA, kPlugL1);
+    CHECK(clears() == 0 && g_nvs_writes == 0 && g_nvs[key].size() == 3000);
+}
+
 int main() {
+    test_partial_snapshot();
+    test_oversize_config_kept();
+    test_first_boot_keeps_bare_forms();
+    test_unreadable_list();
     test_renamed_key();
     test_recomposition();
     test_unchanged();

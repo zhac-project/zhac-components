@@ -20,6 +20,7 @@
 #include "freertos/task.h"
 #include "mqtt_gw.h"
 #include "nvs.h"
+#include "nvs_namespaces.h"  // zap_nvs::HA_PUB
 #include "zap_store.h"       // zap_store_data_part: the device lists live beside the device store
 #include "zcl_attribute.h"   // zcl_attr_key_is_secret, zcl_attr_key_is_timer_read
 #include "zhac_task.h"   // zhac_task_create: PSRAM stacks only where flash access is safe
@@ -47,7 +48,7 @@ constexpr uint32_t    kPassiveSilenceS = 48 * 3600;
 // Per device, the configs its last pass produced (ha::list_*), so the next one -- also after a reboot -- clears what
 // it no longer produces (task C8). In NVS beside the device store (zhac_data on wired-core, 1 MB): one blob a device,
 // ~20 bytes a config, written only when the list changed. Lines past the cap are not remembered.
-constexpr const char* kListNs      = "ha_pub";
+constexpr const char* kListNs      = zap_nvs::HA_PUB;
 constexpr size_t      kListCap     = 2048;
 constexpr size_t      kListGoneCap = 4096;   // the configs one pass clears
 
@@ -196,7 +197,13 @@ struct Collect {
 void emit_config(const char*, const char* topic, const char* payload, void* user) {
     auto* c = static_cast<Collect*>(user);
     if (!ha::list_add(c->list, sizeof(c->list), topic)) c->list_full = true;
-    if (!publish(topic, payload, 1, true)) return;
+    if (!payload) {
+        // Past the payload cap (review C8 M4): not sent, still the device's -- a config an earlier pass sent keeps
+        // working, so it is neither cleared as a leftover nor forgotten at removal.
+        ESP_LOGW(TAG, "%s: discovery config too long, not sent", topic);
+    } else if (!publish(topic, payload, 1, true)) {
+        return;
+    }
     const size_t n = strlen(topic);
     if (c->len + n + 2 < sizeof(c->buf)) {
         memcpy(c->buf + c->len, topic, n);
@@ -223,18 +230,29 @@ void list_key(char out[16], uint64_t ieee) {
     out[w] = '\0';
 }
 
-// The list the device's last pass kept, into `out` (kListCap + 1 bytes). False when it has none.
-bool load_list(uint64_t ieee, char* out) {
+// The list the device's last pass kept, into `out` (kListCap + 1 bytes): 1, or 0 when it has none (the namespace
+// or the key not found), -1 when it cannot be read -- longer than this firmware keeps (a newer one wrote it), or
+// an NVS error: then nothing may be decided from it (review C8 M6).
+int load_list(uint64_t ieee, char* out) {
     out[0] = '\0';
     nvs_handle_t h;
-    if (nvs_open_from_partition(zap_store_data_part(), kListNs, NVS_READONLY, &h) != ESP_OK) return false;
-    char key[16];
-    list_key(key, ieee);
-    size_t n = kListCap;
-    const bool ok = nvs_get_blob(h, key, out, &n) == ESP_OK;
-    nvs_close(h);
-    out[ok ? n : 0] = '\0';
-    return ok;
+    esp_err_t e = nvs_open_from_partition(zap_store_data_part(), kListNs, NVS_READONLY, &h);
+    if (e == ESP_OK) {
+        char key[16];
+        list_key(key, ieee);
+        size_t n = kListCap;
+        e = nvs_get_blob(h, key, out, &n);
+        nvs_close(h);
+        if (e == ESP_OK) {
+            out[n] = '\0';
+            return 1;
+        }
+    }
+    if (e == ESP_ERR_NVS_NOT_FOUND) return 0;
+    out[0] = '\0';
+    ESP_LOGW(TAG, "0x%016llx: discovery list not readable (%s), none cleared", (unsigned long long)ieee,
+             esp_err_to_name(e));
+    return -1;
 }
 
 // Keeps `list`'s first `n` bytes as the device's list; `n` 0 drops it. Never into the partition's last quarter:
@@ -246,23 +264,39 @@ void store_list(uint64_t ieee, const char* list, size_t n) {
         return;
     }
     nvs_handle_t h;
-    if (nvs_open_from_partition(zap_store_data_part(), kListNs, NVS_READWRITE, &h) != ESP_OK) return;
-    char key[16];
-    list_key(key, ieee);
-    if ((n ? nvs_set_blob(h, key, list, n) : nvs_erase_key(h, key)) == ESP_OK) nvs_commit(h);
-    nvs_close(h);
+    esp_err_t e = nvs_open_from_partition(zap_store_data_part(), kListNs, NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        char key[16];
+        list_key(key, ieee);
+        e = n ? nvs_set_blob(h, key, list, n) : nvs_erase_key(h, key);
+        if (e == ESP_OK) e = nvs_commit(h);
+        nvs_close(h);
+    }
+    // Not kept: the next pass clears the same leftovers again (review C8 M6).
+    if (e != ESP_OK && !(n == 0 && e == ESP_ERR_NVS_NOT_FOUND))
+        ESP_LOGW(TAG, "0x%016llx: discovery list not %s (%s)", (unsigned long long)ieee, n ? "kept" : "dropped",
+                 esp_err_to_name(e));
 }
 
 // Clears the configs the device's last pass published that this one (`now`, complete) no longer produces --
 // renamed keys, recomposed entities (C7: switch + number -> light_<ch>) -- each once, then keeps `now` for the next
 // pass. In NVS: the reboot of the upgrade that renames them would lose a list in RAM. A device with no list yet
 // (the first pass after the upgrade that brought them) gets the shapes this release retired (ha::list_retired).
-// A clear the broker did not take keeps the old list, so the next pass tries again.
+// A clear mqtt_gw did not queue keeps the old list, so the next pass tries again (one it queued just before a
+// disconnect rides on esp-mqtt's QoS 1 outbox, like every publish here).
 void clear_leftovers(uint64_t ieee, const char* now) {
     char* before = static_cast<char*>(ext_alloc(kListCap + 1 + kListGoneCap));
-    if (!before) return;
+    if (!before) {
+        ESP_LOGW(TAG, "0x%016llx: no memory to compare its discovery list, none cleared", (unsigned long long)ieee);
+        return;
+    }
     char* gone = before + kListCap + 1;
-    const bool known = load_list(ieee, before);
+    const int kept = load_list(ieee, before);
+    if (kept < 0) {
+        free(before);
+        return;
+    }
+    const bool known = kept > 0;
     if (!(known ? ha::list_stale(before, now, gone, kListGoneCap) : ha::list_retired(now, gone, kListGoneCap)))
         ESP_LOGW(TAG, "0x%016llx: more old discovery configs than fit, the rest stay in Home Assistant",
                  (unsigned long long)ieee);
@@ -272,12 +306,13 @@ void clear_leftovers(uint64_t ieee, const char* now) {
         if (ha::list_topic(t, sizeof(t), s_prefix, ieee, l) > 0) cleared = publish(t, "", 1, true) && cleared;
     }
     size_t n = strlen(now);
-    if (n > kListCap) {   // whole lines only
-        for (n = kListCap; n && now[n - 1] != '\n'; n--) {}
-        ESP_LOGW(TAG, "0x%016llx: discovery list past %u bytes, the rest is not kept", (unsigned long long)ieee,
-                 (unsigned)kListCap);
+    const bool cut = n > kListCap;
+    if (cut) for (n = kListCap; n && now[n - 1] != '\n'; n--) {}   // whole lines only
+    if (cleared && !(known && strlen(before) == n && memcmp(before, now, n) == 0)) {
+        if (cut) ESP_LOGW(TAG, "0x%016llx: discovery list past %u bytes, the rest is not kept", (unsigned long long)ieee,
+                          (unsigned)kListCap);   // once per change, not every pass (review C8 N3)
+        store_list(ieee, now, n);
     }
-    if (cleared && !(known && strlen(before) == n && memcmp(before, now, n) == 0)) store_list(ieee, now, n);
     free(before);
 }
 
@@ -338,9 +373,11 @@ void publish_device(const HaDeviceSnapshot& d, void*) {
     if (n < 0) ESP_LOGW(TAG, "0x%016llx: exposes are not a JSON array", (unsigned long long)d.ieee);
     if (col->full) ESP_LOGW(TAG, "0x%016llx: more discovery topics than fit in 8 KB -- the rest stay in Home Assistant "
                                  "after the device is removed", (unsigned long long)d.ieee);
-    // Only a pass that saw the device's exposes says what it no longer has: with none ("[]", the adapter had none
-    // yet) only the hub's timers would be left.
-    if (n > 0 && !col->list_full && strcmp(d.exposes, "[]") != 0) clear_leftovers(d.ieee, col->list);
+    if (col->list_full) ESP_LOGW(TAG, "0x%016llx: discovery list past 8 KB, no old config cleared",
+                                 (unsigned long long)d.ieee);
+    // Only a pass that saw all of the device says what it no longer has: with no exposes ("[]", the adapter had none
+    // yet) only the hub's timers would be left, and a partial snapshot lacks what the platform could not add.
+    if (n > 0 && !col->list_full && !d.partial && strcmp(d.exposes, "[]") != 0) clear_leftovers(d.ieee, col->list);
     if (Published* s = slot_for(d.ieee, true)) {
         free(s->topics);
         s->topics  = col->len ? dup_str(col->buf) : nullptr;
@@ -515,9 +552,10 @@ void ha_bridge_init(const HaBridgePlatform* platform) {
         // from PSRAM (zhac_task.h), and on the wired P4 a Home Assistant
         // command calls the Zigbee library, a binary, from this task (review
         // 2026-10-24 PB-09): zhac_task_create keeps it internal there and puts
-        // it in PSRAM on the S31. The S3 builds keep their PSRAM stack: internal
-        // RAM is scarcest there, and their command path (HAP to the P4, or
-        // device_cmd to a UART radio) only sends and updates the shadow.
+        // it in PSRAM on the S31. The S3 builds (dropped 2026-10-28, not built)
+        // kept a PSRAM stack; since round 2026-12-07 C8 this task writes NVS
+        // (the discovery lists), so such a stack would hit the cache-disabled
+        // stack check there: an S3 revival takes zhac_task_create too.
 #if CONFIG_IDF_TARGET_ESP32S3
         BaseType_t ok = s_q ? xTaskCreateWithCaps(task, "ha_bridge", kTaskStack, nullptr,
                                                   tskIDLE_PRIORITY + 2, nullptr,
