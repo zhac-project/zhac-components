@@ -324,7 +324,9 @@ int zhc_node_endpoints(uint64_t ieee, uint16_t cluster, uint8_t* out, size_t cap
 // it gets them from the interview, which does not run again after a reboot, and a registry definition's supplement --
 // exposes, decoding, binds -- is built from them. Endpoint by endpoint, as the interview registered them, with the
 // pool unlocked while the adapter takes its own lock. A zero is an empty slot (and genBasic, which the fallback does
-// not map); the profile and device ids are not stored, and the fallback builds nothing from them.
+// not map); the profile and device ids are not stored, and the fallback builds nothing from them. An endpoint whose
+// descriptor was never read (no cluster at all) the interview skipped, and so does this: the fallback keeps 4
+// endpoints, and an empty one would push a real one out (review C8 R2). A removed device gets none (review N1).
 void zhc_node_refill(uint64_t ieee) {
     for (uint8_t e = 0;; ++e) {
         uint8_t  ep = 0;
@@ -332,7 +334,7 @@ void zhc_node_refill(uint64_t ieee) {
         size_t   n_in = 0, n_out = 0;
         zigbee_pool_lock();
         const ZapDevice* d = pool_find_by_ieee(ieee);
-        const bool more = d && e < d->endpoint_count && e < sizeof(d->endpoints);
+        const bool more = d && !zap_dev_is_removed(d) && e < d->endpoint_count && e < sizeof(d->endpoints);
         if (more) {
             ep = d->endpoints[e];
             for (uint8_t c = 0; c < ZAP_CLUSTERS_PER_EP; ++c) {
@@ -342,7 +344,7 @@ void zhc_node_refill(uint64_t ieee) {
         }
         zigbee_pool_unlock();
         if (!more) return;
-        zhac_adapter_register_endpoint(ieee, ep, 0, 0, in, n_in, out, n_out);
+        if (n_in || n_out) zhac_adapter_register_endpoint(ieee, ep, 0, 0, in, n_in, out, n_out);
     }
 }
 

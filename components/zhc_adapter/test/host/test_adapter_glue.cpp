@@ -87,8 +87,10 @@ static const zhc::PreparedDefinition* g_supp = nullptr;
 static const zhc::PreparedDefinition* resolve_definition(uint64_t, const char*, const char*) { return g_def; }
 static const zhc::PreparedDefinition* resolve_supplement(uint64_t, const char*, const char*,
                                                          const zhc::PreparedDefinition*) { return g_supp; }
+static bool g_synth_no_memory = false;   // the real one's two blocks could not be allocated
 static std::size_t synth_tuya_exposes(const zhc::PreparedDefinition*, std::unique_ptr<zhc::Expose[]>& out,
                                       std::unique_ptr<const char*[]>& labels) {
+    if (g_synth_no_memory) return ZHAC_ADAPTER_NO_MEMORY;
     out.reset(new zhc::Expose[2]{{"temperature", zhc::ExposeType::Numeric, zhc::Access::State, "°C", nullptr, nullptr, 0},
                                  {"state_l1", zhc::ExposeType::Binary, zhc::Access::StateSet, nullptr, nullptr, nullptr, 0}});
     labels.reset(new const char*[1]);
@@ -293,6 +295,15 @@ int main() {
     const size_t ng = zhac_adapter_onoff_gangs(kPlug, "TS0601", "_TZE200_x", gangs, 4);
     expect("the gang list keeps the DP gang next to the supplement's",
            ng == 2 && std::strcmp(gangs[0], "state_l1") == 0 && std::strcmp(gangs[1], "state") == 0);
+
+    // C8 review R5: the datapoint synthesis out of memory gives no list rather than the supplement's alone, which
+    // Home Assistant would take as the device's whole (and clear every datapoint entity); the gang list says so.
+    g_synth_no_memory = true;
+    expect("datapoint synthesis out of memory: no exposes at all",
+           zhac_adapter_build_exposes_json(kPlug, "TS0601", "_TZE200_x", json, sizeof(json)) == 0);
+    expect("  and the gang list says it ran out of memory",
+           zhac_adapter_onoff_gangs(kPlug, "TS0601", "_TZE200_x", gangs, 4) == ZHAC_ADAPTER_NO_MEMORY);
+    g_synth_no_memory = false;
 
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail;

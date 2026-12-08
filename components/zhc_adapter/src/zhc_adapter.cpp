@@ -1342,7 +1342,8 @@ static zhac_local_exposes_fn s_local_exposes = nullptr;
 extern "C" void zhac_adapter_set_local_exposes_fn(zhac_local_exposes_fn fn) { s_local_exposes = fn; }
 
 // A Tuya datapoint-map definition without an expose table: derive one from the map. The names point into
-// `labels`, so keep both buffers while reading `out`. 0 = no map (or no memory).
+// `labels`, so keep both buffers while reading `out`. 0 = no map; ZHAC_ADAPTER_NO_MEMORY = no memory for the two
+// blocks: then a caller gives no list rather than one without the map's rows (C8 review R5).
 static std::size_t synth_tuya_exposes(const zhc::PreparedDefinition* def, std::unique_ptr<zhc::Expose[]>& out,
                                       std::unique_ptr<const char*[]>& labels) {
     const zhc::tuya::TuyaDatapointMap* map = nullptr;
@@ -1356,7 +1357,11 @@ static std::size_t synth_tuya_exposes(const zhc::PreparedDefinition* def, std::u
     constexpr std::size_t kMaxSynth = 64, kMaxLabels = 192;
     out.reset(new (std::nothrow) zhc::Expose[kMaxSynth]);
     labels.reset(new (std::nothrow) const char*[kMaxLabels]);
-    if (!out || !labels) return 0;
+    if (!out || !labels) {
+        ESP_LOGW(TAG, "%s / %s: no memory for the datapoint exposes", def->model ? def->model : "?",
+                 def->vendor ? def->vendor : "?");
+        return ZHAC_ADAPTER_NO_MEMORY;
+    }
     return zhc::tuya::exposes_from_dp_map(*map, out.get(), kMaxSynth, labels.get(), kMaxLabels);
 }
 
@@ -1381,6 +1386,7 @@ extern "C" size_t zhac_adapter_build_exposes_json(uint64_t ieee,
     std::size_t synth_n = 0;
     if (!have_primary) {
         synth_n = synth_tuya_exposes(def, synth, synth_labels);
+        if (synth_n == ZHAC_ADAPTER_NO_MEMORY) return 0;   // none rather than the supplement's alone
         if (!synth_n && !have_supplement) {
             // Still emit a valid empty array so the UI has a consistent
             // shape (`[]`) instead of `undefined`.
@@ -1542,7 +1548,7 @@ extern "C" char* zhac_adapter_exposes_json(uint64_t ieee, const char* model_id, 
                          : 0;
     if (len) *len = n;
     if (!n) {
-        if (buf) ESP_LOGW(TAG, "%s / %s: exposes past %u B, not given", model_id ? model_id : "?",
+        if (buf) ESP_LOGW(TAG, "%s / %s: exposes not given (past %u B, or no memory)", model_id ? model_id : "?",
                           manufacturer_name ? manufacturer_name : "?", ZHAC_EXPOSES_JSON_MAX);
         else     ESP_LOGW(TAG, "%s / %s: no memory for the exposes", model_id ? model_id : "?",
                           manufacturer_name ? manufacturer_name : "?");
@@ -1568,6 +1574,7 @@ extern "C" size_t zhac_adapter_onoff_gangs(uint64_t ieee, const char* model_id, 
     std::unique_ptr<zhc::Expose[]> synth;
     std::unique_ptr<const char*[]> synth_labels;
     const std::size_t synth_n = have_primary ? 0 : synth_tuya_exposes(def, synth, synth_labels);
+    if (synth_n == ZHAC_ADAPTER_NO_MEMORY) return ZHAC_ADAPTER_NO_MEMORY;
     // The labels route a command to its endpoint (zhac_adapter_send_*), whichever list the row came from.
     const zhc::EndpointLabel* labels = def->endpoint_map;
     const std::size_t label_n = labels ? def->endpoint_map_count : 0;

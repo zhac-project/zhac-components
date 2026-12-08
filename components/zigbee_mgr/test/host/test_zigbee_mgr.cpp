@@ -1167,6 +1167,25 @@ int main() {
         g_stub_registered.clear();
         if (g_stub_node_refill) g_stub_node_refill(0xDEADULL);
         CHECK(g_stub_registered.empty(), "an unknown node: nothing");
+        // C8 review R2: an endpoint whose descriptor was never read (no cluster in or out) the interview skipped; the
+        // refill skips it too, or it takes one of the fallback's 4 endpoint slots from a real one (5 here).
+        const uint64_t kFive = 0x0015BC0000000212ULL;
+        d = pool_add();
+        d->ieee_addr      = kFive;
+        d->endpoint_count = 5;
+        for (uint8_t e = 0; e < 5; e++) d->endpoints[e] = e + 1;
+        d->clusters[0][0] = 0x0006;
+        d->clusters[2][0] = 0x0006;   // endpoint 2 (index 1): no descriptor
+        d->clusters[3][0] = 0x0006;
+        d->clusters[4][0] = 0x0702;
+        g_stub_registered.clear();
+        if (g_stub_node_refill) g_stub_node_refill(kFive);
+        CHECK(g_stub_registered == "12:1 in 0006 out;12:3 in 0006 out;12:4 in 0006 out;12:5 in 0702 out;",
+              "an endpoint with no cluster is skipped, as the interview skipped it");
+        zap_dev_mark_removed(d);   // review N1: a removed device's frame takes no fallback slot
+        g_stub_registered.clear();
+        if (g_stub_node_refill) g_stub_node_refill(kFive);
+        CHECK(g_stub_registered.empty(), "a removed device: nothing");
         pool_clear();
     }
 

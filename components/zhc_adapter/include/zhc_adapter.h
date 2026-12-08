@@ -325,7 +325,10 @@ char* zhac_adapter_exposes_json(uint64_t ieee, const char* model_id,
 // endpoint map "state_<label>" for each one-word label, without one (a Tuya datapoint map) "state_l<N>";
 // not state_all, a lamp or a buzzer). Writes up to `max` keys into `out` and returns how many, 0 = none.
 // The same lookup as the exposes above (definition, supplement, Tuya datapoint synthesis); the hub's
-// device timers and the UIs list these keys.
+// device timers and the UIs list these keys. ZHAC_ADAPTER_NO_MEMORY: the datapoint synthesis found no
+// memory, so the list would lack its gangs (as the exposes above then give none: no list rather than the
+// supplement's alone, which a reader would take as the device's whole; round 2026-12-07 C8 review R5).
+#define ZHAC_ADAPTER_NO_MEMORY ((size_t)-1)
 size_t zhac_adapter_onoff_gangs(uint64_t ieee, const char* model_id, const char* manufacturer_name,
                                 char (*out)[ATTR_KEY_MAX], size_t max);
 

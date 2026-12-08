@@ -6,6 +6,7 @@
 #include "ha_discovery.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string>
@@ -801,7 +802,25 @@ static void test_expose_cap() {
                            &skipped) == static_cast<int>(ha::kMaxExposes) && skipped == 5);
 }
 
+// The parse and each config's document go through the caller's allocator (ha_bridge's PSRAM one; round 2026-12-07
+// C4 I-1: on the S31 malloc put them in internal RAM).
+struct CountingAlloc : ArduinoJson::Allocator {
+    int n = 0;
+    void* allocate(size_t size) override { n++; return std::malloc(size); }
+    void  deallocate(void* p) override { std::free(p); }
+    void* reallocate(void* p, size_t size) override { n++; return std::realloc(p, size); }
+};
+static void test_parse_allocator() {
+    CountingAlloc a;
+    g_out.clear();
+    CHECK(ha::build_device({0xA1, "d", "V", "M", R"([{"name":"state","type":"binary","access":7},
+        {"name":"power","type":"numeric","access":5,"unit":"W"}])", false}, kCtx, collect, nullptr, nullptr, nullptr, 0,
+                           nullptr, &a) == 2);
+    CHECK(a.n > 0 && g_out.size() == 2);
+}
+
 int main() {
+    test_parse_allocator();
     test_expose_cap();
     test_config_past_cap();
     test_sensors_and_binary();

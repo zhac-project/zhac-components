@@ -370,8 +370,9 @@ void publish_device(const HaDeviceSnapshot& d, void*) {
     new (col) Collect();
     bool   passive = false;
     size_t skipped = 0;
+    static PsramJson psram;   // the parsed exposes live for the whole pass: not in S31 internal RAM (C4 I-1)
     const int n = ha::build_device({d.ieee, d.name, d.vendor, d.model, d.exposes, d.battery_powered},
-                                   ctx, emit_config, col, &passive, d.timer_gangs, d.n_timer_gangs, &skipped);
+                                   ctx, emit_config, col, &passive, d.timer_gangs, d.n_timer_gangs, &skipped, &psram);
     if (n < 0) ESP_LOGW(TAG, "0x%016llx: exposes are not a JSON array", (unsigned long long)d.ieee);
     if (skipped) ESP_LOGW(TAG, "0x%016llx: %u exposes past the %u Home Assistant gets -- not sent, none cleared",
                           (unsigned long long)d.ieee, (unsigned)skipped, (unsigned)ha::kMaxExposes);

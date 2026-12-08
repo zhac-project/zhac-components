@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "ArduinoJson.h"     // ArduinoJson::Allocator (build_device)
 #include "zcl_attribute.h"   // ATTR_KEY_MAX
 
 namespace ha {
@@ -76,11 +77,15 @@ using EmitFn = void (*)(const char* component, const char* topic,
 //
 // The first kMaxExposes exposes are read; `skipped_out`, when given, gets how many came after them (none in the
 // registry today: its longest list, Ensystec-Leak-Protect-Zigbee, has 102, and a supplement adds 16 at most).
+//
+// `alloc`, when given, holds the parsed exposes (the whole list, kept for the pass) and each config's document;
+// null is ArduinoJson's default (malloc). ha_bridge passes its PSRAM one: on the S31 malloc would put the parse's
+// small blocks -- 10-15 KB for an 8 KB list -- in internal RAM (round 2026-12-07 C4 I-1).
 inline constexpr size_t kMaxExposes = 128;
 int build_device(const Device& d, const Context& c, EmitFn emit, void* user,
                  bool* passive_out,
                  const char (*timer_gangs)[ATTR_KEY_MAX], size_t n_timer_gangs,
-                 size_t* skipped_out = nullptr);
+                 size_t* skipped_out = nullptr, ArduinoJson::Allocator* alloc = nullptr);
 
 // <root>/devices/<IEEE>/availability. Returns length, or -1 if it does not fit.
 int device_availability_topic(char* out, size_t cap, const char* root, uint64_t ieee);

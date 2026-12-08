@@ -100,6 +100,13 @@ static Published* slot_for(uint64_t ieee, bool create) {
 static void sync_availability(Published&, bool, bool) {}
 static void clear_secret_state(uint64_t) {}
 static void publish_attrs(uint64_t, const char*) {}
+// ha_bridge's PSRAM allocator, counted: publish_device must hand it to build_device (C4 I-1).
+static int g_psram_allocs = 0;
+struct PsramJson : ArduinoJson::Allocator {
+    void* allocate(size_t n) override { g_psram_allocs++; return std::malloc(n); }
+    void  deallocate(void* p) override { std::free(p); }
+    void* reallocate(void* p, size_t n) override { g_psram_allocs++; return std::realloc(p, n); }
+};
 
 #include "leftovers.inc"
 
@@ -409,7 +416,16 @@ static void test_past_expose_cap() {
     CHECK(clears() == 0 && g_nvs_writes == writes);
 }
 
+// C4 I-1: the exposes are parsed through the PSRAM allocator, not malloc (internal RAM on the S31).
+static void test_parse_in_psram() {
+    reset();
+    g_psram_allocs = 0;
+    pass(kA, kPlugBare);
+    CHECK(g_psram_allocs > 0 && published(cfg(kA, "switch", "state")));
+}
+
 int main() {
+    test_parse_in_psram();
     test_past_expose_cap();
     test_partial_snapshot();
     test_oversize_config_kept();

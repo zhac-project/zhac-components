@@ -136,6 +136,9 @@ struct Writer {
     EmitFn         emit;
     void*          user;
     int            count = 0;
+    ArduinoJson::Allocator* alloc = nullptr;   // build_device's; null = ArduinoJson's default
+
+    JsonDocument newdoc() const { return alloc ? JsonDocument(alloc) : JsonDocument(); }
 
     void topic_of(char* out, size_t cap, const char* key, bool set) const {
         const int n = state_topic(out, cap, c.root, d.ieee, key);
@@ -206,7 +209,7 @@ struct Writer {
                                 (*k >= '0' && *k <= '9') || *k == '_' || *k == '-';
                 if (!ok) *k = '_';
             }
-            JsonDocument doc;
+            JsonDocument doc = newdoc();
             doc["automation_type"] = "trigger";
             doc["type"]            = "action";
             doc["subtype"]         = value;
@@ -237,7 +240,7 @@ struct Writer {
     }
 
     void light(const Expose& state, const Expose& bri, const Expose* ct, bool xy, bool hs, const char* key) {
-        JsonDocument doc;
+        JsonDocument doc = newdoc();
         base_of(doc, key, "light");
         char t[160];
         topic_of(t, sizeof(t), state.name, false); doc["state_topic"] = t;
@@ -281,7 +284,7 @@ struct Writer {
     // Thermostats and TRVs ship flat exposes; Home Assistant wants one entity.
     void climate(const Expose& temp, const Expose& setpoint, const Expose* mode,
                  const Expose* preset, const Expose* running, const Expose* fan) {
-        JsonDocument doc;
+        JsonDocument doc = newdoc();
         base(doc, "climate", nullptr);
         topics(doc, setpoint, "temperature_state_topic", "temperature_command_topic");
         topics(doc, temp, "current_temperature_topic", nullptr);
@@ -318,7 +321,7 @@ struct Writer {
     }
 
     void cover(const Expose* position, const Expose* state, const Expose* tilt, const char* key) {
-        JsonDocument doc;
+        JsonDocument doc = newdoc();
         base_of(doc, key, "cover");
         if (state) {
             topics(doc, *state, "state_topic", "command_topic");
@@ -346,7 +349,7 @@ struct Writer {
     // Binary `lock_state` (1/0 both ways), or the zigbee2mqtt shape: commands
     // LOCK / UNLOCK on `state`, the reported word on `lock_state`.
     void lock(const Expose& e) {
-        JsonDocument doc;
+        JsonDocument doc = newdoc();
         base(doc, "lock", nullptr);
         topics(doc, e, "state_topic", "command_topic");
         doc["payload_lock"]   = "1";
@@ -356,7 +359,7 @@ struct Writer {
         finish(doc, "lock", "lock");
     }
     void lock_worded(const Expose& state_cmd, const Expose& lock_state) {
-        JsonDocument doc;
+        JsonDocument doc = newdoc();
         base(doc, "lock", nullptr);
         topics(doc, state_cmd, nullptr, "command_topic");
         topics(doc, lock_state, "state_topic", nullptr);
@@ -370,7 +373,7 @@ struct Writer {
     // `power`: the on/off expose (fan_state, or a binary fan_mode); null when
     // the enum fan_mode carries "off" itself. `modes`: the enum, for presets.
     void fan(const Expose* power, const Expose* modes) {
-        JsonDocument doc;
+        JsonDocument doc = newdoc();
         base(doc, "fan", nullptr);
         if (power) {
             topics(doc, *power, "state_topic", "command_topic");
@@ -410,7 +413,7 @@ struct Writer {
         humanize(e.name, label, sizeof(label));
         // A device whose main job is "state" (a plug, a relay) is that entity.
         const char* name = strcmp(e.name, "state") == 0 ? nullptr : label;
-        JsonDocument doc;
+        JsonDocument doc = newdoc();
         base(doc, e.name, name);
         char t[160];
         topic_of(t, sizeof(t), e.name, false);
@@ -493,7 +496,7 @@ struct Writer {
             char key[ATTR_KEY_MAX], label[48], topic[160];
             if (snprintf(key, sizeof(key), "%s%s", t.prefix, suffix) >= static_cast<int>(sizeof(key))) continue;
             humanize(key, label, sizeof(label));
-            JsonDocument doc;
+            JsonDocument doc = newdoc();
             base(doc, key, label);
             if (t.number) {
                 topic_of(topic, sizeof(topic), key, true);
@@ -518,10 +521,11 @@ struct Writer {
 }  // namespace
 
 int build_device(const Device& d, const Context& c, EmitFn emit, void* user, bool* passive_out,
-                 const char (*timer_gangs)[ATTR_KEY_MAX], size_t n_timer_gangs, size_t* skipped_out) {
+                 const char (*timer_gangs)[ATTR_KEY_MAX], size_t n_timer_gangs, size_t* skipped_out,
+                 ArduinoJson::Allocator* alloc) {
     if (passive_out) *passive_out = false;
     if (skipped_out) *skipped_out = 0;
-    JsonDocument in;
+    JsonDocument in = alloc ? JsonDocument(alloc) : JsonDocument();
     if (!d.exposes || deserializeJson(in, d.exposes) || !in.is<JsonArrayConst>()) return -1;
     JsonArrayConst arr = in.as<JsonArrayConst>();
 
@@ -558,7 +562,7 @@ int build_device(const Device& d, const Context& c, EmitFn emit, void* user, boo
 
     const bool passive = d.battery_powered || find("battery", "numeric") || find("battery_low", "binary");
     if (passive_out) *passive_out = passive;
-    Writer w{d, c, emit, user};
+    Writer w{d, c, emit, user, 0, alloc};
 
     // Thermostat: a measured temperature and a writable heating setpoint.
     Expose* lt = find("local_temperature", "numeric");

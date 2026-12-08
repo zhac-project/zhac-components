@@ -58,7 +58,7 @@ add_custom_command(
     VERBATIM)
 add_executable(ha_availability_host_test test_availability.cpp ${AV_SLICE})
 target_include_directories(ha_availability_host_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../../include
-    ${COMPONENTS_DIR}/zap_common/include)
+    ${COMPONENTS_DIR}/zap_common/include ${COMPONENTS_DIR}/arduinojson/src)
 target_compile_options(ha_availability_host_test PRIVATE -Wall -Wextra -Werror)
 add_test(NAME ha_availability COMMAND ha_availability_host_test)
 
