@@ -34,6 +34,7 @@ extern void        stub_adapter_send_set_result(bool r);
 extern const char* stub_adapter_last_str_key(void);
 extern const char* stub_adapter_last_str(void);
 extern int         stub_adapter_str_sends(void);
+extern const char* stub_mqtt_last_payload(void);
 
 static int s_failures = 0;
 #define CHECK(cond, msg) do {                                         \
@@ -66,6 +67,9 @@ static void publish_attr_str(const char* key, const char* sval) {
     std::snprintf(ze.str_val, sizeof(ze.str_val), "%s", sval);
     event_bus_publish(ev);
 }
+
+static std::string g_script_value;
+static void on_script(const char*, const SimpleRulesScriptEvent& ev) { g_script_value = ev.value ? ev.value : ""; }
 
 static void drain() {
     for (int i = 0; i < 8; i++)
@@ -222,6 +226,24 @@ int main() {
         drain();
         CHECK(stub_adapter_str_sends() == sends + 1 && strcmp(stub_adapter_last_str(), "colorloop") == 0,
               "a saved rule loads and runs after a reload");
+    }
+
+    // ── The trigger value at full width (round 2026-12-07 C4 fix 1): %value%, the
+    //    fired line and script.run's ev.value carry a 37-character action whole
+    //    (they stopped at 31) ─────────────────────────────────────────────────
+    {
+        const std::string v37 = "unlock_failure_invalid_pin_or_id_hold";
+        simple_rules_set_script_hook(on_script);
+        CHECK(simple_rules_add("r_val", "ON lamp#action DO zigbee.set lamp mode %value% ; script.run \"s\" ; publish t/x %value% ENDON", &id),
+              "install a %value% / script.run / publish rule");
+        const int sends = stub_adapter_str_sends();
+        publish_attr_str("action", v37.c_str());
+        drain();
+        CHECK(v37.size() == 37 && stub_adapter_str_sends() == sends + 1 && stub_adapter_last_str() == v37,
+              "%value% carries a 37-character value whole");
+        CHECK(g_script_value == v37, "script.run's ev.value carries it whole");
+        CHECK(stub_mqtt_last_payload() == v37, "a publish of %value% carries it whole");
+        CHECK(stub_log_count('I', ("(lamp#action=" + v37 + ")").c_str()) == 1, "the fired line shows it whole");
     }
 
     // ── failed send → NO shadow write (never lie about a command that

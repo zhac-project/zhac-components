@@ -3,6 +3,8 @@
 #
 # Host tests for the ESP-free parts of zhc_adapter. Plain cmake, no IDF:
 #   cmake -B build -S . && cmake --build build && ctest --test-dir build
+# The registry-size test (exposes_size, below) builds all of embedded-zhc's definitions, about an hour at -j2:
+# off by default, on with -DZHAC_ADAPTER_REGISTRY_TEST=ON. Run it at the end of a parity round.
 cmake_minimum_required(VERSION 3.16)
 project(zhc_adapter_host_tests CXX)
 
@@ -109,19 +111,25 @@ add_test(NAME fallback_supplement COMMAND fallback_supplement_host_test)
 # Every definition in the hub's merged registry (merge_registries, cut out of zhc_adapter.cpp) through the real exposes
 # writer and zhac_adapter_exposes_json (round 2026-12-07 C4): no list cut or dropped, and the largest ones. Links
 # embedded-zhc's definitions from EZHC_ROOT; its own ~400 tests stay out of this suite's ctest (CTestCustom.cmake).
-add_subdirectory(${EZHC_ROOT} ezhc EXCLUDE_FROM_ALL)
-get_property(EZHC_TESTS DIRECTORY ${EZHC_ROOT} PROPERTY TESTS)
-file(WRITE ${CMAKE_BINARY_DIR}/CTestCustom.cmake "set(CTEST_CUSTOM_TESTS_IGNORE ${EZHC_TESTS})\n")
-set(REGISTRY_SLICE ${CMAKE_CURRENT_BINARY_DIR}/adapter_registry.inc)
-add_custom_command(
-    OUTPUT ${REGISTRY_SLICE}
-    COMMAND sh -c "sed -n -e '/^#include \"zhc.devices.*registr/p' -e '/^constexpr std::size_t kMaxRegistry/,/^std::atomic<bool> g_merged_ready/p' -e '/^void merge_registries() {/,/^}/p' -e '/^static std::size_t synth_tuya_exposes(/,/^}/p' -e '/^extern \"C\" size_t zhac_adapter_build_exposes_json(/,/^}/p' -e '/^extern \"C\" char\\* zhac_adapter_exposes_json(/,/^}/p' \"$0\" > \"$1\"" ${ZHC_ADAPTER_CPP} ${REGISTRY_SLICE}
-    DEPENDS ${ZHC_ADAPTER_CPP}
-    VERBATIM)
-add_executable(exposes_size_host_test test_exposes_size.cpp ${REGISTRY_SLICE})
-target_include_directories(exposes_size_host_test PRIVATE
-    ${CMAKE_CURRENT_BINARY_DIR}
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../zap_common/include)
-target_link_libraries(exposes_size_host_test PRIVATE zhc_definitions)
-add_test(NAME exposes_size COMMAND exposes_size_host_test)
+# Off by default (C4 fix 1): every build would compile the 6,458 definition files. At a round's end:
+#   cmake -B build-registry -S . -DZHAC_ADAPTER_REGISTRY_TEST=ON && cmake --build build-registry -j2 \
+#     && ctest --test-dir build-registry -R exposes_size -V
+option(ZHAC_ADAPTER_REGISTRY_TEST "Build exposes_size over every embedded-zhc definition (slow)" OFF)
+if(ZHAC_ADAPTER_REGISTRY_TEST)
+    add_subdirectory(${EZHC_ROOT} ezhc EXCLUDE_FROM_ALL)
+    get_property(EZHC_TESTS DIRECTORY ${EZHC_ROOT} PROPERTY TESTS)
+    file(WRITE ${CMAKE_BINARY_DIR}/CTestCustom.cmake "set(CTEST_CUSTOM_TESTS_IGNORE ${EZHC_TESTS})\n")
+    set(REGISTRY_SLICE ${CMAKE_CURRENT_BINARY_DIR}/adapter_registry.inc)
+    add_custom_command(
+        OUTPUT ${REGISTRY_SLICE}
+        COMMAND sh -c "sed -n -e '/^#include \"zhc.devices.*registr/p' -e '/^constexpr std::size_t kMaxRegistry/,/^std::atomic<bool> g_merged_ready/p' -e '/^void merge_registries() {/,/^}/p' -e '/^static std::size_t synth_tuya_exposes(/,/^}/p' -e '/^extern \"C\" size_t zhac_adapter_build_exposes_json(/,/^}/p' -e '/^extern \"C\" char\\* zhac_adapter_exposes_json(/,/^}/p' \"$0\" > \"$1\"" ${ZHC_ADAPTER_CPP} ${REGISTRY_SLICE}
+        DEPENDS ${ZHC_ADAPTER_CPP}
+        VERBATIM)
+    add_executable(exposes_size_host_test test_exposes_size.cpp ${REGISTRY_SLICE})
+    target_include_directories(exposes_size_host_test PRIVATE
+        ${CMAKE_CURRENT_BINARY_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../include
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../zap_common/include)
+    target_link_libraries(exposes_size_host_test PRIVATE zhc_definitions)
+    add_test(NAME exposes_size COMMAND exposes_size_host_test)
+endif()

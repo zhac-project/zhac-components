@@ -407,9 +407,12 @@ bool zhac_adapter_send_uint(uint64_t ieee, const char* model_id,
     return s_send_result;
 }
 
+static char s_last_payload[128] = "";
+const char* stub_mqtt_last_payload() { return s_last_payload; }
 bool mqtt_gw_publish(const char* topic, const char* payload, size_t payload_len,
                      int qos, bool retain) {
-    (void)topic; (void)payload; (void)payload_len; (void)qos; (void)retain;
+    (void)topic; (void)qos; (void)retain;
+    snprintf(s_last_payload, sizeof(s_last_payload), "%.*s", (int)payload_len, payload ? payload : "");
     return true;
 }
 

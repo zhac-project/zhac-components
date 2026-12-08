@@ -294,6 +294,22 @@ static bool compare_int(CondOp op, int64_t event_val, int64_t trig_val) {
 
 // ── Matcher ───────────────────────────────────────────────────────────────
 
+// The trigger value an event hands a rule's actions (%value%, script.run's
+// ev.value, the fired line): the attribute as text, or the MQTT payload; "" for
+// any other event. It does not depend on the rule, and ATTR_STR_MAX holds any
+// of them whole (round 2026-12-07 C4 fix 1: rules carried 31 characters).
+static void event_value(const Event& ev, char* out, size_t cap) {
+    out[0] = '\0';
+    if (ev.type == EventType::ZCL_ATTR) {
+        const auto& ze = *reinterpret_cast<const ZclAttrEvent*>(ev.data);
+        if (ze.val_type == VAL_STR) snprintf(out, cap, "%.*s", (int)sizeof(ze.str_val), ze.str_val);
+        else                        snprintf(out, cap, "%d", (int)ze.int_val);
+    } else if (ev.type == EventType::MQTT_MSG) {
+        const auto& me = *reinterpret_cast<const MqttMsgEvent*>(ev.data);
+        snprintf(out, cap, "%.*s", (int)sizeof(me.payload), me.payload);
+    }
+}
+
 bool simple_rules_match(const ParsedRule& rule, const Event& ev,
                         char* event_val, size_t val_size) {
     event_val[0] = '\0';
@@ -318,13 +334,7 @@ bool simple_rules_match(const ParsedRule& rule, const Event& ev,
         if (!wildcard_attr &&
             strncmp(t.attr_key, ze.key, ATTR_KEY_MAX) != 0) return false;
 
-        // Fill event_val with a human-readable representation.
-        if (ze.val_type == VAL_STR) {
-            strncpy(event_val, ze.str_val, val_size - 1);
-            event_val[val_size - 1] = '\0';
-        } else {
-            snprintf(event_val, val_size, "%d", (int)ze.int_val);
-        }
+        event_value(ev, event_val, val_size);   // a human-readable representation
 
         if (t.op == CondOp::ANY || wildcard_attr) return true;
 
@@ -378,8 +388,7 @@ bool simple_rules_match(const ParsedRule& rule, const Event& ev,
         if (t.type != TriggerType::MQTT_TOPIC) return false;
         const auto& me = *reinterpret_cast<const MqttMsgEvent*>(ev.data);
         if (strcmp(t.key, me.topic) != 0) return false;
-        strncpy(event_val, me.payload, val_size - 1);
-        event_val[val_size - 1] = '\0';
+        event_value(ev, event_val, val_size);
         return true;
     }
     default:
@@ -517,8 +526,9 @@ static uint8_t execute_rule(const ParsedRule& rule, const char* event_val,
         switch (a.type) {
 
         case ActionType::ZIGBEE_SET: {
-            // The value with %value% (event_val, under 32) in place: never cut.
-            char val_buf[sizeof(a.arg2) + 32];
+            // arg2, the trigger value (bare %value%) or an expression's number:
+            // each fits ATTR_STR_MAX, never cut.
+            char val_buf[ATTR_STR_MAX];
             if (!resolve_action_value(a, a.arg2, event_val,
                                       val_buf, sizeof(val_buf))) {
                 fail();
@@ -638,7 +648,7 @@ static uint8_t execute_rule(const ParsedRule& rule, const char* event_val,
         }
 
         case ActionType::PUBLISH: {
-            char payload_buf[64];
+            char payload_buf[ATTR_STR_MAX];   // as val_buf above (arg1 is shorter)
             if (!resolve_action_value(a, a.arg1, event_val,
                                       payload_buf, sizeof(payload_buf))) {
                 fail();
@@ -812,6 +822,7 @@ static uint32_t mono_s() {
 static void log_fire(const ParsedRule& r, const char* val, const Event* ev, bool manual) {
     const RuleTrigger& t = r.trigger;
     char what[112] = "";
+    const char* shown = "";   // the trigger value, whole, after `what` (C4 fix 1: not cut to fit it)
     switch (t.type) {
     case TriggerType::DEVICE_OFFLINE:
         if (t.device_name[0]) snprintf(what, sizeof(what), "Offline#%s", t.device_name);
@@ -824,14 +835,14 @@ static void log_fire(const ParsedRule& r, const char* val, const Event* ev, bool
         const char* key = t.attr_key;   // the wildcard names the reported one
         if (!key[0] && ev && ev->type == EventType::ZCL_ATTR)
             key = reinterpret_cast<const ZclAttrEvent*>(ev->data)->key;
-        snprintf(what, sizeof(what), "%s#%.*s=%s", dev, (int)ATTR_KEY_MAX, key,
-                 zcl_attr_key_is_secret(key) ? "<hidden>" : val);   // a keypad PIN (ZR-06)
+        snprintf(what, sizeof(what), "%s#%.*s=", dev, (int)ATTR_KEY_MAX, key);
+        shown = zcl_attr_key_is_secret(key) ? "<hidden>" : val;   // a keypad PIN (ZR-06)
         break;
     }
     case TriggerType::TIME_CRON:  snprintf(what, sizeof(what), "Time#Cron"); break;
     case TriggerType::EVENT:      snprintf(what, sizeof(what), "Event#%s", t.key); break;
     case TriggerType::TIMER:      snprintf(what, sizeof(what), "Rules#Timer=%s", t.key); break;
-    case TriggerType::MQTT_TOPIC: snprintf(what, sizeof(what), "Mqtt#%s=%s", t.key, val); break;
+    case TriggerType::MQTT_TOPIC: snprintf(what, sizeof(what), "Mqtt#%s=", t.key); shown = val; break;
     case TriggerType::BOOT:       snprintf(what, sizeof(what), "System#Boot"); break;
     }
     const char* how = manual ? "run now" : "fired";
@@ -841,9 +852,9 @@ static void log_fire(const ParsedRule& r, const char* val, const Event* ev, bool
     // A timer or cron rule may run every few seconds: DEBUG, so it does not
     // bury the log. Device, MQTT, event and manual runs stay at INFO.
     if (!manual && (t.type == TriggerType::TIMER || t.type == TriggerType::TIME_CRON))
-        ESP_LOGD(TAG, "rule %s %s (%s)", who, how, what);
+        ESP_LOGD(TAG, "rule %s %s (%s%s)", who, how, what, shown);
     else
-        ESP_LOGI(TAG, "rule %s %s (%s)", who, how, what);
+        ESP_LOGI(TAG, "rule %s %s (%s%s)", who, how, what, shown);
 }
 
 // ── Run cap (review 2026-10-24 LU-03) ────────────────────────────────────
@@ -933,8 +944,9 @@ static void dispatch_event(const Event& ev) {
     // constant for why a dispatch-depth counter could never trip.
 
     // LUA-F8 + CC-F5: do not hold s_mutex across action dispatch.
-    // Snapshot the matching rule indices + their stringified event
-    // values under a bounded-timeout lock, then drop the lock before
+    // Snapshot the matching rule indices under a bounded-timeout lock
+    // (the event's value, the same for each of them, is made once after
+    // it, at full width: event_value), then drop the lock before
     // running the actions (which can block on MQTT/SPI/Lua). fire_rule
     // copies each matching rule on a retake so an in-flight edit
     // invalidates rather than tears. The trigger memory is updated here,
@@ -945,18 +957,15 @@ static void dispatch_event(const Event& ev) {
     }
     static constexpr uint8_t MAX_MATCHED_PER_EVENT = 16;
     uint16_t matched_idx[MAX_MATCHED_PER_EVENT];
-    char     matched_val[MAX_MATCHED_PER_EVENT][32];
     uint16_t matched_id [MAX_MATCHED_PER_EVENT];
     uint8_t  matched_count = 0;
+    char     val[ATTR_STR_MAX];   // evaluate's scratch, then the event's value
     for (uint16_t i = 0; i < s_rule_count && matched_count < MAX_MATCHED_PER_EVENT; i++) {
         if (!s_rules[i].enabled) continue;
-        char event_val[32] = {};
-        switch (evaluate(s_rules[i], ev, event_val, sizeof(event_val))) {
+        switch (evaluate(s_rules[i], ev, val, sizeof(val))) {
         case Verdict::FIRE:
             matched_idx[matched_count] = i;
             matched_id [matched_count] = s_rules[i].rule_id;
-            std::snprintf(matched_val[matched_count], sizeof(matched_val[0]),
-                          "%s", event_val);
             matched_count++;
             break;
         case Verdict::UNCHANGED:       s_rules[i].stat.skip = RuleSkip::UNCHANGED;       break;
@@ -966,9 +975,10 @@ static void dispatch_event(const Event& ev) {
     }
     xSemaphoreGiveRecursive(s_mutex);
 
+    event_value(ev, val, sizeof(val));
     ParsedRule snap;
     for (uint8_t i = 0; i < matched_count; i++)
-        fire_rule(snap, matched_idx[i], matched_id[i], matched_val[i], &ev, false);
+        fire_rule(snap, matched_idx[i], matched_id[i], val, &ev, false);
 }
 
 // ── Cron task ─────────────────────────────────────────────────────────────
@@ -1375,7 +1385,7 @@ bool simple_rules_run_now(uint16_t rule_id) {
     if (!snap) return false;
     // %value% and the script's event: the trigger attribute's current value.
     Event ev{};
-    char val[32] = "";
+    char val[ATTR_STR_MAX] = "";
     bool have_ev = false;
     int idx = -1;
     xSemaphoreTakeRecursive(s_mutex, portMAX_DELAY);
