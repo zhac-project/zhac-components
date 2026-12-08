@@ -464,7 +464,15 @@ bool zhac_adapter_configure(uint64_t ieee, uint16_t nwk,
 // TzConverter claims `key`, the encoder fails, or the radio hook isn't
 // registered. A converter may ask for attribute reads after its command (a
 // light's level after a move stops): the adapter queues them and the wake task
-// sends them, one read frame per cluster.
+// sends them, one read frame per cluster. A converter that takes the value and
+// writes no frame (returns true with out_size 0) is a state-only write (round
+// 2026-12-07 C10, z2m settings kept in the device's state and sent nowhere):
+// true, nothing on air, nothing held or read back; device_cmd keeps the value.
+//
+// Definition polls (z2m m.poll, C10): config steps flagged 0x40
+// (zhac_meter::kStepFlagPoll, src/meter_poll.hpp) -- a Read, or a Callback with
+// the configure hooks -- run every `wait_ms` seconds (0 = 60) for a device that
+// stays awake, not at configure. The meter tick runs them.
 bool zhac_adapter_send_bool(uint64_t ieee,
                              const char* model_id,
                              const char* manufacturer_name,

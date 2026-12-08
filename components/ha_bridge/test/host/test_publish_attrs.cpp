@@ -97,6 +97,13 @@ int main() {
     expect("PSRAM runs out mid-parse: nothing is published, not the keys parsed so far", g_pub.empty());
     expect("  and nothing leaks", g_live == 0);
 
+    // C10: a long text (a zone list as JSON text, up to 1023 bytes) is published whole, not dropped at a buffer.
+    const std::string zones = "[{\\\"zone_id\\\":1}" + std::string(900, 'z') + "]";   // escaped quotes inside
+    run("{\"native_zones\":\"" + zones + "\",\"battery\":80}", -1);
+    expect("a 900+ byte text value is published whole",
+           g_pub.size() == 2 && g_pub[0].first == "native_zones" && g_pub[0].second == "\"" + zones + "\"" &&
+               g_live == 0);
+
     run("{\"temperature\":21.5,\"state\":\"ON\"}", -1);
     expect("a small device still publishes", g_pub.size() == 2 && g_pub[0].second == "21.5");
 

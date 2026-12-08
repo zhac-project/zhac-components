@@ -91,6 +91,8 @@ namespace {
 constexpr uint8_t kReportMax = 32;
 struct PendingReport { uint64_t ieee; uint8_t count; ZclAttribute attrs[kReportMax]; };
 EXT_RAM_BSS_ATTR PendingReport s_report;
+// A decoded text made JSON-safe, up to ZHAC_TEXT_MAX - 1 bytes (C10): radio task only, like s_report.
+EXT_RAM_BSS_ATTR char s_text[ZHAC_TEXT_MAX];
 
 void hand_over_report() {
     if (s_report.count == 0) return;
@@ -170,13 +172,23 @@ extern "C" void zhc_shadow_update_cb(uint64_t ieee,
             attr.val_type = VAL_FLOAT;
             attr.int_val  = static_cast<int32_t>(lroundf(float_val * 100.0f));
             break;
-        case kValueKindString:
+        case kValueKindString: {
             if (!str_val) return;
             attr.val_type = VAL_STR;
-            // Often radio bytes (a keypad's action_code): made JSON-safe (ZR-03).
-            zigbee_copy_text(attr.str_val, ATTR_STR_MAX, reinterpret_cast<const uint8_t*>(str_val),
-                             strnlen(str_val, ATTR_STR_MAX));
+            // Up to ZHAC_TEXT_MAX - 1 bytes (a zone list, a schedule as JSON text): a longer one is not kept,
+            // never cut (a cut composite is garbage). Past a slot it goes to the shadow's long-text table and the
+            // slot gets its marker (device_shadow_text_put). Often radio bytes (a keypad's action_code): made
+            // JSON-safe first (ZR-03).
+            const size_t n = strnlen(str_val, ZHAC_TEXT_MAX);
+            if (n >= ZHAC_TEXT_MAX) {
+                ESP_LOGW(TAG, "0x%016llx %s: text of %u+ bytes not kept", static_cast<unsigned long long>(ieee), key,
+                         static_cast<unsigned>(ZHAC_TEXT_MAX));
+                return;
+            }
+            const size_t len = zigbee_copy_text(s_text, sizeof(s_text), reinterpret_cast<const uint8_t*>(str_val), n);
+            if (!device_shadow_text_put(ieee, attr.key, s_text, len, attr.str_val)) return;
             break;
+        }
         default:
             return;   // None / BytesRef / ObjectRef — not shadowable
     }
@@ -269,11 +281,8 @@ bool zhc_state_text(uint64_t ieee, const char* key, char* out, size_t cap) {
         return true;
     }
     if (a.val_type != VAL_STR) return false;
-    const size_t n = strnlen(a.str_val, sizeof(a.str_val));
-    if (n >= cap) return false;   // never cut: a prefix can name another setting
-    memcpy(out, a.str_val, n);
-    out[n] = '\0';
-    return true;
+    // A long text whole (C10), copied under the shadow's leaf lock. Never cut: a prefix can name another setting.
+    return device_shadow_text_copy(ieee, key, a.str_val, out, cap);
 }
 
 // A frame ended a long silence (zhac_adapter_register_seen): tell the

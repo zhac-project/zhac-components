@@ -8,8 +8,25 @@
 // without ArduinoJson (Lua, the rule engine) do not pull it in.
 #pragma once
 
+#include <cstdlib>
+
 #include "ArduinoJson.h"
 #include "device_cmd.h"
 
-// Returns false for null, objects and arrays (DEVCMD_BAD_VALUE territory).
-bool device_cmd_value_from_json(JsonVariantConst v, DevCmdValue* out);
+// The JSON text of an object or array value (round 2026-12-07 C10): z2m's
+// composite writes (Ubisys LD6 configure_device_setup {"input_configurations":
+// [...]}) reach the converter as a DEVCMD_STR of their JSON text, which the
+// converter parses (zhc StringRef). Owns that text; the DevCmdValue's `s`
+// points into it, so it must live until the set returns.
+struct DevCmdText {
+    char* s = nullptr;
+    DevCmdText() = default;
+    DevCmdText(const DevCmdText&) = delete;
+    DevCmdText& operator=(const DevCmdText&) = delete;
+    ~DevCmdText() { std::free(s); }
+};
+
+// Returns false for null; for an object or array too unless `text` is given,
+// and then when its JSON text is ZHAC_TEXT_MAX bytes or more, or memory runs
+// out (DEVCMD_BAD_VALUE territory).
+bool device_cmd_value_from_json(JsonVariantConst v, DevCmdValue* out, DevCmdText* text = nullptr);

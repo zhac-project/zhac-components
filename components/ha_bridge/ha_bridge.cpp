@@ -56,12 +56,15 @@ enum class Op : uint8_t { RepublishAll, Device, Removed, Command, RetractAll, On
 // A command (MQTT `/set`) carries any z2m key and a text value as JSON (quoted,
 // escapes doubling it at worst). ~264 B a slot: the queue is in PSRAM where the
 // firmware runs from it (zhac_queue_create), so S31 internal RAM does not grow.
+// A longer value (C10: up to ZHAC_TEXT_MAX - 1 bytes of text, an object's JSON text) rides in `big`, a PSRAM copy
+// the task frees, so the slots do not grow.
 constexpr size_t kValueJsonCap = 2 * ATTR_STR_MAX + 8;
 struct Msg {
     Op       op;
     uint64_t ieee;
     char     key[ATTR_KEY_MAX];
     char     value[kValueJsonCap];
+    char*    big;
 };
 
 // Config topics published per device, so they can be retracted after the
@@ -460,9 +463,10 @@ void retract_all() {
 
 void handle_command(const Msg& m) {
     if (!s_plat || !s_plat->set_attr) return;
-    if (!s_plat->set_attr(m.ieee, m.key, m.value)) {
+    const char* v = m.big ? m.big : m.value;
+    if (!s_plat->set_attr(m.ieee, m.key, v)) {
         ESP_LOGW(TAG, "0x%016llx %s <- %s: rejected", (unsigned long long)m.ieee, m.key,
-                 zcl_attr_key_is_secret(m.key) ? "<hidden>" : m.value);   // a lock PIN (ZR-06)
+                 zcl_attr_key_is_secret(m.key) ? "<hidden>" : v);   // a lock PIN (ZR-06)
     }
 }
 
@@ -483,6 +487,7 @@ void task(void*) {
                         s_plat->get_device(m.ieee, publish_device, nullptr);
                     break;
             }
+            heap_caps_free(m.big);
         }
         // mqtt_gw has no connect callback: watch for the edge. A reconnect
         // means a new session, maybe a restarted broker — publish everything.
@@ -500,18 +505,31 @@ bool post(Op op, uint64_t ieee = 0, const char* key = nullptr, const char* value
     m.op = op;
     m.ieee = ieee;
     if (key)   snprintf(m.key, sizeof(m.key), "%s", key);
-    if (value) snprintf(m.value, sizeof(m.value), "%s", value);
-    return xQueueSend(s_q, &m, 0) == pdTRUE;
+    const size_t vlen = value ? strlen(value) : 0;
+    if (vlen >= sizeof(m.value)) {   // past a slot: a PSRAM copy the task frees
+        m.big = static_cast<char*>(ext_alloc(vlen + 1));
+        if (!m.big) return false;
+        memcpy(m.big, value, vlen + 1);
+    } else if (value) {
+        memcpy(m.value, value, vlen + 1);
+    }
+    if (xQueueSend(s_q, &m, 0) == pdTRUE) return true;
+    heap_caps_free(m.big);
+    return false;
 }
 
 // Values arrive as JSON text; publish them as HA matches them. A press and a
 // keypad code go without retain (ha::state_retained).
 void publish_value(uint64_t ieee, const char* key, const char* value_json) {
     char topic[128];
-    char payload[kValueJsonCap];
+    char small[kValueJsonCap];
     if (ha::state_topic(topic, sizeof(topic), mqtt_gw_get_root_topic(), ieee, key) < 0) return;
-    if (!ha::state_payload(value_json, payload, sizeof(payload))) return;
-    mqtt_gw_publish(topic, payload, strlen(payload), 0, ha::state_retained(key));
+    // The payload is never longer than its JSON; a long text (C10) in PSRAM, not on the publisher's stack.
+    const size_t cap = strlen(value_json) + 1;
+    char* payload = cap <= sizeof(small) ? small : static_cast<char*>(ext_alloc(cap));
+    if (payload && ha::state_payload(value_json, payload, cap <= sizeof(small) ? sizeof(small) : cap))
+        mqtt_gw_publish(topic, payload, strlen(payload), 0, ha::state_retained(key));
+    if (payload != small) heap_caps_free(payload);
 }
 
 void publish_attrs(uint64_t ieee, const char* attrs_json) {
@@ -527,10 +545,12 @@ void publish_attrs(uint64_t ieee, const char* attrs_json) {
     for (JsonPairConst kv : doc.as<JsonObjectConst>()) {
         const char* key = kv.key().c_str();
         if (!key || key[0] == '_') continue;          // internal keys
-        char val[kValueJsonCap];
-        const size_t n = serializeJson(kv.value(), val, sizeof(val));
-        if (n == 0 || n >= sizeof(val)) continue;
-        publish_value(ieee, key, val);
+        char small[kValueJsonCap];   // a long text (C10) in PSRAM, sized to it
+        const size_t cap = measureJson(kv.value()) + 1;
+        char* val = cap <= sizeof(small) ? small : static_cast<char*>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM));
+        const size_t n = val ? serializeJson(kv.value(), val, cap <= sizeof(small) ? sizeof(small) : cap) : 0;
+        if (n > 0 && n < cap) publish_value(ieee, key, val);
+        if (val != small) heap_caps_free(val);
     }
 }
 
@@ -642,10 +662,15 @@ bool ha_bridge_on_mqtt_rx(const char* topic, int topic_len, const char* data, in
     if (!ha::parse_command_topic(topic, static_cast<size_t>(topic_len), mqtt_gw_get_root_topic(),
                                  &ieee, key, sizeof(key)))
         return false;
-    char value[kValueJsonCap];
-    if (!ha::command_value_json(data ? data : "", data_len > 0 ? static_cast<size_t>(data_len) : 0,
-                                value, sizeof(value)))
-        return true;   // ours, but unusable: drop it
-    if (!post(Op::Command, ieee, key, value)) ESP_LOGW(TAG, "command queue full, dropped %s", key);
-    return true;
+    // A value up to ZHAC_TEXT_MAX - 1 bytes (C10: an object as its JSON text), quoted with its escapes doubling
+    // it: a long one in PSRAM, not on the MQTT task's stack. A payload past twice that is dropped, never cut.
+    const size_t len = data_len > 0 ? static_cast<size_t>(data_len) : 0;
+    if (len > 2 * ZHAC_TEXT_MAX) return true;   // ours, but unusable: drop it
+    char small[kValueJsonCap];
+    const size_t cap = 2 * len + 3;
+    char* value = cap <= sizeof(small) ? small : static_cast<char*>(ext_alloc(cap));
+    const bool ok = value && ha::command_value_json(data ? data : "", len, value, cap <= sizeof(small) ? sizeof(small) : cap);
+    if (ok && !post(Op::Command, ieee, key, value)) ESP_LOGW(TAG, "command queue full, dropped %s", key);
+    if (value != small) heap_caps_free(value);
+    return true;   // ours; unusable ones are dropped
 }

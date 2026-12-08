@@ -84,6 +84,27 @@ std::uint8_t poll_endpoint(const std::uint8_t* eps, int n);
 // Offset of a device's first poll inside the interval, derived from its IEEE.
 std::uint32_t stagger(std::uint64_t ieee, std::uint32_t interval_ms);
 
+// ── Definition polls (z2m m.poll, round 2026-12-07 C10) ──
+// A definition declares a periodic read as a config step flagged kStepFlagPoll (a Read: cluster, attributes,
+// endpoint, manufacturer code; or a Callback for z2m's conditional polls, the FP400 zone list), its interval in the
+// step's wait_ms field, in seconds (0 = kDefaultPollMs). The configure walk skips such a step; the hub runs it on
+// its interval for a device that stays awake, at most kPollRows of them a device, kMaxPerTick a tick.
+constexpr std::uint8_t  kStepFlagPoll  = 0x40;          // == zhc::kStepFlagPoll (embedded-zhc, phase B)
+constexpr std::size_t   kPollRows      = 4;
+constexpr std::uint32_t kDefaultPollMs = 60u * 1000u;   // z2m's usual defaultIntervalSeconds
+
+struct PollRow {
+    std::uint8_t  step;      // index into the definition's config_steps
+    std::uint16_t every_s;   // 0 = kDefaultPollMs
+};
+
+struct RowDue {
+    std::uint64_t ieee;
+    std::uint16_t nwk;
+    const void*   def;       // the definition set_rows was given (the adapter's registry pointer)
+    std::uint8_t  step;
+};
+
 struct Due {
     std::uint64_t ieee;
     std::uint16_t nwk;
@@ -157,6 +178,15 @@ public:
     void unreachable(std::uint64_t ieee, std::uint32_t now_ms);
     bool offline(std::uint64_t ieee) const;
 
+    // The definition poll rows of a tracked device (above), replacing any it had: each due first at the device's
+    // offset inside its interval, then every interval. Rows past kPollRows are dropped. False when the device is
+    // unknown. forget / end_scan drop them with the device.
+    bool set_rows(std::uint64_t ieee, const void* def, const PollRow* rows, std::size_t n, std::uint32_t now_ms);
+    // Up to `max` rows due at `now_ms`, in table order. They stay due until row_polled().
+    std::size_t take_rows_due(std::uint32_t now_ms, RowDue* out, std::size_t max);
+    // The row went (or could not): its next turn is one interval from now.
+    void row_polled(std::uint64_t ieee, std::uint8_t step, std::uint32_t now_ms);
+
 private:
     struct Slot {
         std::uint64_t ieee;         // 0 = free
@@ -174,6 +204,11 @@ private:
         bool          offline;      // said so (take_offline); heard() clears it
         std::uint32_t ping_sent_ms; // the last ping
         std::uint32_t heard_ms;     // the last frame, or when the slot was made
+        const void*   def;          // definition polls (set_rows)
+        std::uint32_t row_due_ms[kPollRows];
+        std::uint16_t row_every_s[kPollRows];
+        std::uint8_t  row_step[kPollRows];
+        std::uint8_t  rows;
     };
     Slot* find(std::uint64_t ieee);
     Slot slots_[kSlots] = {};

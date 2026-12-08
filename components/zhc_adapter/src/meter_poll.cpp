@@ -200,4 +200,44 @@ bool Scheduler::offline(std::uint64_t ieee) const {
     return false;
 }
 
+namespace {
+std::uint32_t row_every_ms(std::uint16_t every_s) {
+    return every_s ? static_cast<std::uint32_t>(every_s) * 1000u : kDefaultPollMs;
+}
+}  // namespace
+
+bool Scheduler::set_rows(std::uint64_t ieee, const void* def, const PollRow* rows, std::size_t n,
+                         std::uint32_t now_ms) {
+    Slot* s = ieee ? find(ieee) : nullptr;
+    if (!s) return false;
+    s->def  = def;
+    s->rows = 0;
+    for (std::size_t i = 0; rows && i < n && s->rows < kPollRows; ++i) {
+        const std::uint8_t r = s->rows++;
+        s->row_step[r]    = rows[i].step;
+        s->row_every_s[r] = rows[i].every_s;
+        s->row_due_ms[r]  = now_ms + stagger(ieee, row_every_ms(rows[i].every_s));
+    }
+    return true;
+}
+
+std::size_t Scheduler::take_rows_due(std::uint32_t now_ms, RowDue* out, std::size_t max) {
+    std::size_t n = 0;
+    for (const auto& s : slots_) {
+        for (std::uint8_t r = 0; s.ieee && r < s.rows && n < max; ++r) {
+            if (static_cast<std::int32_t>(now_ms - s.row_due_ms[r]) < 0) continue;
+            out[n++] = RowDue{s.ieee, s.nwk, s.def, s.row_step[r]};
+        }
+        if (n >= max) break;
+    }
+    return n;
+}
+
+void Scheduler::row_polled(std::uint64_t ieee, std::uint8_t step, std::uint32_t now_ms) {
+    Slot* s = ieee ? find(ieee) : nullptr;
+    for (std::uint8_t r = 0; s && r < s->rows; ++r) {
+        if (s->row_step[r] == step) s->row_due_ms[r] = now_ms + row_every_ms(s->row_every_s[r]);
+    }
+}
+
 }  // namespace zhac_meter

@@ -27,6 +27,9 @@ static bool post(Op op, uint64_t ieee = 0, const char* key = nullptr, const char
     return true;
 }
 static const char* mqtt_gw_get_root_topic() { return "zhac"; }
+#include <cstdlib>
+[[maybe_unused]] static void* ext_alloc(size_t n) { return std::malloc(n); }
+[[maybe_unused]] static void heap_caps_free(void* p) { std::free(p); }
 static constexpr size_t kValueJsonCap = 2 * ATTR_STR_MAX + 8;   // as ha_bridge.cpp
 
 #include "on_mqtt_rx.inc"
@@ -57,6 +60,18 @@ int main() {
     expect("a 47-character key and a 90-byte text are taken whole",
            rx("zhac/devices/00158D0007A1B2C3/allow_the_use_of_an_external_temperature_sensor/set", text.c_str()) &&
                g_key == "allow_the_use_of_an_external_temperature_sensor" && g_value == "\"" + text + "\"");
+    // C10: an object value (z2m composite writes, Ubisys LD6 configure_device_setup) of up to ZHAC_TEXT_MAX - 1
+    // bytes reaches the device whole, as its JSON text; a longer payload is dropped, never cut.
+    std::string obj = "{\"input_configurations\":[" + std::string(600, '0') + "]}";
+    std::string quoted = "\"";
+    for (char c : obj) { if (c == '"') quoted += '\\'; quoted += c; }
+    quoted += "\"";
+    expect("a 630-byte object is taken whole as its JSON text",
+           rx("zhac/devices/00158D0007A1B2C3/configure_device_setup/set", obj.c_str()) && g_posted == 1 &&
+               g_value == quoted);
+    const std::string huge(2 * ZHAC_TEXT_MAX + 1, 'h');
+    expect("a payload past twice ZHAC_TEXT_MAX is ours but dropped",
+           rx(set, huge.c_str()) && g_posted == 0);
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail;
 }

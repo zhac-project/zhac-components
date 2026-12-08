@@ -216,7 +216,12 @@ static int l_zhac_get_attr(lua_State* L) {
     }
     switch (a.val_type) {
         case VAL_BOOL: lua_pushboolean(L, a.int_val != 0); break;
-        case VAL_STR:  lua_pushlstring(L, a.str_val, strnlen(a.str_val, ATTR_STR_MAX)); break;
+        case VAL_STR: {   // a long text whole (C10); one whose text is gone reads as nil
+            ShadowText t;
+            if (device_shadow_text(ieee, key, a.str_val, &t)) lua_pushlstring(L, t.s, t.len);
+            else lua_pushnil(L);
+            break;
+        }
         default:       lua_pushinteger(L, (lua_Integer)a.int_val); break;
     }
     return 1;

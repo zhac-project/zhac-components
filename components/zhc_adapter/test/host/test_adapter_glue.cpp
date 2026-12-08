@@ -181,6 +181,25 @@ bool answers_read(const PreparedDefinition& def, std::uint16_t cluster_id) {
 }
 }  // namespace zhc
 
+// C10 (round 2026-12-07): the send path's tail (send_encoded) and a definition's polls (poll_rows_of, run_poll_row,
+// poll_callback) against stand-ins for the radio, the wake queue, the read-back queue and the configure context.
+#include <atomic>
+static zhac_af_send_fn_t g_af_send = nullptr;
+struct WakeHold { std::string key; std::size_t len; };
+static std::vector<WakeHold> g_holds;
+static void wake_hold(uint64_t, const char* key, bool, uint8_t, uint16_t, const uint8_t*, size_t len, uint8_t) {
+    g_holds.push_back({key, len});
+}
+static int g_readbacks = 0;
+static void readback_request(uint64_t, uint16_t, uint8_t, const zhc::TzReadBack&) { g_readbacks++; }
+static std::uint16_t g_latched_nwk = 0;
+static void latch_cfg_nwk(std::uint16_t, std::uint16_t nwk) { g_latched_nwk = nwk; }
+static void configure_ctx(zhc::RuntimeContext& ctx, std::uint16_t idx, std::uint16_t nwk) {
+    ctx.device_index = idx;
+    ctx.device_nwk   = nwk;
+}
+static zhc::TimerScheduler g_timer_scheduler{};   // hub_ctx hands it over; never called here
+
 #include "adapter_glue.inc"
 
 static int g_fail = 0;
@@ -438,9 +457,114 @@ static void reply_path() {
     expect("a first frame is decoded and published", g_decoded == 2 && g_published);
 }
 
+// C10: a definition's poll rows (config steps flagged kStepFlagPoll), how a due one goes out.
+struct PollRead { std::uint64_t ieee; std::uint16_t nwk; std::uint8_t ep; std::uint16_t cluster; std::uint8_t count;
+                  std::uint16_t manu; };
+static std::vector<PollRead> g_poll_reads;
+static bool poll_radio(uint64_t ieee, uint16_t nwk, uint8_t ep, uint16_t cluster, const uint8_t*, uint8_t count,
+                       uint16_t manu) {
+    g_poll_reads.push_back({ieee, nwk, ep, cluster, count, manu});
+    return true;
+}
+static int           g_cb_runs = 0;
+static std::uint8_t  g_cb_ep   = 0;
+static std::uint16_t g_cb_idx  = 0;
+static bool zones_poll(std::uint16_t, std::uint8_t ep, zhc::RuntimeContext& ctx) {
+    g_cb_runs++;
+    g_cb_ep  = ep;
+    g_cb_idx = ctx.device_index;
+    return true;
+}
+static const zhc::ConfigCallbackFn kPollCbs[] = {zones_poll};
+static const std::uint8_t kOnOffAttr[] = {0x00, 0x00}, kRoomAttrs[] = {0x5F, 0x01, 0x60, 0x01}, kTempAttr[] = {0x00, 0x00};
+static const zhc::ConfigStep kPollSteps[] = {
+    {zhc::ConfigStepOp::Read, 1, 0x0006, 0, 0, kOnOffAttr, 2, 0, 0},                                    // configure only
+    {zhc::ConfigStepOp::Read, 1, 0xFCC0, 0, zhac_meter::kStepFlagPoll, kRoomAttrs, 4, 60, 0x115F},      // every 60 s
+    {zhc::ConfigStepOp::Callback, 2, 0, 0, zhac_meter::kStepFlagPoll, nullptr, 0, 300, 0},              // every 5 min
+    {zhc::ConfigStepOp::Read, 0, 0x0402, 0, zhac_meter::kStepFlagPoll, kTempAttr, 2, 0, 0},             // default
+    {zhc::ConfigStepOp::Cmd, 1, 0x0006, 1, zhac_meter::kStepFlagPoll, nullptr, 0, 60, 0},               // not a read
+};
+static void def_polls() {
+    zhc::PreparedDefinition def{};
+    def.config_steps           = kPollSteps;
+    def.config_steps_count     = sizeof(kPollSteps) / sizeof(kPollSteps[0]);
+    def.config_callbacks       = kPollCbs;
+    def.config_callbacks_count = 1;
+    zhac_meter::PollRow rows[zhac_meter::kPollRows] = {};
+    const std::size_t n = poll_rows_of(def, rows);
+    expect("poll rows: the flagged Read and Callback steps, each with its interval",
+           n == 3 && rows[0].step == 1 && rows[0].every_s == 60 && rows[1].step == 2 && rows[1].every_s == 300 &&
+               rows[2].step == 3 && rows[2].every_s == 0);
+    zhc::PreparedDefinition plain{};
+    expect("  none for a definition without them", poll_rows_of(plain, rows) == 0);
+
+    g_cfg_read = poll_radio;
+    g_node_endpoints = develco_endpoints;
+    g_poll_reads.clear();
+    expect("a due Read row goes out through the read hook, with its endpoint and manufacturer code",
+           run_poll_row(def, 1, kPlug, 0x1234) && g_poll_reads.size() == 1 && g_poll_reads[0].ieee == kPlug &&
+               g_poll_reads[0].nwk == 0x1234 && g_poll_reads[0].ep == 1 && g_poll_reads[0].cluster == 0xFCC0 &&
+               g_poll_reads[0].count == 2 && g_poll_reads[0].manu == 0x115F);
+    expect("  endpoint 0: the first endpoint the node lists the cluster on",
+           run_poll_row(def, 3, kPlug, 0x1234) && g_poll_reads.size() == 2 && g_poll_reads[1].ep == 35);
+    g_announce_idx = 3;
+    expect("a due Callback row runs the definition's callback with the configure context, on its endpoint",
+           run_poll_row(def, 2, kPlug, 0x4321) && g_cb_runs == 1 && g_cb_ep == 2 && g_cb_idx == 3 &&
+               g_latched_nwk == 0x4321);
+    expect("  a row that is neither (or out of range) does nothing",
+           !run_poll_row(def, 4, kPlug, 0x1234) && !run_poll_row(def, 9, kPlug, 0x1234) && g_poll_reads.size() == 2);
+    g_node_endpoints = nullptr;
+    g_cfg_read = nullptr;
+}
+
+// C10: a write the converter took without a frame keeps the value in the device's state only (z2m's state-only
+// settings): nothing goes on air, nothing is held for a sleeper, nothing read back; a write with a frame goes out.
+static int g_af_calls = 0;
+static uint8_t af_count(uint16_t, uint8_t, uint16_t, const uint8_t*, size_t) { g_af_calls++; return 7; }
+static void state_only_write() {
+    g_af_send = af_count;
+    zhc::TzDispatchResult r{};
+    r.ok = true;
+    r.cluster_id = 0x0006;
+    r.read_back.count = 1;
+    std::uint8_t frame[64] = {};
+    zhc::Value v{};
+    v.type = zhc::ValueType::StringRef;
+    v.str  = "contact";
+    g_holds.clear();
+    g_readbacks = 0;
+    expect("a write with no frame: done, nothing sent, held or read back",
+           send_encoded(kPlug, "sensor_mode", v, 0x1234, 1, r, frame) && g_af_calls == 0 && g_holds.empty() &&
+               g_readbacks == 0);
+    r.frame_size = 3;
+    frame[0] = 0x01;
+    frame[2] = 0x01;
+    expect("a write with a frame goes out, is held for a sleeper and read back",
+           send_encoded(kPlug, "state", v, 0x1234, 1, r, frame) && g_af_calls == 1 && g_holds.size() == 1 &&
+               g_holds[0].len == 3 && g_readbacks == 1);
+    g_af_send = nullptr;
+}
+
+// C10 (W5-T2c review, Critical): every context the hub builds -- decode, replay, write, configure, announce, poll --
+// comes from hub_ctx, which carries the wall clock (SWV-ZF2 rain_delay and plans are refused without it) and the
+// kept state. The ctx_paths ctest checks that each RuntimeContext in zhc_adapter.cpp is filled by it.
+static void hub_ctx_carries_the_clock() {
+    zhc::RuntimeContext ctx{};
+    g_state_text = [](uint64_t, const char*, char*, size_t) { return false; };
+    hub_ctx(ctx, 5, 0x2222);
+    expect("hub_ctx: wall clock, kept state, store, timers, slot and address",
+           ctx.wall_clock == &wall_clock_bridge && ctx.state_text != nullptr && ctx.store != nullptr &&
+               ctx.store_get != nullptr && ctx.timers == &g_timer_scheduler && ctx.now_ms != nullptr &&
+               ctx.device_index == 5 && ctx.device_nwk == 0x2222);
+    g_state_text = nullptr;
+}
+
 int main() {
     g_seen_cb = seen;
     reply_path();
+    def_polls();
+    state_only_write();
+    hub_ctx_carries_the_clock();
     kept_meter_pairs();
     meter_pairs_read_again();
     report_change_clamped();

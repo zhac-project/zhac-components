@@ -1493,8 +1493,10 @@ int main() {
               device_shadow_get_attr(L2, "schedule_settings", &o) && text90 == o.str_val,
               "and come back whole after a restart");
         device_shadow_update_optimistic_str(L, "schedule_settings", std::string(120, 'z').c_str());
-        CHECK(device_shadow_get_attr(L, "schedule_settings", &o) && strlen(o.str_val) == ATTR_STR_MAX - 1,
-              "a text past the limit is cut to ATTR_STR_MAX - 1, still terminated");
+        ShadowText t120;   // C10: past a slot it is a long text, kept whole (G30), not cut
+        CHECK(device_shadow_get_attr(L, "schedule_settings", &o) && strlen(o.str_val) == kZclLongMarkLen &&
+                  device_shadow_text(L, "schedule_settings", o.str_val, &t120) && t120.s == std::string(120, 'z'),
+              "a text past a slot is kept whole as a long text, the slot terminated");
         device_shadow_remove(L);
         device_shadow_remove(L2);
     }
@@ -1731,6 +1733,112 @@ int main() {
                   read_attr_blob(H, "local_temperature_calibration", &o) && read_attr_blob(H, "mode", &o),
               "  nor in the record written after the merge");
         device_shadow_remove(H);
+    }
+
+    // ── G30 long_texts: values past a slot, up to ZHAC_TEXT_MAX - 1 (round 2026-12-07 C10) ──
+    {
+        printf("\nG30 long_texts\n");
+        nvs_stub_reset();
+        const uint64_t L = 0x00158D000A0B0C40ULL;
+        make_known(L);
+        // An FP400 zone list as JSON text, about 115 bytes a zone.
+        std::string zones = "[";
+        for (int i = 1; i <= 6; i++)
+            zones += std::string(i > 1 ? "," : "") + "{\"zone_id\":" + std::to_string(i) +
+                     ",\"name\":\"zone " + std::to_string(i) + "\",\"x\":[0,100],\"y\":[0,200],\"sensitivity\":\"high\"}";
+        zones += "]";
+        CHECK(zones.size() > 300 && zones.size() < ZHAC_TEXT_MAX, "fixture: a 300+ byte text");
+        ZclAttribute z{};
+        zcl_attr_set_str(&z, "native_zones", "");
+        CHECK(device_shadow_text_put(L, "native_zones", zones.data(), zones.size(), z.str_val) &&
+                  z.str_val[0] == kZclLongMark && strlen(z.str_val) == kZclLongMarkLen,
+              "a long text is put; its slot holds the 9-byte marker");
+        device_shadow_process_ieee(L, &z, 1);
+        ShadowAttr o{};
+        {
+            ShadowText t;
+            CHECK(device_shadow_get_attr(L, "native_zones", &o) && device_shadow_text(L, "native_zones", o.str_val, &t) &&
+                      t.s == zones && t.len == zones.size(),
+                  "readers get the whole text back from the slot");
+        }
+        char again[ATTR_STR_MAX] = {}, changed[ATTR_STR_MAX] = {};
+        std::string zones2 = zones;
+        zones2[zones2.size() - 3] = 'w';
+        CHECK(device_shadow_text_put(L, "native_zones", zones.data(), zones.size(), again) && strcmp(again, z.str_val) == 0,
+              "the same text gives the same marker: the pipeline sees no change");
+        CHECK(device_shadow_text_put(L, "native_zones", zones2.data(), zones2.size(), changed) &&
+                  strcmp(changed, z.str_val) != 0,
+              "a changed text gives another marker: the pipeline sees a change");
+        {
+            ShadowText t;
+            CHECK(device_shadow_text(L, "native_zones", z.str_val, &t) && t.s == zones2,
+                  "an older marker still reads the key's latest text");
+        }
+        const std::string max(ZHAC_TEXT_MAX - 1, 'x'), over(ZHAC_TEXT_MAX, 'x');
+        char slot[ATTR_STR_MAX] = {};
+        CHECK(device_shadow_text_put(L, "history", max.data(), max.size(), slot), "1023 bytes are taken");
+        CHECK(!device_shadow_text_put(L, "history2", over.data(), over.size(), slot), "1024 bytes are refused");
+        {
+            ShadowText t;
+            CHECK(device_shadow_text(L, "plain", "eco", &t) && strcmp(t.s, "eco") == 0 && !t.owned,
+                  "a short text reads as itself, no copy");
+        }
+        // The set path's optimistic text: a schedule as JSON text, 200 bytes.
+        const std::string sched = "{\"monday\":\"" + std::string(180, '1') + "\"}";
+        device_shadow_update_optimistic_text(L, "weekly_schedule", sched.c_str(), true);
+        {
+            ShadowText t;
+            CHECK(device_shadow_get_attr(L, "weekly_schedule", &o) && o.str_val[0] == kZclLongMark &&
+                      device_shadow_text(L, "weekly_schedule", o.str_val, &t) && t.s == sched,
+                  "an optimistic long text is kept whole");
+        }
+        device_shadow_update_optimistic_text(L, "mode", "eco", true);
+        device_shadow_flush_now();
+        CHECK(read_attr_blob(L, "mode", &o) && !read_attr_blob(L, "native_zones", &o) &&
+                  !read_attr_blob(L, "weekly_schedule", &o),
+              "a long text's marker is never written to flash; the short text beside it is");
+        // A short value for the key drops its long text.
+        char sched_mark[ATTR_STR_MAX] = {};
+        CHECK(device_shadow_get_attr(L, "weekly_schedule", &o), "fixture: the schedule's marker");
+        memcpy(sched_mark, o.str_val, sizeof(sched_mark));
+        char shorter[ATTR_STR_MAX] = {};
+        CHECK(device_shadow_text_put(L, "weekly_schedule", "{}", 2, shorter) && strcmp(shorter, "{}") == 0,
+              "a short text is stored as itself");
+        {
+            ShadowText t;
+            CHECK(!device_shadow_text(L, "weekly_schedule", sched_mark, &t), "  and the key's long text is gone");
+        }
+        CHECK(device_shadow_remove_attr(L, "native_zones"), "fixture: remove_attr");
+        {
+            ShadowText t;
+            CHECK(!device_shadow_text(L, "native_zones", z.str_val, &t), "remove_attr drops the key's long text");
+        }
+        device_shadow_remove(L);
+        {
+            ShadowText t;
+            CHECK(!device_shadow_text(L, "history", slot, &t), "removing the device drops its long texts");
+        }
+        // Full table: the text put longest ago gives way, nothing grows past kLongTexts.
+        const uint64_t M = 0x00158D000A0B0C41ULL;
+        char first[ATTR_STR_MAX] = {}, last[ATTR_STR_MAX] = {};
+        bool all = true;
+        for (int i = 0; i <= kLongTexts; i++) {
+            char key[16];
+            snprintf(key, sizeof(key), "k%d", i);
+            const std::string v = std::string(120, 'a') + std::to_string(i);
+            all &= device_shadow_text_put(M, key, v.data(), v.size(), i == 0 ? first : last);
+        }
+        {
+            ShadowText t0, tn;
+            char lastkey[16];
+            snprintf(lastkey, sizeof(lastkey), "k%d", (int)kLongTexts);
+            CHECK(all && !device_shadow_text(M, "k0", first, &t0) && device_shadow_text(M, lastkey, last, &tn) &&
+                      tn.len == 120 + 2,
+                  "a full table: the oldest text gives way to the new one");
+        }
+        g_stub_spiram_fail = true;
+        CHECK(!device_shadow_text_put(M, "k70", max.data(), max.size(), slot), "no PSRAM: the long text is refused");
+        g_stub_spiram_fail = false;
     }
 
     printf("\n%s — %d failure(s)\n", s_failures ? "FAILED" : "ALL PASS", s_failures);

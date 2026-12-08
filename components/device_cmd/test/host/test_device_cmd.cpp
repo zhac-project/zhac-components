@@ -377,7 +377,32 @@ int main() {
     CHECK(device_cmd_value_from_json(d["s"], &o) && o.kind == DEVCMD_STR && std::strcmp(o.s, "12") == 0, "JSON \"12\" stays a string");
     CHECK(device_cmd_value_from_json(d["e"], &o) && o.kind == DEVCMD_STR, "JSON \"restore\" -> STR");
     CHECK(!device_cmd_value_from_json(d["z"], &o) && !device_cmd_value_from_json(d["o"], &o) && !device_cmd_value_from_json(d["a"], &o),
-          "JSON null / object / array -> unsupported");
+          "JSON null / object / array -> unsupported without a text holder");
+    // C10: an object or array is the converter's as its JSON text (z2m composite writes: Ubisys LD6
+    // configure_device_setup), up to ZHAC_TEXT_MAX - 1 bytes.
+    {
+        JsonDocument c;
+        deserializeJson(c, R"({"v":{"input_configurations":[0,1,2],"input_actions":[[0,13,1,6,0,2]]},"a":[1,"x"],"z":null})");
+        DevCmdText t;
+        CHECK(device_cmd_value_from_json(c["v"], &o, &t) && o.kind == DEVCMD_STR &&
+                  std::strcmp(o.s, R"({"input_configurations":[0,1,2],"input_actions":[[0,13,1,6,0,2]]})") == 0,
+              "JSON object -> STR with its JSON text");
+        DevCmdText ta;
+        CHECK(device_cmd_value_from_json(c["a"], &o, &ta) && std::strcmp(o.s, R"([1,"x"])") == 0, "JSON array -> its JSON text");
+        DevCmdText tz;
+        CHECK(!device_cmd_value_from_json(c["z"], &o, &tz), "JSON null stays unsupported");
+        JsonDocument big;
+        JsonArray arr = big["v"].to<JsonArray>();
+        for (int i = 0; i < 300; i++) arr.add(1000);   // 1501 bytes of JSON
+        DevCmdText tb;
+        CHECK(!device_cmd_value_from_json(big["v"], &o, &tb) && !tb.s, "an object of ZHAC_TEXT_MAX bytes or more is refused");
+        JsonDocument edge;
+        JsonArray e = edge["v"].to<JsonArray>();
+        e.add(std::string(ZHAC_TEXT_MAX - 5, 'q'));   // ["qqq..."] = ZHAC_TEXT_MAX - 1 bytes
+        DevCmdText te;
+        CHECK(device_cmd_value_from_json(edge["v"], &o, &te) && std::strlen(o.s) == ZHAC_TEXT_MAX - 1,
+              "  1023 bytes are taken");
+    }
 
     // the words every transport answers with
     CHECK(std::strcmp(device_cmd_result_str(DEVCMD_NOT_FOUND), "device not found") == 0 &&

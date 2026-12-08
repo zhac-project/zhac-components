@@ -414,6 +414,70 @@ static void test_ping_wraparound() {
     assert(ping(s, now + kPing + stagger(kPlug, kPingJitterMs)) == 1);
 }
 
+
+// ── Definition polls (z2m m.poll, round 2026-12-07 C10) ──────────────────
+// A definition's poll rows, each on its own interval, the first at the device's offset inside it; a device with none,
+// or an unknown one, gets none; a row goes again one interval after it went (sent or not); forget / end_scan end them.
+static const int kDefTag = 0;   // the definition pointer the scheduler hands back
+
+static std::size_t take_rows(Scheduler& s, std::uint32_t now, RowDue* out, std::size_t max = kMaxPerTick) {
+    const std::size_t n = s.take_rows_due(now, out, max);
+    for (std::size_t i = 0; i < n; ++i) s.row_polled(out[i].ieee, out[i].step, now);
+    return n;
+}
+
+static void test_def_rows_poll_on_their_own_interval() {
+    Scheduler s;
+    assert(s.add(kPlug, 0x1234, 0, 0, kMin));
+    const PollRow rows[2] = {{3, 60}, {5, 300}};   // config_steps[3] every 60 s, [5] every 5 min
+    assert(s.set_rows(kPlug, &kDefTag, rows, 2, 0));
+    assert(!s.set_rows(kPlug2, &kDefTag, rows, 2, 0));   // unknown device
+    // One tick a second for 11 minutes: when did each row go?
+    std::uint32_t went3[16] = {}, went5[4] = {};
+    std::size_t n3 = 0, n5 = 0;
+    RowDue d[kMaxPerTick];
+    for (std::uint32_t t = 0; t <= 660000; t += 1000) {
+        const std::size_t n = take_rows(s, t, d);
+        for (std::size_t i = 0; i < n; ++i) {
+            assert(d[i].ieee == kPlug && d[i].nwk == 0x1234 && d[i].def == &kDefTag);
+            if (d[i].step == 3 && n3 < 16) went3[n3++] = t;
+            if (d[i].step == 5 && n5 < 4) went5[n5++] = t;
+        }
+    }
+    const std::uint32_t s3 = stagger(kPlug, 60000), s5 = stagger(kPlug, 300000);
+    assert(n3 >= 10 && went3[0] == (s3 + 999) / 1000 * 1000);   // the first tick at or after its offset
+    for (std::size_t i = 1; i < n3; ++i) assert(went3[i] - went3[i - 1] == 60000);
+    assert(n5 >= 2 && went5[0] == (s5 + 999) / 1000 * 1000 && went5[1] - went5[0] == 300000);
+}
+
+static void test_def_rows_capped_and_dropped() {
+    Scheduler s;
+    assert(s.add(kPlug, 1, 0, 0, kMin) && s.add(kPlug2, 2, 0, 0, kMin));
+    const PollRow many[6] = {{0, 1}, {1, 1}, {2, 1}, {3, 1}, {4, 1}, {5, 1}};
+    assert(s.set_rows(kPlug, &kDefTag, many, 6, 0));         // only the first kPollRows are kept
+    assert(s.set_rows(kPlug2, &kDefTag, many, 1, 0));
+    RowDue d[16];
+    const std::size_t n = s.take_rows_due(5000, d, 16);
+    assert(n == kPollRows + 1);
+    for (std::size_t i = 0; i < n; ++i) assert(d[i].step < kPollRows);
+    assert(s.take_rows_due(5000, d, kMaxPerTick) == kMaxPerTick);   // the per-tick cap
+    const PollRow none[1] = {{0, 0}};
+    assert(s.set_rows(kPlug2, nullptr, none, 0, 0));          // no rows any more
+    s.forget(kPlug);
+    assert(s.take_rows_due(10000, d, 16) == 0);
+}
+
+static void test_def_rows_default_interval() {
+    Scheduler s;
+    assert(s.add(kPlug, 1, 0, 0, kMin));
+    const PollRow row[1] = {{7, 0}};                          // 0 = the hub's default (60 s, z2m's)
+    assert(s.set_rows(kPlug, &kDefTag, row, 1, 0));
+    RowDue d[kMaxPerTick];
+    std::uint32_t t = 0;
+    while (take_rows(s, t, d) == 0) t += 1000;
+    assert(take_rows(s, t + kDefaultPollMs - 1000, d) == 0 && take_rows(s, t + kDefaultPollMs, d) == 1);
+}
+
 int main() {
     test_reads_carry_z2m_attrs();
     test_poll_endpoint_is_the_clusters();
@@ -442,6 +506,9 @@ int main() {
     test_sleepy_device_is_offline_after_two_days();
     test_pings_go_one_per_tick();
     test_ping_wraparound();
+    test_def_rows_poll_on_their_own_interval();
+    test_def_rows_capped_and_dropped();
+    test_def_rows_default_interval();
     std::puts("meter_poll: all passed");
     return 0;
 }

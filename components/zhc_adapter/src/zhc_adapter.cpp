@@ -1097,6 +1097,42 @@ bool state_text_bridge(std::uint16_t idx, const char* key, char* out, std::size_
     return g_state_text && a.ok && g_state_text(a.ieee, key, out, cap);
 }
 
+// What every context the hub builds carries -- decode, replay, write, configure, announce, a definition's poll --
+// so no path misses one (W5-T2c review: the write path had no wall clock, and every time-dependent write, SWV-ZF2
+// rain_delay and plans, was refused): the clock, the device's runtime store and timers, its slot and address, the
+// kept state, and the hub's wall clock (genTime attributes; false until NTP set it). Host test ctx_paths checks
+// that each RuntimeContext in this file is filled here.
+void hub_ctx(zhc::RuntimeContext& ctx, std::uint16_t idx, std::uint16_t nwk) {
+    ctx.now_ms       = &now_ms;
+    ctx.store        = &g_store;
+    ctx.store_get    = &zhc::RuntimeStore<kMaxDevices>::get;
+    ctx.timers       = &g_timer_scheduler;
+    ctx.device_index = idx;
+    ctx.device_nwk   = nwk;
+    ctx.state_text   = g_state_text ? &state_text_bridge : nullptr;
+    ctx.wall_clock   = &wall_clock_bridge;
+}
+
+// The context a configure walk (and a definition's poll callback) runs with: the platform's configure hooks, by
+// device slot. The bridges address the device through its slot's cfg_nwk (latch_cfg_nwk first).
+void configure_ctx(zhc::RuntimeContext& ctx, std::uint16_t idx, std::uint16_t nwk) {
+    hub_ctx(ctx, idx, nwk);
+    ctx.configure_bind   = g_cfg_bind   ? &configure_bind_bridge   : nullptr;
+    ctx.configure_report = g_cfg_report ? &configure_report_bridge : nullptr;
+    ctx.configure_cmd    = g_cfg_cmd    ? &configure_cmd_bridge    : nullptr;
+    ctx.configure_read   = g_cfg_read   ? &configure_read_bridge   : nullptr;
+    ctx.configure_write  = g_cfg_write  ? &configure_write_bridge  : nullptr;
+    ctx.configure_sleep  = g_cfg_sleep  ? &configure_sleep_bridge  : nullptr;
+}
+
+// Latch this device's NWK into its own slot so the configure_* bridges resolve the right destination by
+// device_index. No cross-call globals, no addr mutex -- a parallel configure/decode on a DIFFERENT device touches a
+// different slot and cannot clobber this one. (def 3+4)
+void latch_cfg_nwk(std::uint16_t idx, std::uint16_t nwk) {
+    SlotsLock lock;
+    if (idx < g_slot_count) g_slots[idx].cfg_nwk = nwk;
+}
+
 // ── Kept attribute values: a meter's multiplier / divisor (zhc::g_cluster_attr_store) ──
 // The meter decoders keep every pair a device answers or reports and scale each reading by it, as z2m does from
 // its database. The table holds them per device slot in RAM (attr_store.hpp Kept); the platform keeps each device's
@@ -1315,29 +1351,9 @@ extern "C" bool zhac_adapter_configure(uint64_t ieee, uint16_t nwk,
                   static_cast<unsigned long long>(ieee));
         return false;
     }
-    // Latch this device's NWK into its own slot so the configure_* bridges
-    // resolve the right destination by device_index. No cross-call globals,
-    // no addr mutex — a parallel configure/decode on a DIFFERENT device
-    // touches a different slot and cannot clobber this one. (def 3+4)
-    {
-        SlotsLock lock;
-        if (idx < g_slot_count) g_slots[idx].cfg_nwk = nwk;
-    }
-
+    latch_cfg_nwk(idx, nwk);
     zhc::RuntimeContext ctx{};
-    ctx.now_ms           = &now_ms;
-    ctx.store            = &g_store;
-    ctx.store_get        = &zhc::RuntimeStore<kMaxDevices>::get;
-    ctx.timers           = &g_timer_scheduler;
-    ctx.device_index     = idx;
-    ctx.device_nwk       = nwk;
-    ctx.configure_bind   = g_cfg_bind   ? &configure_bind_bridge   : nullptr;
-    ctx.configure_report = g_cfg_report ? &configure_report_bridge : nullptr;
-    ctx.configure_cmd    = g_cfg_cmd    ? &configure_cmd_bridge    : nullptr;
-    ctx.configure_read   = g_cfg_read   ? &configure_read_bridge   : nullptr;
-    ctx.configure_write  = g_cfg_write  ? &configure_write_bridge  : nullptr;
-    ctx.configure_sleep  = g_cfg_sleep  ? &configure_sleep_bridge  : nullptr;
-    ctx.wall_clock       = &wall_clock_bridge;
+    configure_ctx(ctx, idx, nwk);
 
     bool ok = zhc::run_configure(*def, ctx);
     if (supp) {
@@ -1938,11 +1954,7 @@ static bool decode_frame(uint64_t ieee,
     }
 
     zhc::RuntimeContext ctx{};
-    ctx.now_ms       = &now_ms;
-    ctx.store        = &g_store;
-    ctx.store_get    = &zhc::RuntimeStore<kMaxDevices>::get;
-    ctx.timers       = &g_timer_scheduler;
-    ctx.device_index = snap.idx;
+    hub_ctx(ctx, snap.idx, snap.cfg_nwk);
     // Per-call addressing (def 3+4) — NO mutex on the RX path. Some fz
     // converters (Zosung IR runtime, Tuya MCU sync-time) emit ZCL commands
     // back to the device while handling an inbound frame, via the reused
@@ -1955,14 +1967,11 @@ static bool decode_frame(uint64_t ieee,
     // This removes the old g_cfg_addr_mtx that the RX task blocked on
     // portMAX_DELAY across multi-second configure Wait steps (the stall +
     // deadlock this fix targets).
-    ctx.device_nwk = snap.cfg_nwk;
     ctx.configure_bind   = g_cfg_bind   ? &configure_bind_bridge   : nullptr;
     ctx.configure_report = g_cfg_report ? &configure_report_bridge : nullptr;
     ctx.configure_cmd    = g_cfg_cmd    ? &configure_cmd_bridge    : nullptr;
     ctx.configure_read   = g_cfg_read   ? &configure_read_bridge   : nullptr;
     ctx.configure_write  = g_cfg_write  ? &configure_write_bridge  : nullptr;
-    ctx.state_text       = g_state_text ? &state_text_bridge       : nullptr;
-    ctx.wall_clock       = &wall_clock_bridge;
 
     auto result = zhc::dispatch_from_zigbee(msg, dp_span, *def, raw, ctx);
 
@@ -2256,15 +2265,60 @@ bool stays_awake(const zhac_poll_device_t& d) {
 }
 
 // Look a device up once: its def's meter_poll, and only when it stays awake.
-std::uint8_t meter_flags_for(const zhac_poll_device_t& d) {
+std::uint8_t meter_flags_for(const zhac_poll_device_t& d, const zhc::PreparedDefinition* def) {
     if (kMeterIntervalMs == 0) return 0;
-    const zhc::PreparedDefinition* def = find_definition(d.model_id, d.manufacturer_name);
     if (!def || !def->meter_poll) return 0;
     if (!stays_awake(d)) return 0;
     ESP_LOGI(TAG, "[meter] 0x%016llx %s/%s: meter read every %u s",
              static_cast<unsigned long long>(d.ieee), d.model_id, d.manufacturer_name,
              static_cast<unsigned>(CONFIG_ZHAC_METER_POLL_S));
     return def->meter_poll;
+}
+
+// ── Definition polls (z2m m.poll; round 2026-12-07 C10) ──
+// A config step flagged kStepFlagPoll (meter_poll.hpp) is read on its interval, not at configure: a Read (cluster,
+// attributes, endpoint, manufacturer code), or a Callback for z2m's conditional polls (the FP400 zone list). The
+// scheduler keeps the first kPollRows of a device that stays awake, read at most kMaxPerTick a tick.
+std::size_t poll_rows_of(const zhc::PreparedDefinition& def, zhac_meter::PollRow* out) {
+    std::size_t n = 0;
+    for (std::uint8_t i = 0; def.config_steps && i < def.config_steps_count && n < zhac_meter::kPollRows; ++i) {
+        const zhc::ConfigStep& s = def.config_steps[i];
+        if (!(s.flags & zhac_meter::kStepFlagPoll)) continue;
+        if (s.op != zhc::ConfigStepOp::Read && s.op != zhc::ConfigStepOp::Callback) continue;
+        out[n++] = zhac_meter::PollRow{i, s.wait_ms};
+    }
+    return n;
+}
+
+// A Callback row: the definition's callback with the configure context (its hooks reach the device by slot), on the
+// row's endpoint (0 = 1, as the configure walk).
+bool poll_callback(const zhc::PreparedDefinition& def, const zhc::ConfigStep& s, std::uint64_t ieee,
+                   std::uint16_t nwk) {
+    if (!def.config_callbacks || s.cmd_id >= def.config_callbacks_count || !def.config_callbacks[s.cmd_id]) return false;
+    const std::uint16_t idx = resolve_device_index(ieee);
+    if (idx == kInvalidDeviceIndex) return false;
+    latch_cfg_nwk(idx, nwk);
+    zhc::RuntimeContext ctx{};
+    configure_ctx(ctx, idx, nwk);
+    return def.config_callbacks[s.cmd_id](nwk, s.endpoint ? s.endpoint : 1, ctx);
+}
+
+// One due row. A Read with endpoint 0 goes to the first endpoint the node lists the cluster on, else 1 (as the
+// meter's). The answer decodes like a report.
+bool run_poll_row(const zhc::PreparedDefinition& def, std::uint8_t step, std::uint64_t ieee, std::uint16_t nwk) {
+    if (!def.config_steps || step >= def.config_steps_count) return false;
+    const zhc::ConfigStep& s = def.config_steps[step];
+    if (!(s.flags & zhac_meter::kStepFlagPoll)) return false;
+    if (s.op == zhc::ConfigStepOp::Callback) return poll_callback(def, s, ieee, nwk);
+    if (s.op != zhc::ConfigStepOp::Read || !g_cfg_read || s.payload_len < 2) return false;
+    std::uint8_t ep = s.endpoint;
+    if (!ep) {
+        std::uint8_t eps[8];
+        const int ne = g_node_endpoints ? g_node_endpoints(ieee, s.cluster_id, eps, sizeof(eps)) : -1;
+        ep = zhac_meter::poll_endpoint(eps, ne);
+    }
+    return g_cfg_read(ieee, nwk, ep, s.cluster_id, s.payload, static_cast<std::uint8_t>(s.payload_len / 2),
+                      s.manu_code);
 }
 
 // Availability: one ping per tick to a quiet device that stays awake, as
@@ -2294,10 +2348,7 @@ void ping_quiet_device(std::uint32_t now) {
 }
 
 void meter_tick() {
-    if ((kMeterIntervalMs == 0 && kPingIntervalMs == 0) || !g_poll_source || !g_cfg_read ||
-        !g_meter_mtx) {
-        return;
-    }
+    if (!g_poll_source || !g_cfg_read || !g_meter_mtx) return;   // definition polls run whatever the meter / ping say
     static std::uint32_t s_last = 0;
     static bool s_ran = false;
     const std::uint32_t now = wake_now_ms();
@@ -2316,11 +2367,21 @@ void meter_tick() {
         { MeterLock l; if (!l.ok || g_meter.refresh(d.ieee, d.nwk, stays_awake(d))) continue; }
         d.model_id[sizeof(d.model_id) - 1] = '\0';
         d.manufacturer_name[sizeof(d.manufacturer_name) - 1] = '\0';
-        const std::uint8_t flags = meter_flags_for(d);
+        const zhc::PreparedDefinition* def = find_definition(d.model_id, d.manufacturer_name);
+        const std::uint8_t flags = meter_flags_for(d, def);
         const bool awake = stays_awake(d);
+        // Its definition's polls, for a device that stays awake (a sleeper would not hear them). The registry's
+        // definitions are static, so the scheduler may keep the pointer.
+        zhac_meter::PollRow rows[zhac_meter::kPollRows];
+        const std::size_t nrows = def && awake ? poll_rows_of(*def, rows) : 0;
+        if (nrows) {
+            ESP_LOGI(TAG, "[poll] 0x%016llx %s/%s: %u definition poll(s)", static_cast<unsigned long long>(d.ieee),
+                     d.model_id, d.manufacturer_name, static_cast<unsigned>(nrows));
+        }
         MeterLock l;
-        if (l.ok) (void)g_meter.add(d.ieee, d.nwk, flags, now, kMeterIntervalMs,
-                                    awake, d.ping_ep, kPingIntervalMs);
+        if (l.ok && g_meter.add(d.ieee, d.nwk, flags, now, kMeterIntervalMs, awake, d.ping_ep, kPingIntervalMs)) {
+            (void)g_meter.set_rows(d.ieee, def, rows, nrows, now);
+        }
     }
     zhac_meter::Due due[zhac_meter::kMaxPerTick];
     std::size_t n = 0;
@@ -2363,6 +2424,22 @@ void meter_tick() {
         ESP_LOGD(TAG, "[meter] 0x%016llx polled", static_cast<unsigned long long>(due[i].ieee));
         MeterLock l;
         if (l.ok) g_meter.polled(due[i].ieee, now, kMeterIntervalMs);
+    }
+
+    // Definition polls: a row goes again one interval later whether it went or not (as the meter's I-2).
+    zhac_meter::RowDue rows_due[zhac_meter::kMaxPerTick];
+    std::size_t nrd = 0;
+    {
+        MeterLock l;
+        if (l.ok) nrd = g_meter.take_rows_due(now, rows_due, zhac_meter::kMaxPerTick);
+    }
+    for (std::size_t i = 0; i < nrd; ++i) {
+        const auto* def = static_cast<const zhc::PreparedDefinition*>(rows_due[i].def);
+        const bool ok = def && run_poll_row(*def, rows_due[i].step, rows_due[i].ieee, rows_due[i].nwk);
+        ESP_LOGD(TAG, "[poll] 0x%016llx step %u%s", static_cast<unsigned long long>(rows_due[i].ieee),
+                 static_cast<unsigned>(rows_due[i].step), ok ? "" : " -- not sent");
+        MeterLock l;
+        if (l.ok) g_meter.row_polled(rows_due[i].ieee, rows_due[i].step, now);
     }
 
     // Silent too long -- an hour with its ping unanswered, or 48 h for a device
@@ -2433,6 +2510,60 @@ void wake_task(void*) {
     }
 }
 
+// An encoded write on its way: numbered (a Tuya command), logged, sent, held for a device that sleeps, read back
+// when the converter asked. A converter that took the value and wrote no frame (frame_size 0) is done here: z2m
+// keeps such a setting in the device's state only and sends nothing (MakeDIY MD-GATE sensor_mode, TRV-ZBT linkage
+// ON, TP-WGZBA temporary-mode values while it is off), or the converter sent its frames itself through the
+// configure hooks. Either way a success: device_cmd keeps the value in the shadow and publishes it (round
+// 2026-12-07 C10, state-only writes).
+bool send_encoded(uint64_t ieee, const char* key, const zhc::Value& value, uint16_t nwk, uint8_t target_ep,
+                  const zhc::TzDispatchResult& r, std::uint8_t* frame) {
+    // A Tuya dataRequest / sendData carries its own 2-byte sequence after the
+    // ZCL header. The library writes a constant 1; z2m and ZHA number every
+    // command, and a Tuya MCU may take a repeated number for a repeated
+    // command. Numbered here, where every write passes.
+    const std::size_t hdr = (frame[0] & 0x04) ? 5 : 3;   // manufacturer code adds two bytes
+    if (r.cluster_id == 0xEF00 && (frame[0] & 0x03) == 0x01 && r.frame_size >= hdr + 2 &&
+        (frame[hdr - 1] == 0x00 || frame[hdr - 1] == 0x04)) {
+        static std::atomic<std::uint16_t> s_tuya_seq{0};
+        const std::uint16_t seq = static_cast<std::uint16_t>(s_tuya_seq.fetch_add(1) + 1);
+        frame[hdr]     = static_cast<std::uint8_t>(seq >> 8);
+        frame[hdr + 1] = static_cast<std::uint8_t>(seq);
+    }
+
+    // What was asked for, so a device that does something else can be told
+    // apart from a UI that sent something else.
+    char shown[48];
+    switch (value.type) {
+        case zhc::ValueType::StringRef:
+            std::snprintf(shown, sizeof(shown), "\"%s\"", value.str ? value.str : ""); break;
+        case zhc::ValueType::Bool:  std::snprintf(shown, sizeof(shown), "%s", value.b ? "true" : "false"); break;
+        case zhc::ValueType::Uint:  std::snprintf(shown, sizeof(shown), "%llu", static_cast<unsigned long long>(value.u)); break;
+        case zhc::ValueType::Int:   std::snprintf(shown, sizeof(shown), "%lld", static_cast<long long>(value.i)); break;
+        case zhc::ValueType::Float: std::snprintf(shown, sizeof(shown), "%.2f", static_cast<double>(value.f)); break;
+        default: std::snprintf(shown, sizeof(shown), "(type %u)", static_cast<unsigned>(value.type)); break;
+    }
+    if (zcl_attr_key_is_secret(key)) std::snprintf(shown, sizeof(shown), "<hidden>");   // a lock PIN (ZR-06)
+    ESP_LOGI(TAG, "[zhc-send] 0x%016llx %s=%s -> ep=%u cl=0x%04x len=%u",
+             static_cast<unsigned long long>(ieee), key, shown, target_ep, r.cluster_id,
+             static_cast<unsigned>(r.frame_size));
+
+    if (r.frame_size == 0) {
+        ESP_LOGI(TAG, "[zhc-send] 0x%016llx %s kept in its state, no frame", static_cast<unsigned long long>(ieee), key);
+        return true;
+    }
+    if (!g_af_send) return false;
+    const uint8_t sent_tsn = g_af_send(nwk, target_ep, r.cluster_id,
+                                       frame, r.frame_size);
+    const bool sent = sent_tsn != 0;
+    // Also when the send failed: a device asleep is exactly when it does.
+    wake_hold(ieee, key, false, target_ep, r.cluster_id, frame, r.frame_size, sent_tsn);
+    // The reads the converter asked for go to the endpoint the command went to. Only after a command that left: a
+    // read of a state nothing changed tells nothing.
+    if (sent) readback_request(ieee, nwk, target_ep, r.read_back);
+    return sent;
+}
+
 bool dispatch_and_send(uint64_t ieee,
                         const char* model_id, const char* manu_name,
                         uint16_t nwk_addr, uint8_t dst_ep,
@@ -2470,12 +2601,7 @@ bool dispatch_and_send(uint64_t ieee,
     }
 
     zhc::RuntimeContext ctx{};
-    ctx.now_ms       = &now_ms;
-    ctx.store        = &g_store;
-    ctx.store_get    = &zhc::RuntimeStore<kMaxDevices>::get;
-    ctx.timers       = &g_timer_scheduler;
-    ctx.device_index = resolve_device_index(ieee);
-    ctx.device_nwk   = nwk_addr;
+    hub_ctx(ctx, resolve_device_index(ieee), nwk_addr);   // the wall clock too: a time-dependent write needs it
     // What the command asks for, and what the platform kept of the device's state (a light's fade reads its
     // brightness and on/off state through it, as the decode path reads a setting). Writes that merge with
     // another value z2m keeps in meta.state read it here too: Niko 552-721X2 led_state_<l> / led_sync_mode_<l>
@@ -2483,7 +2609,6 @@ bool dispatch_and_send(uint64_t ieee,
     // other part (Niko sends the given value for both channels). No host test: dispatch_and_send needs the
     // slot cache, the fallback registry, the radio hook and the readback queue.
     ctx.transition_ds = transition_ds;
-    ctx.state_text    = g_state_text ? &state_text_bridge : nullptr;
 
     // Multi-endpoint Tz routing: `<key>_<label>` for a whole endpoint_map
     // label (R4_5 too) goes to that endpoint as `<key>`; any other key to
@@ -2519,45 +2644,7 @@ bool dispatch_and_send(uint64_t ieee,
     // the one z2m uses for that key. (No definition has both today.)
     if (r.endpoint) target_ep = r.endpoint;
 
-    // A Tuya dataRequest / sendData carries its own 2-byte sequence after the
-    // ZCL header. The library writes a constant 1; z2m and ZHA number every
-    // command, and a Tuya MCU may take a repeated number for a repeated
-    // command. Numbered here, where every write passes.
-    const std::size_t hdr = (frame[0] & 0x04) ? 5 : 3;   // manufacturer code adds two bytes
-    if (r.cluster_id == 0xEF00 && (frame[0] & 0x03) == 0x01 && r.frame_size >= hdr + 2 &&
-        (frame[hdr - 1] == 0x00 || frame[hdr - 1] == 0x04)) {
-        static std::atomic<std::uint16_t> s_tuya_seq{0};
-        const std::uint16_t seq = static_cast<std::uint16_t>(s_tuya_seq.fetch_add(1) + 1);
-        frame[hdr]     = static_cast<std::uint8_t>(seq >> 8);
-        frame[hdr + 1] = static_cast<std::uint8_t>(seq);
-    }
-
-    // What was asked for, so a device that does something else can be told
-    // apart from a UI that sent something else.
-    char shown[48];
-    switch (value.type) {
-        case zhc::ValueType::StringRef:
-            std::snprintf(shown, sizeof(shown), "\"%s\"", value.str ? value.str : ""); break;
-        case zhc::ValueType::Bool:  std::snprintf(shown, sizeof(shown), "%s", value.b ? "true" : "false"); break;
-        case zhc::ValueType::Uint:  std::snprintf(shown, sizeof(shown), "%llu", static_cast<unsigned long long>(value.u)); break;
-        case zhc::ValueType::Int:   std::snprintf(shown, sizeof(shown), "%lld", static_cast<long long>(value.i)); break;
-        case zhc::ValueType::Float: std::snprintf(shown, sizeof(shown), "%.2f", static_cast<double>(value.f)); break;
-        default: std::snprintf(shown, sizeof(shown), "(type %u)", static_cast<unsigned>(value.type)); break;
-    }
-    if (zcl_attr_key_is_secret(key)) std::snprintf(shown, sizeof(shown), "<hidden>");   // a lock PIN (ZR-06)
-    ESP_LOGI(TAG, "[zhc-send] 0x%016llx %s=%s -> ep=%u cl=0x%04x len=%u",
-             static_cast<unsigned long long>(ieee), key, shown, target_ep, r.cluster_id,
-             static_cast<unsigned>(r.frame_size));
-
-    const uint8_t sent_tsn = g_af_send(nwk_addr, target_ep, r.cluster_id,
-                                       frame, r.frame_size);
-    const bool sent = sent_tsn != 0;
-    // Also when the send failed: a device asleep is exactly when it does.
-    wake_hold(ieee, key, false, target_ep, r.cluster_id, frame, r.frame_size, sent_tsn);
-    // The reads the converter asked for go to the endpoint the command went to. Only after a command that left: a
-    // read of a state nothing changed tells nothing.
-    if (sent) readback_request(ieee, nwk_addr, target_ep, r.read_back);
-    return sent;
+    return send_encoded(ieee, key, value, nwk_addr, target_ep, r, frame);
 }
 }  // namespace
 
@@ -2619,15 +2706,9 @@ extern "C" void zhac_adapter_announced(uint64_t ieee, uint16_t nwk, const char* 
     const std::uint16_t idx = resolve_device_index(ieee);
     if (idx == kInvalidDeviceIndex) return;
     zhc::RuntimeContext ctx{};
-    ctx.now_ms         = &now_ms;
-    ctx.store          = &g_store;
-    ctx.store_get      = &zhc::RuntimeStore<kMaxDevices>::get;
-    ctx.device_index   = idx;
-    ctx.device_nwk     = nwk;
+    hub_ctx(ctx, idx, nwk);
     ctx.configure_cmd  = g_cfg_cmd    ? &configure_cmd_bridge  : nullptr;
     ctx.configure_read = g_cfg_read   ? &configure_read_bridge : nullptr;
-    ctx.state_text     = g_state_text ? &state_text_bridge     : nullptr;
-    ctx.wall_clock     = &wall_clock_bridge;
     def->on_event(idx, zhc::EventId::Announce, ctx);
 }
 
@@ -2733,9 +2814,7 @@ extern "C" bool zhac_adapter_color_state(uint64_t ieee, const char* model_id,
     if (!def || !zhc::generic::color_hex_support(*def).write) return false;
     // The device's own runtime scratch, where kTzColor / kFzColor keep its colour.
     zhc::RuntimeContext ctx{};
-    ctx.store        = &g_store;
-    ctx.store_get    = &zhc::RuntimeStore<kMaxDevices>::get;
-    ctx.device_index = resolve_device_index(ieee);
+    hub_ctx(ctx, resolve_device_index(ieee), 0);
     const zhc::generic::ColorState s = zhc::generic::color_state(ctx);
     std::memcpy(hex, s.hex, sizeof(s.hex));
     *mode = s.mode;

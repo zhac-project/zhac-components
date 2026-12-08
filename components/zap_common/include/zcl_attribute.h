@@ -44,6 +44,18 @@ enum ValType : uint8_t {
 static constexpr uint8_t ATTR_KEY_MAX = 48;
 static constexpr uint8_t ATTR_STR_MAX = 96;
 
+// A text value end to end (round 2026-12-07 C10): up to ZHAC_TEXT_MAX - 1 bytes
+// (1023) from the decoder, the set path, the shadow, WS, REST, MQTT and Home
+// Assistant -- a composite as JSON text (a schedule with many transitions, an
+// FP400 zone list, a valve's history). A slot (str_val) still holds
+// ATTR_STR_MAX - 1: a longer text lives in the shadow's long-text table
+// (device_shadow_text_put) and the slot holds its marker, kZclLongMark and the
+// text's hash as 8 hex digits, which changes when the text does. Readers show
+// the text through device_shadow_text. Rules and Lua events see the marker.
+static constexpr std::size_t ZHAC_TEXT_MAX = 1024;
+static constexpr char        kZclLongMark  = '\x1E';
+static constexpr std::size_t kZclLongMarkLen = 9;   // the mark + 8 hex digits
+
 struct __attribute__((packed)) ZclAttribute {
     char     key[ATTR_KEY_MAX];   // 0-47   null-terminated
     uint8_t  val_type;            // 48     ValType

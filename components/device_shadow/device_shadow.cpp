@@ -246,6 +246,7 @@ static size_t attr_blob_serialize(uint8_t* buf, const ShadowAttr* attrs, uint8_t
         const ShadowAttr& a = attrs[i];
         if (!a.key[0] || !persisted_key(a.key)) continue;
         const bool    str = a.val_type == VAL_STR;
+        if (str && a.str_val[0] == kZclLongMark) continue;   // a long text's marker: RAM only (device_shadow.h)
         const uint8_t kl  = (uint8_t)strnlen(a.key, ATTR_KEY_MAX - 1);
         const uint8_t sl  = str ? (uint8_t)strnlen(a.str_val, ATTR_STR_MAX - 1) : 0;
         if (buf) {
@@ -573,7 +574,147 @@ static ShadowAttr* attr_slot_append(DeviceShadowEntry* e) {
 }
 
 // Give back an entry's attr slots and debounce buffer (both PSRAM). Caller holds s_mutex.
+// ── Long texts (device_shadow.h, round 2026-12-07 C10) ───────────────────
+// kLongTexts entries (~72 B each), made in PSRAM at the first long text; each
+// text in a PSRAM block of its own length + 1. All under s_mutex: RAM work and
+// the heap's own lock only, as attr_blob_build.
+struct LongText {
+    uint64_t ieee;                 // 0 = free
+    char     key[ATTR_KEY_MAX];
+    uint32_t hash;                 // what the slot's marker carries
+    uint32_t seq;                  // put order: the smallest gives way when the table is full
+    uint16_t len;
+    char*    text;
+};
+static LongText* s_long     = nullptr;
+static uint32_t  s_long_seq = 0;
+
+static uint32_t long_hash(const char* s, size_t n) {   // FNV-1a
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) h = (h ^ static_cast<uint8_t>(s[i])) * 16777619u;
+    return h;
+}
+
+static LongText* long_find_locked(uint64_t ieee, const char* key) {
+    for (uint8_t i = 0; s_long && i < kLongTexts; i++)
+        if (s_long[i].ieee == ieee && ieee && strncmp(s_long[i].key, key, ATTR_KEY_MAX) == 0) return &s_long[i];
+    return nullptr;
+}
+
+// The device's long text for `key`, or every one of its texts (key null).
+static void long_drop_locked(uint64_t ieee, const char* key) {
+    for (uint8_t i = 0; s_long && i < kLongTexts; i++) {
+        LongText& t = s_long[i];
+        if (t.ieee != ieee || !ieee || (key && strncmp(t.key, key, ATTR_KEY_MAX) != 0)) continue;
+        heap_caps_free(t.text);
+        memset(&t, 0, sizeof(t));
+    }
+}
+
+bool device_shadow_text_put(uint64_t ieee, const char* key, const char* text, size_t len, char* slot) {
+    if (!key || !text || !slot || len >= ZHAC_TEXT_MAX) return false;
+    if (len < ATTR_STR_MAX) {
+        memcpy(slot, text, len);
+        slot[len] = '\0';
+        if (s_long && s_mutex) {
+            xSemaphoreTake(s_mutex, portMAX_DELAY);
+            long_drop_locked(ieee, key);
+            xSemaphoreGive(s_mutex);
+        }
+        return true;
+    }
+    if (!s_mutex || !ieee) return false;
+    const uint32_t h = long_hash(text, len);
+    bool ok = false;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (!s_long) {
+        s_long = static_cast<LongText*>(heap_caps_calloc(kLongTexts, sizeof(LongText), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    }
+    LongText* t = long_find_locked(ieee, key);
+    for (uint8_t i = 0; !t && s_long && i < kLongTexts; i++) {   // a free entry, else the oldest
+        if (!s_long[i].ieee) t = &s_long[i];
+    }
+    if (!t && s_long) {
+        t = &s_long[0];
+        for (uint8_t i = 1; i < kLongTexts; i++)
+            if (s_long[i].seq < t->seq) t = &s_long[i];
+    }
+    if (t && t->ieee && (t->ieee != ieee || strncmp(t->key, key, ATTR_KEY_MAX) != 0)) {
+        ESP_LOGW(TAG, "long-text table full: 0x%016llX %s gives way", (unsigned long long)t->ieee, t->key);
+        heap_caps_free(t->text);
+        memset(t, 0, sizeof(*t));
+    }
+    if (t) {
+        char* buf = t->text;
+        if (!buf || t->len != len) {
+            buf = static_cast<char*>(heap_caps_malloc(len + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+            if (buf) heap_caps_free(t->text);
+        }
+        if (buf) {
+            memcpy(buf, text, len);
+            buf[len] = '\0';
+            t->text = buf;
+            t->len  = static_cast<uint16_t>(len);
+            t->hash = h;
+            t->seq  = ++s_long_seq;
+            t->ieee = ieee;
+            strncpy(t->key, key, ATTR_KEY_MAX - 1);
+            t->key[ATTR_KEY_MAX - 1] = '\0';
+            ok = true;
+        }
+    }
+    xSemaphoreGive(s_mutex);
+    if (ok) snprintf(slot, ATTR_STR_MAX, "%c%08lx", kZclLongMark, static_cast<unsigned long>(h));
+    return ok;
+}
+
+bool device_shadow_text(uint64_t ieee, const char* key, const char* str_val, ShadowText* out) {
+    if (!out || !str_val) return false;
+    const size_t n = strnlen(str_val, ATTR_STR_MAX);   // a slot need not end in NUL
+    if (n != kZclLongMarkLen || str_val[0] != kZclLongMark) {
+        memcpy(out->small, str_val, n);
+        out->small[n] = '\0';
+        out->s   = out->small;
+        out->len = n;
+        return true;
+    }
+    // A marker: the key's text as the table holds it now (a newer one than the
+    // marker's, when the pipeline held that report back, is still the latest).
+    if (!key || !s_mutex) return false;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    const LongText* t = long_find_locked(ieee, key);
+    char* copy = t ? static_cast<char*>(heap_caps_malloc(t->len + 1u, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) : nullptr;
+    if (copy) {
+        memcpy(copy, t->text, t->len + 1u);
+        out->len = t->len;
+    }
+    xSemaphoreGive(s_mutex);
+    if (!copy) return false;
+    out->owned = copy;
+    out->s     = copy;
+    return true;
+}
+
+bool device_shadow_text_copy(uint64_t ieee, const char* key, const char* str_val, char* out, size_t cap) {
+    if (!out || !str_val || !cap) return false;
+    const size_t n = strnlen(str_val, ATTR_STR_MAX);
+    if (n != kZclLongMarkLen || str_val[0] != kZclLongMark) {
+        if (n >= cap) return false;
+        memcpy(out, str_val, n);
+        out[n] = '\0';
+        return true;
+    }
+    if (!key || !s_mutex) return false;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    const LongText* t = long_find_locked(ieee, key);
+    const bool ok = t && t->len < cap;
+    if (ok) memcpy(out, t->text, t->len + 1u);
+    xSemaphoreGive(s_mutex);
+    return ok;
+}
+
 static void entry_free_bufs(DeviceShadowEntry* e) {
+    long_drop_locked(e->ieee, nullptr);   // its long texts (clear_attrs, remove)
     heap_caps_free(e->attrs);
     heap_caps_free(e->pending);
     e->attrs      = nullptr;
@@ -1491,6 +1632,10 @@ static void optimistic_str(uint64_t ieee, const char* key, const char* str_val, 
                            bool create)
 {
     if (!key || !str_val) return;
+    ZclAttribute a{};
+    zcl_attr_set_str(&a, key, "");
+    // A long text (a schedule as JSON text) goes to the long-text table first, its marker into the slot.
+    if (!device_shadow_text_put(ieee, key, str_val, strnlen(str_val, ZHAC_TEXT_MAX), a.str_val)) return;
     xSemaphoreTake(s_emit_mutex, portMAX_DELAY);
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     DeviceShadowEntry* e = find_entry(ieee);
@@ -1504,10 +1649,10 @@ static void optimistic_str(uint64_t ieee, const char* key, const char* str_val, 
         }
     }
     if (store) {
-        ZclAttribute a{};
-        zcl_attr_set_str(&a, key, str_val);
         upsert_cache(e, &a, 1);
         stage_attrs(e, &a, 1);
+    } else if (a.str_val[0] == kZclLongMark) {
+        long_drop_locked(ieee, key);   // put above for a value not kept after all
     }
     xSemaphoreGive(s_mutex);
     if (store) publish_staged(EventType::SHADOW_OPTIMISTIC);
@@ -1723,6 +1868,7 @@ bool device_shadow_remove_attr(uint64_t ieee, const char* key) {
             break;
         }
     }
+    long_drop_locked(ieee, key);
     xSemaphoreGive(s_mutex);
     if (removed) {
         ESP_LOGI(TAG, "Dropped stale attr '%s' ieee=0x%016llX", key, (unsigned long long)ieee);

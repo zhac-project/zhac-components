@@ -176,6 +176,44 @@ void device_shadow_update_optimistic_str(uint64_t ieee, const char* key, const c
 // Tuya light's color_power_on_behavior); a non-text value is still left alone.
 void device_shadow_update_optimistic_text(uint64_t ieee, const char* key, const char* value, bool create);
 
+// ── Long texts (round 2026-12-07 C10) ───────────────────────────────────
+// A text value of ATTR_STR_MAX bytes or more, up to ZHAC_TEXT_MAX - 1, lives in
+// a table beside the slots (PSRAM, made at the first one: kLongTexts entries,
+// each text in a PSRAM block sized to it, so at most kLongTexts KB). Its slot
+// holds a marker (zcl_attribute.h kZclLongMark + the text's hash), so a changed
+// text is a changed value to the pipeline and an unchanged one is not. A marker
+// is never written to flash: a long text is RAM only, gone at a restart until the
+// device reports it again. Full table: the text put longest ago gives way (its
+// key then shows nothing until reported again). A device's texts go with
+// device_shadow_remove / clear_attrs, a key's with remove_attr.
+static constexpr uint8_t kLongTexts = 64;
+
+// The value to store for `text` (len bytes, no NUL needed) in a slot's str_val
+// (`slot`, ATTR_STR_MAX bytes): the text itself when it fits (and the key's long
+// text, if any, is dropped), else its marker with the text kept in the table.
+// False when len >= ZHAC_TEXT_MAX or the table cannot be had (no memory): the
+// caller keeps nothing. Takes the shadow's leaf lock; allocates; no flash.
+bool device_shadow_text_put(uint64_t ieee, const char* key, const char* text, size_t len, char* slot);
+
+// A VAL_STR value as readers show it (WS, REST, MQTT, Home Assistant, Lua's
+// get_attr, a converter's kept state): `s` is the text, NUL-terminated, valid
+// while the ShadowText lives. False for a marker whose text is gone (a restart,
+// the table full): leave the key out.
+struct ShadowText {
+    const char* s = nullptr;
+    size_t      len = 0;
+    char*       owned = nullptr;            // a long text's PSRAM copy
+    char        small[ATTR_STR_MAX + 1] = {};
+    ShadowText() = default;
+    ShadowText(const ShadowText&) = delete;
+    ShadowText& operator=(const ShadowText&) = delete;
+    ~ShadowText() { free(owned); }
+};
+bool device_shadow_text(uint64_t ieee, const char* key, const char* str_val, ShadowText* out);
+// The same into out[0..cap), NUL-terminated, without allocating (the decoder's
+// kept-state hook): false when the text is gone or does not fit (never cut).
+bool device_shadow_text_copy(uint64_t ieee, const char* key, const char* str_val, char* out, size_t cap);
+
 // Read current state. Returns number of attrs copied into out[0..max_count-1].
 uint8_t device_shadow_get_attrs(uint64_t ieee,
                                 ShadowAttr* out, uint8_t max_count);

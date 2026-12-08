@@ -1034,6 +1034,36 @@ int main() {
         pool_clear();
     }
 
+    // ── C10: a decoded text past a slot (round 2026-12-07 C10) ─────────────
+    // A zone list or a valve's history as JSON text, up to ZHAC_TEXT_MAX - 1 bytes, reaches the shadow whole (its
+    // slot holds the marker), and a converter reading it back as kept state gets it whole. 1024 bytes and more: not
+    // kept at all, never cut.
+    {
+        printf("\nC10 long decoded text\n");
+        pool_clear();
+        zhc_shadow_bridge_register();
+        const uint64_t kFp = 0x2222000000000C10ULL;
+        ZapDevice* fp = pool_add();
+        fp->ieee_addr = kFp;
+        const std::string zones = "[" + std::string(400, 'z') + "]";
+        g_stub_shadow_fn(kFp, "native_zones", 5 /*String*/, 0, 0, 0.0f, false, zones.c_str());
+        g_stub_shadow_fn(kFp, "history", 5 /*String*/, 0, 0, 0.0f, false, std::string(ZHAC_TEXT_MAX, 'h').c_str());
+        g_stub_shadow_fn(kFp, nullptr, ZHAC_SHADOW_KIND_REPORT_END, 0, 0, 0.0f, false, nullptr);
+        ShadowAttr a{};
+        ShadowText t;
+        CHECK(device_shadow_get_attr(kFp, "native_zones", &a) && device_shadow_text(kFp, "native_zones", a.str_val, &t) &&
+                  t.s == zones,
+              "a 402-byte text reaches the shadow whole");
+        CHECK(!device_shadow_get_attr(kFp, "history", &a), "a 1024-byte text is not kept (never cut)");
+        char out[ZHAC_TEXT_MAX] = {};
+        CHECK(g_stub_state_text_fn && g_stub_state_text_fn(kFp, "native_zones", out, sizeof(out)) && out == zones,
+              "a converter reads the long text back whole");
+        char small[100];
+        CHECK(g_stub_state_text_fn && !g_stub_state_text_fn(kFp, "native_zones", small, sizeof(small)),
+              "  and gets false, not a prefix, when it does not fit");
+        pool_clear();
+    }
+
     // ── D2: a meter's multiplier / divisor kept in flash across a restart ──
     // The adapter hands each device's kept pairs to the platform as one blob; the bridge keeps it in NVS so the
     // next boot reads it back (no re-interview), and drops it with the device.
