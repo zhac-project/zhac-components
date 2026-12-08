@@ -18,9 +18,7 @@ static inline QueueHandle_t xQueueCreate(UBaseType_t, UBaseType_t) {
     static int s_queue_obj = 0;
     return &s_queue_obj;
 }
-// Counted, so a test can see that something was queued (a re-read, a configure).
-inline int g_stub_queue_sends = 0;
-static inline BaseType_t xQueueSend(QueueHandle_t, const void*, TickType_t) { g_stub_queue_sends++; return pdTRUE; }
+static inline BaseType_t xQueueSend(QueueHandle_t, const void*, TickType_t) { return pdTRUE; }
 static inline BaseType_t xQueueReceive(QueueHandle_t, void*, TickType_t) { return pdFALSE; }
 static inline BaseType_t xQueueOverwrite(QueueHandle_t, const void*) { return pdTRUE; }
 static inline void       vQueueDelete(QueueHandle_t) {}

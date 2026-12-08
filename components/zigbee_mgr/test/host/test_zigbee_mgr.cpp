@@ -43,9 +43,6 @@
 #include "zigbee_mgr.h"
 #include "zigbee_pool.h"
 #include "zigbee_configure_queue.h"
-#include <algorithm>
-#include <map>
-#include <vector>
 #include "zigbee_interview_utils.h"   // zigbee_parse_basic_identity (G14)
 #include "zap_common.h"
 #include "zap_store.h"
@@ -122,37 +119,7 @@ extern zhac_poll_device_fn_t g_stub_poll_source;
 extern zhac_seen_fn_t g_stub_seen_fn;
 extern zhac_seen_fn_t g_stub_offline_fn;
 extern zhac_node_endpoints_fn_t g_stub_node_endpoints;
-extern zhac_node_redescribe_fn_t g_stub_node_redescribe;
 extern "C" void zhc_shadow_bridge_register(void);
-
-// Scripted ZDO answers for the descriptor re-read (G17): the Active_EP list (empty = no answer) and, per endpoint,
-// the input clusters Simple_Desc returns (no entry = no answer). Records what was asked.
-struct FakeZdo {
-    std::vector<uint8_t> active;
-    std::map<uint8_t, std::vector<uint16_t>> desc;
-    std::vector<uint8_t> asked;
-    int active_ep_calls = 0;
-    void reset() { *this = FakeZdo{}; }
-};
-static FakeZdo s_zdo;
-static bool fake_active_ep(uint16_t, uint8_t* eps, uint8_t* n) {
-    s_zdo.active_ep_calls++;
-    if (s_zdo.active.empty()) return false;
-    *n = static_cast<uint8_t>(s_zdo.active.size());
-    std::copy(s_zdo.active.begin(), s_zdo.active.end(), eps);
-    return true;
-}
-static bool fake_simple_desc(uint16_t, uint8_t ep, ZdoSimpleDesc* out) {
-    s_zdo.asked.push_back(ep);
-    const auto it = s_zdo.desc.find(ep);
-    if (it == s_zdo.desc.end()) return false;
-    *out = ZdoSimpleDesc{};
-    out->profile_id = 0x0104;
-    out->n_in = static_cast<uint8_t>(it->second.size());
-    std::copy(it->second.begin(), it->second.end(), out->in);
-    return true;
-}
-static const ZdoDescriptorOps kFakeZdo{fake_active_ep, fake_simple_desc};
 
 int main() {
     printf("test_zigbee_mgr (coordinator mgr + ZCL builders + pool + state machine)\n");
@@ -1116,116 +1083,57 @@ int main() {
         pool_clear();
     }
 
-    // ── G17: endpoint-0 rows and the descriptor re-read (round 2026-12-07 C5 fix 1-3) ──
-    // A definition's bind / report row with endpoint 0 goes to the endpoints that list the cluster, as z2m configures
-    // every endpoint it finds with it (Develco sensors carry theirs on vendor endpoints). An endpoint whose simple
-    // descriptor the interview never got is "not known" (-1): the row asks for a re-read, which reads only what is
-    // missing, keeps what is known, and queues configure once when something new came.
+    // ── G17: the endpoints a node lists a cluster on (round 2026-12-07 C5 fix 1, round 4) ──
+    // A definition's bind / report row with endpoint 0 goes to them, as z2m configures every endpoint it finds with
+    // the cluster (Develco sensors carry theirs on vendor endpoints). None found while a descriptor is missing (an
+    // endpoint that lists no cluster: its Simple_Desc failed at the interview) is "not known" (-1), so the row can
+    // say the device needs a re-interview rather than "no endpoint lists the cluster".
     {
-        printf("\nG17 endpoint-0 rows and the descriptor re-read\n");
+        printf("\nG17 endpoints that list a cluster\n");
         pool_clear();
-        zigbee_configure_init();
-        CHECK(g_stub_node_endpoints != nullptr && g_stub_node_redescribe != nullptr,
-              "configure queue registers the endpoint lookup and the re-read");
-        auto put = [](uint64_t ieee, std::initializer_list<uint8_t> eps) {
-            ZapDevice* d = pool_add();
-            d->ieee_addr      = ieee;
-            d->nwk_addr       = static_cast<uint16_t>(ieee);
-            d->endpoint_count = static_cast<uint8_t>(eps.size());
-            uint8_t i = 0;
-            for (uint8_t ep : eps) d->endpoints[i++] = ep;
-            return d;
-        };
-        uint8_t eps[8] = {};
-        auto lookup = [&](uint64_t ieee, uint16_t cluster) {
-            return g_stub_node_endpoints ? g_stub_node_endpoints(ieee, cluster, eps, 8) : -2;
-        };
-        auto ask = [](uint64_t ieee) { return g_stub_node_redescribe && g_stub_node_redescribe(ieee); };
-        auto clusters_of = [](uint64_t ieee, uint8_t slot, uint8_t c) {
-            ZapDevice snap{};
-            return zigbee_pool_snapshot(ieee, &snap) ? snap.clusters[slot][c] : 0xFFFF;
-        };
-
-        // Fully described: the plain lookups.
+        zhc_shadow_bridge_register();
+        CHECK(g_stub_node_endpoints != nullptr, "shadow bridge registers the endpoint lookup");
         const uint64_t kDev = 0x0015BC0000000201ULL;
-        ZapDevice* d = put(kDev, {35, 38, 39});
-        d->clusters[0][0] = 0x0000; d->clusters[0][1] = 0x0001; d->clusters[0][2] = 0x0500;
+        ZapDevice* d = pool_add();
+        d->ieee_addr      = kDev;
+        d->endpoint_count = 3;
+        d->endpoints[0] = 35;
+        d->endpoints[1] = 38;
+        d->endpoints[2] = 39;
+        d->clusters[0][0] = 0x0000;
+        d->clusters[0][1] = 0x0001;
+        d->clusters[0][2] = 0x0500;
         d->clusters[1][0] = 0x0402;
-        d->clusters[2][0] = 0x0400; d->clusters[2][1] = 0x0402;
-        CHECK(lookup(kDev, 0x0402) == 2 && eps[0] == 38 && eps[1] == 39, "temperature: endpoints 38 and 39");
-        CHECK(lookup(kDev, 0x0400) == 1 && eps[0] == 39, "illuminance: endpoint 39");
-        CHECK(lookup(kDev, 0x0006) == 0, "known descriptors without the cluster: none");
-        CHECK(lookup(0xDEADULL, 0x0402) == -1, "an unknown node: not known (-1)");
-
-        // F-4: a partial read. Endpoint 1 answered, the vendor endpoints 35 / 38 did not.
+        d->clusters[2][0] = 0x0400;
+        d->clusters[2][1] = 0x0402;
+        uint8_t eps[8] = {};
+        auto lookup = [&](uint64_t ieee, uint16_t cluster, size_t cap) {
+            return g_stub_node_endpoints ? g_stub_node_endpoints(ieee, cluster, eps, cap) : -2;
+        };
+        CHECK(lookup(kDev, 0x0402, 8) == 2 && eps[0] == 38 && eps[1] == 39, "temperature: endpoints 38 and 39");
+        CHECK(lookup(kDev, 0x0400, 8) == 1 && eps[0] == 39, "illuminance: endpoint 39");
+        CHECK(lookup(kDev, 0x0006, 8) == 0, "known descriptors without the cluster: none (0)");
+        CHECK(lookup(0xDEADULL, 0x0402, 8) == -1, "an unknown node: not known (-1)");
+        CHECK(lookup(kDev, 0x0402, 1) == 1 && eps[0] == 38, "no more than the room given");
+        // A sleeper whose Simple_Desc failed everywhere: endpoint 1 assumed, no cluster lists.
+        const uint64_t kAsleep = 0x0015BC0000000202ULL;
+        d = pool_add();
+        d->ieee_addr      = kAsleep;
+        d->endpoint_count = 1;
+        d->endpoints[0]   = 1;
+        CHECK(lookup(kAsleep, 0x0402, 8) == -1, "no descriptor read: not known (-1)");
+        // A partial read: endpoint 1 answered, the vendor endpoints 35 / 38 did not.
         const uint64_t kPart = 0x0015BC0000000203ULL;
-        d = put(kPart, {1, 35, 38});
-        d->clusters[0][0] = 0x0000; d->clusters[0][1] = 0x0003;
-        CHECK(lookup(kPart, 0x0402) == -1, "partial read: the missing endpoints are not known (-1), not 'none'");
-
-        // The chain: the row asks, one re-read is queued; asking again while it is pending queues nothing.
-        int sends = g_stub_queue_sends;
-        CHECK(ask(kPart) && g_stub_queue_sends == sends + 1, "the row asks: one re-read queued");
-        CHECK(ask(kPart) && g_stub_queue_sends == sends + 1, "asked again while it is pending: nothing more queued");
-        // The interview task runs it: endpoint 35 answers, 38 does not.
-        s_zdo.reset();
-        s_zdo.desc[35] = {0x0000, 0x0402};
-        sends = g_stub_queue_sends;
-        CHECK(zigbee_descriptors_reread_run(kPart, kFakeZdo), "re-read: endpoint 35 came");
-        CHECK(s_zdo.active_ep_calls == 0 && (s_zdo.asked == std::vector<uint8_t>{35, 38}),
-              "only the endpoints not known are asked, no Active_EP for a known list");
-        CHECK(clusters_of(kPart, 1, 1) == 0x0402 && clusters_of(kPart, 0, 1) == 0x0003,
-              "endpoint 35 merged, endpoint 1 kept");
-        CHECK(g_stub_queue_sends == sends + 1, "configure queued once");
-        CHECK(lookup(kPart, 0x0402) == -1, "endpoint 38 still not known");
-        // The next configure asks again; this time 38 answers and the row finds both.
-        sends = g_stub_queue_sends;
-        CHECK(ask(kPart) && g_stub_queue_sends == sends + 1, "next configure: a new re-read queued");
-        s_zdo.reset();
-        s_zdo.desc[38] = {0x0402, 0x0400};
-        CHECK(zigbee_descriptors_reread_run(kPart, kFakeZdo) && s_zdo.asked == std::vector<uint8_t>{38},
-              "re-read: only endpoint 38 asked, and it came");
-        CHECK(lookup(kPart, 0x0402) == 2 && eps[0] == 35 && eps[1] == 38, "configure then finds endpoints 35 and 38");
-
-        // F-3: a re-read that gets nothing never wipes what an earlier read stored.
-        const uint64_t kKeep = 0x0015BC0000000204ULL;
-        d = put(kKeep, {1, 2});
-        d->clusters[0][0] = 0x0006;
-        CHECK(ask(kKeep), "kKeep: re-read queued");
-        s_zdo.reset();
-        sends = g_stub_queue_sends;
-        CHECK(!zigbee_descriptors_reread_run(kKeep, kFakeZdo), "a re-read with no answer reports nothing new");
-        CHECK(clusters_of(kKeep, 0, 0) == 0x0006, "and keeps endpoint 1's stored clusters");
-        CHECK(g_stub_queue_sends == sends, "and queues no configure");
-
-        // Budget: counted per completed re-read with nothing new, five a device; a success resets it.
-        const uint64_t kNever = 0x0015BC0000000205ULL;
-        put(kNever, {1});   // Active_EP failed, endpoint 1 assumed, Simple_Desc failed: nothing described
-        int completed = 0;
-        for (int i = 0; i < 4; i++) {
-            if (ask(kNever) && ask(kNever)) { s_zdo.reset(); zigbee_descriptors_reread_run(kNever, kFakeZdo); completed++; }
-        }
-        CHECK(completed == 4 && s_zdo.active_ep_calls == 1, "nothing described: each re-read starts with Active_EP");
-        CHECK(lookup(kNever, 0x0402) == -1, "nothing described: not known");
-        // A success (Active_EP finds 1 and 35; 35 answers) resets the count: five more failures before refusal.
-        CHECK(ask(kNever), "fifth re-read asked");
-        s_zdo.reset();
-        s_zdo.active = {1, 35};
-        s_zdo.desc[35] = {0x0402};
-        CHECK(zigbee_descriptors_reread_run(kNever, kFakeZdo) && lookup(kNever, 0x0402) == -1,
-              "Active_EP's list taken, endpoint 35 merged, endpoint 1 still not known");
-        int more = 0;
-        while (ask(kNever) && more < 10) { s_zdo.reset(); zigbee_descriptors_reread_run(kNever, kFakeZdo); more++; }
-        CHECK(more == 5, "after a success, five more re-reads with nothing new, then refused");
-        CHECK(lookup(kNever, 0x0402) == 1 && eps[0] == 35,
-              "budget spent: the row takes the endpoints it knows instead of waiting");
-        // Forget resets it.
-        zigbee_pool_remove(kNever);
-        put(kNever, {1});
-        CHECK(ask(kNever), "forgotten and paired again: re-reads allowed again");
-        s_zdo.reset();
-        zigbee_descriptors_reread_run(kNever, kFakeZdo);
-        CHECK(!ask(0xDEADULL), "an unknown node: no re-read");
+        d = pool_add();
+        d->ieee_addr      = kPart;
+        d->endpoint_count = 3;
+        d->endpoints[0] = 1;
+        d->endpoints[1] = 35;
+        d->endpoints[2] = 38;
+        d->clusters[0][0] = 0x0000;
+        d->clusters[0][1] = 0x0003;
+        CHECK(lookup(kPart, 0x0402, 8) == -1, "partial read, cluster not found: not known (-1), not 'none'");
+        CHECK(lookup(kPart, 0x0003, 8) == 1 && eps[0] == 1, "partial read, cluster found: the endpoints it knows");
         pool_clear();
     }
 

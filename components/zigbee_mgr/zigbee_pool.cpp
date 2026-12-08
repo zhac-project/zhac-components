@@ -6,7 +6,6 @@
 #include "zigbee_mgr.h"
 #include "zhc_adapter.h"
 #include "zap_store.h"
-#include "zigbee_configure_queue.h"   // zigbee_descriptors_reread_reset
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -285,7 +284,6 @@ bool zigbee_pool_remove(uint64_t ieee) {
     // Drop the adapter's cached def pointer so if a new device ever claims
     // this ieee again we don't serve the old port.
     zhac_adapter_invalidate_def_cache(ieee);
-    zigbee_descriptors_reread_reset(ieee);   // a device paired again starts with a fresh re-read count
     ESP_LOGI("zigbee_pool", "pool_remove ieee=0x%016llX", (unsigned long long)ieee);
     return true;
 }

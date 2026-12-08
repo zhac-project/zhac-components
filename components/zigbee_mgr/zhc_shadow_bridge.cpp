@@ -292,9 +292,38 @@ void zhc_device_offline(uint64_t ieee) {
     event_bus_publish(ev);
 }
 
+// The endpoints a node lists `cluster` on as an input cluster, from the simple
+// descriptors the interview stored (zhac_adapter_register_node_endpoints): where
+// a definition's bind / report row with endpoint 0 goes. -1 when none is found
+// and the descriptors are not all known: an unknown node, or an endpoint that
+// lists no cluster, in or out (both interviews go on past a failed Simple_Desc,
+// so a sleepy device can be left without them; a re-interview reads them).
+// ponytail: the pool keeps ZAP_CLUSTERS_PER_EP (12) input clusters an endpoint;
+// a cluster past the 12th is not seen.
+int zhc_node_endpoints(uint64_t ieee, uint16_t cluster, uint8_t* out, size_t cap) {
+    int  n = 0;
+    bool known = false;
+    zigbee_pool_lock();
+    if (const ZapDevice* d = pool_find_by_ieee(ieee)) {
+        known = d->endpoint_count > 0;
+        for (uint8_t e = 0; e < d->endpoint_count && e < sizeof(d->endpoints); ++e) {
+            bool listed = false, described = false;
+            for (uint8_t c = 0; c < ZAP_CLUSTERS_PER_EP; ++c) {
+                listed    |= d->clusters[e][c] == cluster;
+                described |= d->clusters[e][c] != 0 || d->clusters_out[e][c] != 0;
+            }
+            known = known && described;
+            if (listed && static_cast<size_t>(n) < cap) out[n++] = d->endpoints[e];
+        }
+    }
+    zigbee_pool_unlock();
+    return (n == 0 && !known) ? -1 : n;
+}
+
 }  // namespace
 
 extern "C" void zhc_shadow_bridge_register(void) {
+    zhac_adapter_register_node_endpoints(&zhc_node_endpoints);
     zhac_adapter_register_shadow(&zhc_shadow_update_cb);
     zhac_adapter_register_state_text(&zhc_state_text);
     zhac_adapter_register_poll_source(&zhc_poll_device_at);
