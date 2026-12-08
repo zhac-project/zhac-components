@@ -17,6 +17,8 @@
 
 #include "esp_attr.h"
 #include "esp_log.h"
+#include "nvs.h"
+#include "nvs_namespaces.h"   // zap_nvs::ZHC_ATTR
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -348,9 +350,54 @@ void zhc_node_refill(uint64_t ieee) {
     }
 }
 
+// The values the adapter keeps for a device across a restart (zhac_adapter_register_attr_blob: a meter's
+// multiplier / divisor pairs), one blob a device in NVS namespace zhc_attr on the device store's partition,
+// keyed 'm' + its IEEE in base 36 (NVS keys are 15 characters at most; device_shadow's Q76). A blob is a few
+// dozen bytes, written once per meter at its configure.
+void zhc_attr_key(char out[16], uint64_t ieee) {
+    char tmp[16];
+    int  n = 0;
+    do {
+        const unsigned d = static_cast<unsigned>(ieee % 36);
+        tmp[n++] = static_cast<char>(d < 10 ? '0' + d : 'a' + d - 10);
+        ieee /= 36;
+    } while (ieee);
+    int w = 0;
+    out[w++] = 'm';
+    while (n) out[w++] = tmp[--n];
+    out[w] = '\0';
+}
+
+size_t zhc_attr_blob_load(uint64_t ieee, uint8_t* out, size_t cap) {
+    nvs_handle_t h;
+    if (nvs_open_from_partition(zap_store_data_part(), zap_nvs::ZHC_ATTR, NVS_READONLY, &h) != ESP_OK) return 0;
+    char key[16];
+    zhc_attr_key(key, ieee);
+    size_t n = cap;
+    const esp_err_t e = nvs_get_blob(h, key, out, &n);
+    nvs_close(h);
+    return e == ESP_OK ? n : 0;
+}
+
+void zhc_attr_blob_save(uint64_t ieee, const uint8_t* blob, size_t len) {
+    nvs_handle_t h;
+    esp_err_t e = nvs_open_from_partition(zap_store_data_part(), zap_nvs::ZHC_ATTR, NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        char key[16];
+        zhc_attr_key(key, ieee);
+        e = len ? nvs_set_blob(h, key, blob, len) : nvs_erase_key(h, key);
+        if (e == ESP_OK) e = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (e != ESP_OK && !(len == 0 && e == ESP_ERR_NVS_NOT_FOUND))
+        ESP_LOGW(TAG, "0x%016llx: meter multiplier / divisor not %s (%s)", static_cast<unsigned long long>(ieee),
+                 len ? "kept" : "dropped", esp_err_to_name(e));
+}
+
 }  // namespace
 
 extern "C" void zhc_shadow_bridge_register(void) {
+    zhac_adapter_register_attr_blob(&zhc_attr_blob_load, &zhc_attr_blob_save);
     zhac_adapter_register_node_endpoints(&zhc_node_endpoints);
     zhac_adapter_register_node_refill(&zhc_node_refill);
     zhac_adapter_register_shadow(&zhc_shadow_update_cb);

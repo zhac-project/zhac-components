@@ -242,6 +242,15 @@ void zhac_adapter_register_shadow(zhac_shadow_update_fn_t fn);
 typedef bool (*zhac_state_text_fn_t)(uint64_t ieee, const char* key, char* out, size_t cap);
 void zhac_adapter_register_state_text(zhac_state_text_fn_t fn);
 
+// The attribute values the library keeps for a device across a restart (embedded-zhc attr_store.hpp: a meter's
+// multiplier / divisor pairs, which z2m keeps in its database), as one blob per device the platform keeps in flash.
+// load: the device's blob into out[0..cap), its length; 0 when none. save: replace it; len 0 = drop it. Called on
+// the decode path (RX task) the first time a device's values are needed after boot and when one changes (at its
+// configure), and on a device's removal.
+typedef size_t (*zhac_attr_blob_load_fn_t)(uint64_t ieee, uint8_t* out, size_t cap);
+typedef void (*zhac_attr_blob_save_fn_t)(uint64_t ieee, const uint8_t* blob, size_t len);
+void zhac_adapter_register_attr_blob(zhac_attr_blob_load_fn_t load, zhac_attr_blob_save_fn_t save);
+
 // ── Configure hooks ──────────────────────────────────────────────────
 //
 // Called by `zhc::run_configure(def, ctx)` at device join. Platforms

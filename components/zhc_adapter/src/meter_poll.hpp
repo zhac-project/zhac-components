@@ -4,10 +4,11 @@
 // Periodic meter reads for plugs that never report their meter.
 //
 // A definition opts in with `PreparedDefinition::meter_poll` (z2m
-// `tuya.modernExtend.electricityMeasurementPoll`). Every interval the hub
-// reads haElectricalMeasurement [rmsVoltage, rmsCurrent, activePower] and/or
-// seMetering [currentSummDelivered] on EP1; the Read Attributes Response
-// comes back through the normal decode path like any report.
+// `tuya.modernExtend.electricityMeasurementPoll`, ubisys pollCurrentSummDelivered).
+// Every interval the hub reads haElectricalMeasurement [rmsVoltage, rmsCurrent,
+// activePower] and/or seMetering [currentSummDelivered] on the endpoint that
+// lists the cluster (poll_endpoint; 1 when unknown); the Read Attributes
+// Response comes back through the normal decode path like any report.
 //
 // One table, one tick: every known device has a slot (flags 0 = looked up,
 // never polled, so its definition is not searched again). A new device's
@@ -74,6 +75,11 @@ struct Read {
 
 // The reads one poll issues for `flags`. Returns how many (0..2).
 std::size_t reads_for(std::uint8_t flags, Read out[2]);
+
+// The endpoint a poll reads a cluster on, given the endpoints the node's descriptors list it on (eps[0..n),
+// n < 0 = descriptors not known): the first, as z2m polls the meter's own endpoint (ubisys S2:
+// pollCurrentSummDelivered(5)); else 1, tuya electricityMeasurementPoll's endpoint.
+std::uint8_t poll_endpoint(const std::uint8_t* eps, int n);
 
 // Offset of a device's first poll inside the interval, derived from its IEEE.
 std::uint32_t stagger(std::uint64_t ieee, std::uint32_t interval_ms);

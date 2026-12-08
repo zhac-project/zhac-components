@@ -45,6 +45,12 @@ zhac_shadow_update_fn_t g_stub_shadow_fn = nullptr;
 void zhac_adapter_register_shadow(zhac_shadow_update_fn_t fn) { g_stub_shadow_fn = fn; }
 zhac_state_text_fn_t g_stub_state_text_fn = nullptr;
 void zhac_adapter_register_state_text(zhac_state_text_fn_t fn) { g_stub_state_text_fn = fn; }
+zhac_attr_blob_load_fn_t g_stub_attr_load = nullptr;
+zhac_attr_blob_save_fn_t g_stub_attr_save = nullptr;
+void zhac_adapter_register_attr_blob(zhac_attr_blob_load_fn_t load, zhac_attr_blob_save_fn_t save) {
+    g_stub_attr_load = load;
+    g_stub_attr_save = save;
+}
 zhac_node_endpoints_fn_t g_stub_node_endpoints = nullptr;
 void zhac_adapter_register_node_endpoints(zhac_node_endpoints_fn_t fn) { g_stub_node_endpoints = fn; }
 void zhac_adapter_register_configure(zhac_configure_bind_fn_t,

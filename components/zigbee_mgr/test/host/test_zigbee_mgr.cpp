@@ -121,6 +121,8 @@ extern zhac_seen_fn_t g_stub_seen_fn;
 extern zhac_seen_fn_t g_stub_offline_fn;
 extern zhac_node_endpoints_fn_t g_stub_node_endpoints;
 extern zhac_node_refill_fn_t g_stub_node_refill;
+extern zhac_attr_blob_load_fn_t g_stub_attr_load;
+extern zhac_attr_blob_save_fn_t g_stub_attr_save;
 extern std::string g_stub_registered;
 extern "C" void zhc_shadow_bridge_register(void);
 
@@ -994,6 +996,27 @@ int main() {
         CHECK(g_stub_state_text_fn && !g_stub_state_text_fn(kIr, "temperature_unit", small, sizeof(small)),
               "a text that does not fit: false, not a prefix");
         pool_clear();
+    }
+
+    // ── D2: a meter's multiplier / divisor kept in flash across a restart ──
+    // The adapter hands each device's kept pairs to the platform as one blob; the bridge keeps it in NVS so the
+    // next boot reads it back (no re-interview), and drops it with the device.
+    {
+        printf("\nD2 kept meter pairs (attr blob)\n");
+        zhc_shadow_bridge_register();
+        CHECK(g_stub_attr_load && g_stub_attr_save, "shadow bridge registers the attr-blob hooks");
+        if (g_stub_attr_load && g_stub_attr_save) {
+            const uint64_t kMeter = 0x2222000000000D02ULL;
+            const uint8_t blob[9] = {1, 0x04, 0x0B, 0x05, 0x06, 10, 0, 0, 0};   // ep 1, 0x0B04, 0x0605 = 10
+            uint8_t out[32] = {};
+            CHECK(g_stub_attr_load(kMeter, out, sizeof(out)) == 0, "nothing kept yet: empty");
+            g_stub_attr_save(kMeter, blob, sizeof(blob));
+            CHECK(g_stub_attr_load(kMeter, out, sizeof(out)) == sizeof(blob) && memcmp(out, blob, sizeof(blob)) == 0,
+                  "the blob comes back after a restart");
+            CHECK(g_stub_attr_load(0x2222000000000D03ULL, out, sizeof(out)) == 0, "another device: none");
+            g_stub_attr_save(kMeter, nullptr, 0);
+            CHECK(g_stub_attr_load(kMeter, out, sizeof(out)) == 0, "dropped with the device");
+        }
     }
 
     // ── state_text_int_and_bool (fp-gating-light-parity Task 8, R-8c) ────

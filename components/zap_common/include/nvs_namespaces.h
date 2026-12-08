@@ -62,6 +62,12 @@ inline constexpr const char* MQTT_CFG       = "mqtt_cfg";
 // reboot clear what the device no longer has (round 2026-12-07 C8).
 inline constexpr const char* HA_PUB         = "ha_pub";
 
+// Attribute values embedded-zhc keeps for a device across a restart: a
+// meter's multiplier / divisor pairs, which every reading is scaled by
+// (zhc_adapter attr_store, the platform's blob in zhc_shadow_bridge.cpp).
+// One blob a device, keyed 'm' + IEEE in base 36, on zhac_data (D2).
+inline constexpr const char* ZHC_ATTR       = "zhc_attr";
+
 // WiFi STA + AP credentials, captive-portal disable flag, last
 // known SSID. Plaintext today — encryption is a TODO
 // (CC-F8 in docs/FINDINGS.md).

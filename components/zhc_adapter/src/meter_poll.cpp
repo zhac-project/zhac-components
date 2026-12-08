@@ -21,6 +21,10 @@ std::size_t reads_for(std::uint8_t flags, Read out[2]) {
     return n;
 }
 
+std::uint8_t poll_endpoint(const std::uint8_t* eps, int n) {
+    return eps && n > 0 && eps[0] ? eps[0] : 1;
+}
+
 std::uint32_t stagger(std::uint64_t ieee, std::uint32_t interval_ms) {
     if (interval_ms == 0) return 0;
     const std::uint64_t h = ieee * 0x9E3779B97F4A7C15ull;   // Fibonacci hash

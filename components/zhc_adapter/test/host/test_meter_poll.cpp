@@ -40,6 +40,18 @@ static void test_reads_carry_z2m_attrs() {
     assert(reads_for(0, r) == 0);
 }
 
+// A poll reads the cluster on the endpoint the node lists it on (ubisys S2: seMetering on 5, z2m
+// pollCurrentSummDelivered(5)); endpoint 1 (tuya electricityMeasurementPoll's) when none is known.
+static void test_poll_endpoint_is_the_clusters() {
+    const std::uint8_t s2[] = {5};
+    assert(poll_endpoint(s2, 1) == 5);
+    const std::uint8_t two[] = {3, 4};
+    assert(poll_endpoint(two, 2) == 3);       // the first the descriptors list
+    assert(poll_endpoint(two, 0) == 1);       // no endpoint lists it
+    assert(poll_endpoint(two, -1) == 1);      // descriptors not known
+    assert(poll_endpoint(nullptr, -1) == 1);
+}
+
 // z2m's "active" devices: a router not on battery, or single-phase mains.
 static void test_who_stays_awake() {
     assert(stays_awake(0x01, 2) && stays_awake(0x81, 0));    // single-phase mains, also with a backup battery
@@ -404,6 +416,7 @@ static void test_ping_wraparound() {
 
 int main() {
     test_reads_carry_z2m_attrs();
+    test_poll_endpoint_is_the_clusters();
     test_who_stays_awake();
     test_polls_every_interval();
     test_failed_poll_backs_off_to_interval();

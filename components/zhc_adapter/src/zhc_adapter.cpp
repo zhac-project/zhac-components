@@ -30,9 +30,11 @@
 #include "def_memo.hpp"   // remembered registry lookups (model, manufacturer) -> def
 #include "tuya_mcu.hpp"   // answers to a Tuya MCU's time / gateway-status requests
 #include "onoff_gangs.hpp" // which exposes are switchable channels (device timers)
+#include "attr_store.hpp" // the meter multiplier / divisor pairs kept per device across a restart
 
 #include "metrics/metrics_macros.h"
 
+#include "zhc/runtime/attr_store.hpp"   // zhc::g_cluster_attr_store
 #include "zhc/runtime/expose_range.hpp"
 #include <memory>
 
@@ -1017,16 +1019,18 @@ bool configure_cmd_bridge(std::uint16_t idx, std::uint8_t ep,
         : false;
 }
 
+// Endpoint 0 (a Read step with kStepFlagEveryEndpoint: a meter's multiplier / divisor) goes to every endpoint
+// that lists the cluster, as a bind / report row with endpoint 0.
 bool configure_read_bridge(std::uint16_t idx, std::uint8_t ep,
                             std::uint16_t cluster,
                             const std::uint8_t* attr_ids_le,
                             std::uint8_t attr_count,
                             std::uint16_t manu_code) {
     const auto a = bridge_addr_for(idx);
-    return (g_cfg_read && a.ok)
-        ? g_cfg_read(a.ieee, a.nwk, ep, cluster, attr_ids_le,
-                      attr_count, manu_code)
-        : false;
+    return g_cfg_read && a.ok &&
+           on_row_endpoints(a.ieee, ep, cluster, [&](std::uint8_t e) {
+               return g_cfg_read(a.ieee, a.nwk, e, cluster, attr_ids_le, attr_count, manu_code);
+           });
 }
 
 bool configure_write_bridge(std::uint16_t idx, std::uint8_t ep,
@@ -1061,6 +1065,87 @@ bool state_text_bridge(std::uint16_t idx, const char* key, char* out, std::size_
     return g_state_text && a.ok && g_state_text(a.ieee, key, out, cap);
 }
 
+// ── Kept attribute values: a meter's multiplier / divisor (zhc::g_cluster_attr_store) ──
+// The meter decoders keep every pair a device answers or reports and scale each reading by it, as z2m does from
+// its database. The table holds them per device slot in RAM; the platform keeps each device's as a blob in flash
+// (zhac_adapter_register_attr_blob), read the first time one of its values is needed after boot and written when
+// one changes -- at the device's configure, so a flash write on the RX task once per meter, not per report.
+constexpr std::size_t kAttrRecs = 1024;                            // ~8 per metered endpoint; 12 KB in PSRAM
+constexpr std::size_t kAttrBlobMax = 64 * zhac_attr::kRecBytes;    // one device's records
+zhac_attr_blob_load_fn_t g_attr_load = nullptr;
+zhac_attr_blob_save_fn_t g_attr_save = nullptr;
+EXT_RAM_BSS_ATTR zhac_attr::Table<kAttrRecs> g_attrs;
+EXT_RAM_BSS_ATTR bool g_attrs_loaded[kMaxDevices];
+EXT_RAM_BSS_ATTR std::uint8_t g_attr_blob[kAttrBlobMax];
+SemaphoreHandle_t g_attr_mtx = xSemaphoreCreateMutex();
+
+struct AttrLock {
+    const bool ok;
+    AttrLock() : ok(g_attr_mtx && xSemaphoreTake(g_attr_mtx, portMAX_DELAY) == pdTRUE) {}
+    ~AttrLock() { if (ok) xSemaphoreGive(g_attr_mtx); }
+};
+
+// Under the lock: the device's kept values into the table, once per boot.
+void attr_load_locked(std::uint16_t idx, std::uint64_t ieee) {
+    if (g_attrs_loaded[idx]) return;
+    g_attrs_loaded[idx] = true;
+    std::size_t n = g_attr_load ? g_attr_load(ieee, g_attr_blob, sizeof(g_attr_blob)) : 0;
+    if (n > sizeof(g_attr_blob)) n = sizeof(g_attr_blob);
+    if (n && !g_attrs.decode(idx, g_attr_blob, n)) {
+        ESP_LOGW(TAG, "[attr] 0x%016llx: kept values table full, some not restored",
+                 static_cast<unsigned long long>(ieee));
+    }
+}
+
+bool attr_get_bridge(std::uint16_t idx, std::uint8_t ep, std::uint16_t cluster, std::uint16_t attr,
+                     std::uint32_t* value) {
+    const auto a = bridge_addr_for(idx);
+    if (!a.ok || idx >= kMaxDevices) return false;
+    AttrLock l;
+    if (!l.ok) return false;
+    attr_load_locked(idx, a.ieee);
+    return g_attrs.get(idx, ep, cluster, attr, value);
+}
+
+void attr_save_bridge(std::uint16_t idx, std::uint8_t ep, std::uint16_t cluster, std::uint16_t attr,
+                      std::uint32_t value) {
+    const auto a = bridge_addr_for(idx);
+    if (!a.ok || idx >= kMaxDevices) return;
+    AttrLock l;
+    if (!l.ok) return;
+    attr_load_locked(idx, a.ieee);
+    const int r = g_attrs.put(idx, ep, cluster, attr, value);
+    if (r < 0) {
+        static bool warned = false;
+        if (!warned) ESP_LOGW(TAG, "[attr] kept values table full (%u): meter scaling not kept",
+                              static_cast<unsigned>(kAttrRecs));
+        warned = true;
+        return;
+    }
+    if (r == 0 || !g_attr_save) return;
+    g_attr_save(a.ieee, g_attr_blob, g_attrs.encode(idx, g_attr_blob, sizeof(g_attr_blob)));
+    ESP_LOGI(TAG, "[attr] 0x%016llx ep %u cluster 0x%04x attr 0x%04x = %lu kept",
+             static_cast<unsigned long long>(a.ieee), static_cast<unsigned>(ep), static_cast<unsigned>(cluster),
+             static_cast<unsigned>(attr), static_cast<unsigned long>(value));
+}
+
+// A removed device's kept values go with it, in RAM and in flash.
+void attr_forget(std::uint64_t ieee) {
+    std::uint16_t idx = kInvalidDeviceIndex;
+    {
+        SlotsLock lock;
+        if (auto* s = find_slot_locked(ieee)) idx = s->idx;
+    }
+    if (idx < kMaxDevices) {
+        AttrLock l;
+        if (l.ok) {
+            g_attrs.forget(idx);
+            g_attrs_loaded[idx] = true;   // nothing left to read back
+        }
+    }
+    if (g_attr_save) g_attr_save(ieee, nullptr, 0);
+}
+
 // Where the Tuya MCU dataQuery goes at configure, 0 for none: the endpoint a
 // definition binds manuSpecificTuya on (endpoint 0 there means 1), else
 // endpoint 1 when z2m queries the device at configure (tuyaBase
@@ -1075,6 +1160,12 @@ std::uint8_t tuya_query_endpoint(const zhc::PreparedDefinition& def) {
 
 extern "C" void zhac_adapter_register_state_text(zhac_state_text_fn_t fn) {
     g_state_text = fn;
+}
+
+extern "C" void zhac_adapter_register_attr_blob(zhac_attr_blob_load_fn_t load, zhac_attr_blob_save_fn_t save) {
+    g_attr_load = load;
+    g_attr_save = save;
+    zhc::g_cluster_attr_store = zhc::ClusterAttrStore{&attr_get_bridge, &attr_save_bridge};
 }
 
 extern "C" void zhac_adapter_register_node_refill(zhac_node_refill_fn_t fn) { zhc_fallback::set_refill(fn); }
@@ -1259,6 +1350,7 @@ extern "C" void zhac_adapter_fallback_clear(uint64_t ieee) {
     zhc_fallback::clear(ieee);
     clear_cached_defs_for(ieee);
     meter_forget(ieee);
+    attr_forget(ieee);   // device removed (device_cmd): its meter pairs too
 }
 
 extern "C" void zhac_adapter_invalidate_def_cache(uint64_t ieee) {
@@ -2122,7 +2214,10 @@ void meter_tick() {
         const std::size_t nr = zhac_meter::reads_for(due[i].flags, reads);
         bool ok = true;
         for (std::size_t r = 0; r < nr && ok; ++r) {
-            ok = g_cfg_read(due[i].ieee, due[i].nwk, 1, reads[r].cluster,
+            // On the endpoint the node lists the cluster on (ubisys S2: seMetering on 5), else 1.
+            std::uint8_t eps[8];
+            const int ne = g_node_endpoints ? g_node_endpoints(due[i].ieee, reads[r].cluster, eps, sizeof(eps)) : -1;
+            ok = g_cfg_read(due[i].ieee, due[i].nwk, zhac_meter::poll_endpoint(eps, ne), reads[r].cluster,
                             reads[r].attrs_le, reads[r].count, 0);
         }
         if (!ok) {
