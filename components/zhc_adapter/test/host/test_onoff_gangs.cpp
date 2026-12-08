@@ -110,6 +110,23 @@ static void test_route_tells_converters_the_endpoint() {
     assert(route("state_right", d, &base) == 3 && base == "state");
 }
 
+// C6: the keys whose converter merges by channel get the bare key and that channel's endpoint — Niko 552-721X2
+// led_state_<l> / led_sync_mode_<l> (one attribute for both channels, the other one's kept value merged in) and
+// the Hue Dymera's one-axis color_x_<l> / color_y_<l> (completed from that light's own colour).
+static void test_route_tells_converters_the_channel() {
+    const zhc::EndpointLabel niko[] = {{"l1", 1}, {"l2", 2}};
+    const auto n = def_with(niko, 2, 1);
+    std::string base;
+    assert(route("led_state_l2", n, &base) == 2 && base == "led_state");
+    assert(route("led_state_l1", n, &base) == 1 && base == "led_state");
+    assert(route("led_sync_mode_l2", n, &base) == 2 && base == "led_sync_mode");
+    const zhc::EndpointLabel dymera[] = {{"top", 11}, {"bottom", 12}};
+    const auto d = def_with(dymera, 2, 11);
+    assert(route("color_x_bottom", d, &base) == 12 && base == "color_x");
+    assert(route("color_y_top", d, &base) == 11 && base == "color_y");
+    assert(route("color_x", d, &base) == 11 && base == "color_x");   // a bare key: the default (top) light
+}
+
 static void test_route_label_with_underscore() {
     // z2m routes by the full endpoint name: state_R4_5 is R4_5's state, not label 5's state_R4.
     const zhc::EndpointLabel labels[] = {{"l1", 1}, {"5", 5}, {"R4_5", 4}};
@@ -236,6 +253,7 @@ int main() {
     test_route_unknown_suffix_falls_back();
     test_route_label_without_underscore_unchanged();
     test_route_tells_converters_the_endpoint();
+    test_route_tells_converters_the_channel();
     test_multiword_label_is_a_gang();
     test_dp_map_multi_gang();
     test_dp_map_state_all_excluded();
