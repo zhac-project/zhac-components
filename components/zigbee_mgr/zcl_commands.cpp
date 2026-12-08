@@ -721,6 +721,7 @@ bool zigbee_zcl_configure_report(uint16_t nwk_addr, uint8_t endpoint,
                 return 3;
             // 4-byte analog.
             case 0x23: case 0x2B: case 0x39:        // u32, s32, float32
+            case 0xE0: case 0xE1: case 0xE2:        // time of day, date, UTCTime (herdsman: analog)
                 return 4;
             // 5..8-byte analog: seMetering currentSummDelivered is u48 (0x25),
             // energy meters use u40/u48/u56/u64 freely. The reportable change

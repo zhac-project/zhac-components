@@ -433,6 +433,23 @@ int main() {
         CHECK(!zigbee_zcl_configure_report(0x1234, 1, 0x0500, 0x0002, 0x99,
                                            0, 3600, 0, 0), "configure_report rejects unsupported type");
         CHECK(znp_stub_req_count() == 0, "rejected configure_report emits no SREQ");
+        // Time of day / date / UTCTime are analog (herdsman isAnalogDataType): 4-byte change field.
+        znp_stub_reset();
+        CHECK(zigbee_zcl_configure_report(0x1234, 1, 0x000A, 0x0000, 0xE2,
+                                          60, 3600, 15, 0), "configure_report (UTC 0xE2) true");
+        {
+            const ZnpRecordedReq& r = znp_stub_last();
+            CHECK(r.payload[16] == 0xE2, "attr type 0xE2 (UTC)");
+            CHECK(r.payload[21] == 15 && r.payload[22] == 0 && r.payload[23] == 0 && r.payload[24] == 0,
+                  "reportable change = 4 bytes for UTC");
+            CHECK(r.payload_len == 25, "UTC configure body length (4B change field)");
+        }
+        znp_stub_reset();
+        CHECK(zigbee_zcl_configure_report(0x1234, 1, 0x000A, 0x0000, 0xE0, 0, 3600, 1, 0) &&
+              znp_stub_last().payload_len == 25, "configure_report (ToD 0xE0) 4-byte change");
+        znp_stub_reset();
+        CHECK(zigbee_zcl_configure_report(0x1234, 1, 0x000A, 0x0000, 0xE1, 0, 3600, 1, 0) &&
+              znp_stub_last().payload_len == 25, "configure_report (date 0xE1) 4-byte change");
 
         // Cluster-specific command — FC bit0 set; disable-default-response flag.
         znp_stub_reset();
