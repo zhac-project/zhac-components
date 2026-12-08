@@ -44,6 +44,7 @@
 #include "definitions/lumi/_shared.hpp"
 #include "definitions/tuya/_shared.hpp"   // exposes_from_dp_map
 #include "definitions/_generic/_shared.hpp"   // color_hex_support, color_state, color_temp_to_send
+#include "definitions/_generic/light.hpp"     // writes_generic_color_temp
 #include "zhc/devices/lumi_registry.hpp"
 #include "zhc/devices/efekta_registry.hpp"
 #include "zhc/devices/adeo_registry.hpp"
@@ -2857,9 +2858,8 @@ static int32_t color_temp_sent_for(uint64_t ieee, const char* model_id, const ch
                                    const zhc::Value& v) {
     const zhc::PreparedDefinition* def = resolve_definition(ieee, model_id, manufacturer_name);
     if (!def || !def->to_zigbee) return -1;
-    for (std::uint8_t i = 0; i < def->to_zigbee_count; ++i)
-        if (def->to_zigbee[i] == &zhc::generic::kTzColorTemp) return zhc::generic::color_temp_to_send(*def, v);
-    return -1;
+    // kTzColorTemp and its variants (kTzColorTempShort, z2m omitOptionalLevelAndColorParams).
+    return zhc::generic::writes_generic_color_temp(*def) ? zhc::generic::color_temp_to_send(*def, v) : -1;
 }
 
 extern "C" int32_t zhac_adapter_color_temp_sent(uint64_t ieee, const char* model_id,
