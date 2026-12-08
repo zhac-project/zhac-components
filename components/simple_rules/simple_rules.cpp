@@ -551,7 +551,7 @@ static uint8_t execute_rule(const ParsedRule& rule, const char* event_val,
 
             // F35 (FINDINGS.md): resolve under the pool lock and snapshot
             // the device — never hold a raw pool pointer across the blocking
-            // zhac_adapter_send_uint (a concurrent swap-with-last pool_remove
+            // device send (a concurrent swap-with-last pool_remove
             // would otherwise relocate the slot and we'd actuate the wrong
             // device).
             ZapDevice snap; bool dev_found = false;

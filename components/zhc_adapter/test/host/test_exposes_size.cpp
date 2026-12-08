@@ -75,7 +75,7 @@ static std::size_t longest_enum_value(const zhc::PreparedDefinition* def) {
     std::size_t m = 0;
     auto scan = [&](const zhc::Expose* e, std::size_t n) {
         for (std::size_t i = 0; e && i < n; i++)
-            for (std::uint8_t j = 0; e[i].enum_values && j < e[i].enum_count; j++)
+            for (std::size_t j = 0; e[i].enum_values && j < e[i].enum_count; j++)
                 if (e[i].enum_values[j]) m = std::max(m, std::strlen(e[i].enum_values[j]));
     };
     scan(def->exposes, def->exposes_count);

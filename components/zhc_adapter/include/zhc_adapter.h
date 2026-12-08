@@ -459,63 +459,64 @@ bool zhac_adapter_configure(uint64_t ieee, uint16_t nwk,
 // ignores it; the frames of a light with none given are what they always were.
 #define ZHAC_TRANSITION_UNSET 0xFFFF
 
-// Write-path wrappers. `model_id` / `manufacturer_name` resolve the
-// PreparedDefinition just like the decode path. Returns false when no
-// TzConverter claims `key`, the encoder fails, or the radio hook isn't
-// registered. A converter may ask for attribute reads after its command (a
-// light's level after a move stops): the adapter queues them and the wake task
-// sends them, one read frame per cluster. A converter that takes the value and
-// writes no frame (returns true with out_size 0) is a state-only write (round
-// 2026-12-07 C10, z2m settings kept in the device's state and sent nowhere):
-// true, nothing on air, nothing held or read back, and zhac_adapter_last_send_kept()
-// says so; device_cmd keeps the value as a confirmed state change.
+// The write path: one set message, several keys of one device (z2m's
+// {"gradient": ..., "gradient_style": ...}; a single key is a message of one).
+// `model_id` / `manufacturer_name` resolve the PreparedDefinition just like
+// the decode path. Each key goes through its converter as embedded-zhc's sender
+// contract asks (src/tz_send.hpp, round 2026-12-07 W6): in z2m's order (state
+// first, last when "OFF"); a converter sees the keys for its endpoint and may
+// carry a sibling in its own frame (that sibling sends nothing itself:
+// ZHAC_SET_CARRIED); the extra frames a converter asks for go before / after
+// its main frame, from the caller's task. A converter may ask for attribute
+// reads after its command (a light's level after a move stops; Hue's effect,
+// manufacturer-specific): the adapter queues them and the wake task sends
+// them, one read frame per cluster. A converter that takes the value and writes
+// no frame is a state-only write (round 2026-12-07 C10, z2m settings kept in
+// the device's state and sent nowhere): ZHAC_SET_KEPT, nothing on air, held or
+// read back; device_cmd keeps the value as a confirmed state change.
+//
+// Values: ZHAC_VAL_UINT / INT (a whole number; negative = INT), FLOAT (a
+// decimal: a 21.5 °C setpoint reaches the converter as a float, which scales
+// it itself; one that takes only integers refuses it -- nobody truncates),
+// BOOL, STR (an enum option, text, or an object's JSON text).
 //
 // Definition polls (z2m m.poll, C10): config steps flagged 0x40
 // (zhac_meter::kStepFlagPoll, src/meter_poll.hpp) -- a Read, or a Callback with
 // the configure hooks -- run every `wait_ms` seconds (0 = 60) for a device that
 // stays awake, not at configure. The meter tick runs them.
-bool zhac_adapter_send_bool(uint64_t ieee,
-                             const char* model_id,
-                             const char* manufacturer_name,
-                             uint16_t nwk_addr, uint8_t dst_endpoint,
-                             const char* key, bool value,
-                             uint16_t transition_ds);
-bool zhac_adapter_send_uint(uint64_t ieee,
-                             const char* model_id,
-                             const char* manufacturer_name,
-                             uint16_t nwk_addr, uint8_t dst_endpoint,
-                             const char* key, uint64_t value,
-                             uint16_t transition_ds);
-bool zhac_adapter_send_string(uint64_t ieee,
+#define ZHAC_SET_MAX_KEYS 16
+typedef enum { ZHAC_VAL_BOOL = 0, ZHAC_VAL_UINT, ZHAC_VAL_INT, ZHAC_VAL_FLOAT, ZHAC_VAL_STR } zhac_val_kind_t;
+typedef struct {
+    const char* key;   // as the user named it (an endpoint label suffix included)
+    uint8_t     kind;  // zhac_val_kind_t
+    bool        b;
+    uint64_t    u;
+    int64_t     i;
+    double      f;
+    const char* s;
+} zhac_set_item_t;
+typedef enum {
+    ZHAC_SET_FAILED = 0,  // no converter took it, it refused the value, or the radio refused the frame
+    ZHAC_SET_SENT,        // its frame went out
+    ZHAC_SET_KEPT,        // state-only: taken, nothing sent
+    ZHAC_SET_CARRIED,     // another key's frame carried it (sent with that frame)
+} zhac_set_status_t;
+typedef struct {
+    uint8_t status;      // zhac_set_status_t
+    // A colour-temperature command went out for this key (color_temp, or carried by another key's frame): the
+    // mireds the light now holds (the library's conversion: rounded, a text pick such as "warm" or "2700K"
+    // resolved, clamped to the light's range). -1 otherwise. device_cmd mirrors it, so the shadow holds what the
+    // light got, and the kept mode survives a hub restart.
+    int32_t ct_mireds;
+} zhac_set_outcome_t;
+// out[0..n) gets each key's outcome. n 0 or above ZHAC_SET_MAX_KEYS: all failed, nothing sent.
+void zhac_adapter_send_message(uint64_t ieee,
                                const char* model_id,
                                const char* manufacturer_name,
                                uint16_t nwk_addr, uint8_t dst_endpoint,
-                               const char* key, const char* value,
-                               uint16_t transition_ds);
-// A decimal write (a 21.5 °C setpoint, a 0.5 s delay). Reaches the
-// converter as zhc::ValueType::Float, which scales it itself (a Tuya DP with
-// divisor 10 sends 215; a ZCL setpoint sends 2150); raw attribute writes round
-// it. Converters that only take integers refuse it, and the caller reports
-// that, instead of anyone truncating 21.5 to 21 on the way.
-bool zhac_adapter_send_float(uint64_t ieee,
-                              const char* model_id,
-                              const char* manufacturer_name,
-                              uint16_t nwk_addr, uint8_t dst_endpoint,
-                              const char* key, double value,
-                              uint16_t transition_ds);
-// Any JSON / Lua number: an integral value goes the integer way it always
-// did (Uint, or Int when negative), anything with a fraction as Float.
-bool zhac_adapter_send_number(uint64_t ieee,
-                               const char* model_id,
-                               const char* manufacturer_name,
-                               uint16_t nwk_addr, uint8_t dst_endpoint,
-                               const char* key, double value,
-                               uint16_t transition_ds);
-
-// Was the last zhac_adapter_send_* call on this task a state-only write (the
-// converter took the value and wrote no frame)? Per task (thread_local), so a
-// caller asks right after its own send (C10 fix round 1, M1).
-bool zhac_adapter_last_send_kept(void);
+                               const zhac_set_item_t* items, size_t n,
+                               uint16_t transition_ds,
+                               zhac_set_outcome_t* out);
 
 // After a colour write (color_hex, color, color_xy, color_hs, color_x / color_y,
 // hue, saturation): the light's colour as the hub will publish it, from the
@@ -528,22 +529,6 @@ bool zhac_adapter_color_state(uint64_t ieee,
                               const char* model_id,
                               const char* manufacturer_name,
                               char* hex, const char** mode);
-
-// The mireds a color_temp write of `mireds` sends to this device: rounded,
-// clamped to its definition's range. -1 when the definition does not write
-// color_temp through the shared converter (kTzColorTemp) or refuses the
-// value. device_cmd mirrors it, so the shadow holds what the light got.
-int32_t zhac_adapter_color_temp_sent(uint64_t ieee,
-                                     const char* model_id,
-                                     const char* manufacturer_name,
-                                     double mireds);
-// The same for a text pick ("2700K", "warm", "coolest", ...): the mireds the library's own conversion
-// sends, clamped to the light's range, so the hub shows 370 for "warm" on a 160-370 light. -1 when the
-// definition does not write color_temp through the shared converter, or the text is no white.
-int32_t zhac_adapter_color_temp_text_sent(uint64_t ieee,
-                                          const char* model_id,
-                                          const char* manufacturer_name,
-                                          const char* text);
 
 // True when the device's definition exposes `key` with a state (z2m STATE or
 // STATE_SET): the value is shown as the device's state, not as a write-only

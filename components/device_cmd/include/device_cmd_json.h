@@ -30,3 +30,11 @@ struct DevCmdText {
 // and then when its JSON text is ZHAC_TEXT_MAX bytes or more, or memory runs
 // out (DEVCMD_BAD_VALUE territory).
 bool device_cmd_value_from_json(JsonVariantConst v, DevCmdValue* out, DevCmdText* text = nullptr);
+
+// A set message as JSON, z2m's shape ({"state": "ON", "brightness": 200}, {"gradient": [...], "gradient_style":
+// "linear"}): ONE device_cmd_set_many, the members in order. A member named `transition` is the command's fade
+// (z2m: an option of the message, never a device key) and is left to the caller; any other value converts as
+// device_cmd_value_from_json (an object or array as its JSON text). Refused whole, nothing sent: not an object, no
+// key, more than DEVCMD_MAX_KEYS keys (DEVCMD_BAD_ARGS), or a value that does not convert (DEVCMD_BAD_VALUE).
+// Returns what device_cmd_set_many returns: DEVCMD_OK, else the first other result.
+DevCmdResult device_cmd_set_json(uint64_t ieee, JsonVariantConst values, int32_t transition_ds);

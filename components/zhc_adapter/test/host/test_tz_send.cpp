@@ -1,0 +1,221 @@
+// SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// One set message through the library's real dispatcher (src/tz_send.hpp; round 2026-12-07 W6-T2): several keys,
+// one converter call where a converter carries its siblings; the extra frames a converter asks for, in order; a
+// key kept without a frame; z2m's key order; the colour-temperature mirror.
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "tz_send.hpp"
+
+static int g_fail = 0;
+static void expect(const char* what, bool ok) {
+    std::printf("%s: %s\n", ok ? "PASS" : "FAIL", what);
+    if (!ok) g_fail++;
+}
+
+namespace {
+using zhac_tz::Item;
+using zhac_tz::Outcome;
+using zhac_tz::Status;
+
+zhc::Value u(std::uint64_t v) { zhc::Value x{}; x.type = zhc::ValueType::Uint; x.u = v; return x; }
+zhc::Value s(const char* v) { zhc::Value x{}; x.type = zhc::ValueType::StringRef; x.str = v; return x; }
+
+bool frame(std::span<std::uint8_t> out, std::size_t& n, std::uint8_t cmd, std::uint8_t a = 0) {
+    out[0] = 0x11; out[1] = 0x00; out[2] = cmd; out[3] = a;
+    n = 4;
+    return true;
+}
+
+// What the converters saw.
+int g_msg_count = -1;
+int g_tz_endpoint = -1;
+int g_style_seen = -1;
+
+// Hue-like gradient: one frame with the style, from either key (z2m gradient + gradient_style).
+bool tz_gradient(std::string_view key, const zhc::Value& in, const zhc::TzConverter&, const zhc::PreparedDefinition&,
+                 zhc::RuntimeContext& ctx, std::span<std::uint8_t> out, std::size_t& n) {
+    g_msg_count = ctx.tz_message_count;
+    g_tz_endpoint = ctx.tz_endpoint;
+    const zhc::Value* style = key == "gradient_style" ? &in : zhc::tz_take(ctx, "gradient_style");
+    if (key == "gradient_style") (void)zhc::tz_take(ctx, "gradient");
+    g_style_seen = style ? static_cast<int>(style->u) : -1;
+    return frame(out, n, 0x4C, style ? static_cast<std::uint8_t>(style->u) : 0xFF);
+}
+// Three frames: 0x41 before, 0x40 main, 0x42 after on genIdentify (Hue stop + identify stop).
+bool tz_effect(std::string_view, const zhc::Value&, const zhc::TzConverter&, const zhc::PreparedDefinition&,
+               zhc::RuntimeContext& ctx, std::span<std::uint8_t> out, std::size_t& n) {
+    if (ctx.tz_frame == 1) return frame(out, n, 0x41);
+    if (ctx.tz_frame == 2) { ctx.tz_cluster_override = 0x0003; return frame(out, n, 0x42); }
+    ctx.tz_frames_before = 1;
+    ctx.tz_frames_after  = 1;
+    return frame(out, n, 0x40);
+}
+bool tz_kept(std::string_view, const zhc::Value&, const zhc::TzConverter&, const zhc::PreparedDefinition&,
+             zhc::RuntimeContext&, std::span<std::uint8_t>, std::size_t& n) {
+    n = 0;
+    return true;
+}
+bool tz_plain(std::string_view key, const zhc::Value& in, const zhc::TzConverter&, const zhc::PreparedDefinition&,
+              zhc::RuntimeContext&, std::span<std::uint8_t> out, std::size_t& n) {
+    if (in.type != zhc::ValueType::Uint && in.type != zhc::ValueType::StringRef) return false;
+    return frame(out, n, key == "state" ? 0x01 : 0x00, in.type == zhc::ValueType::Uint ? static_cast<std::uint8_t>(in.u) : 0);
+}
+// moveToColorTemp; brightness with color_temp in the message makes the colour-temperature frame (led_control).
+bool tz_ct(std::string_view key, const zhc::Value& in, const zhc::TzConverter&, const zhc::PreparedDefinition&,
+           zhc::RuntimeContext& ctx, std::span<std::uint8_t> out, std::size_t& n) {
+    const zhc::Value* ct = key == "color_temp" ? &in : zhc::tz_take(ctx, "color_temp");
+    if (!ct) return frame(out, n, 0x00, static_cast<std::uint8_t>(in.u));   // moveToLevel
+    return frame(out, n, 0x0A, static_cast<std::uint8_t>(ct->type == zhc::ValueType::Uint ? ct->u : 0));
+}
+
+constexpr zhc::TzConverter kGradient{"gradient", "manuSpecificPhilips2", 0xFC03, 0, &tz_gradient, nullptr};
+constexpr zhc::TzConverter kStyle{"gradient_style", "manuSpecificPhilips2", 0xFC03, 0, &tz_gradient, nullptr};
+constexpr zhc::TzConverter kEffect{"effect", "manuSpecificPhilips2", 0xFC03, 0, &tz_effect, nullptr};
+constexpr zhc::TzConverter kKept{"sensor_mode", "genBasic", 0x0000, 0, &tz_kept, nullptr};
+constexpr zhc::TzConverter kState{"state", "genOnOff", 0x0006, 0, &tz_plain, nullptr};
+constexpr zhc::TzConverter kLevel{"level", "genLevelCtrl", 0x0008, 0, &tz_plain, nullptr};
+constexpr zhc::TzConverter kCtKey{"color_temp", "lightingColorCtrl", 0x0300, 0, &tz_ct, nullptr};
+constexpr zhc::TzConverter kCtBri{"brightness", "lightingColorCtrl", 0x0300, 0, &tz_ct, nullptr};
+const zhc::TzConverter* const kTz[] = {&kGradient, &kStyle, &kEffect, &kKept, &kState, &kLevel, &kCtKey, &kCtBri};
+constexpr zhc::EndpointLabel kMap[] = {{"l1", 11}, {"l2", 12}};
+zhc::PreparedDefinition make_def() {
+    zhc::PreparedDefinition d{};
+    d.to_zigbee = kTz;
+    d.to_zigbee_count = sizeof(kTz) / sizeof(kTz[0]);
+    return d;
+}
+const zhc::PreparedDefinition kDef = make_def();
+
+struct Sent { std::size_t i; std::uint8_t ep; std::uint16_t cluster; std::uint8_t cmd; std::size_t size; bool main; };
+std::vector<Sent> g_sent;
+bool g_send_ok = true;
+
+void run(const Item* items, std::size_t n, Outcome* out) {
+    g_sent.clear();
+    g_msg_count = -1;
+    zhac_tz::send_message(items, n, out,
+        [](std::string_view& k) -> std::uint8_t {
+            for (const auto& l : kMap) {
+                const std::string suffix = std::string("_") + l.label;
+                if (k.size() > suffix.size() && k.ends_with(suffix)) { k.remove_suffix(suffix.size()); return l.endpoint; }
+            }
+            return 1;
+        },
+        [](zhc::RuntimeContext& ctx) { ctx.device_index = 7; },
+        [](const zhc::PreparedDefinition*& def, std::string_view k, const zhc::Value& v, zhc::RuntimeContext& ctx,
+           std::span<std::uint8_t> f) {
+            const zhc::PreparedDefinition& d = def ? *def : kDef;
+            const auto r = zhc::dispatch_to_zigbee(d, k, v, ctx, f);
+            if (r.ok && !def) def = &d;
+            return r;
+        },
+        [](std::size_t i, std::uint8_t ep, const zhc::TzDispatchResult& r, std::uint8_t* f, bool main) {
+            g_sent.push_back({i, ep, r.cluster_id, r.frame_size ? f[2] : std::uint8_t{0}, r.frame_size, main});
+            return g_send_ok;
+        },
+        [](const zhc::PreparedDefinition&, const zhc::Value& v) -> std::int32_t {
+            return v.type == zhc::ValueType::Uint ? static_cast<std::int32_t>(v.u) + 1000 : -1;
+        });
+}
+}  // namespace
+
+int main() {
+    Outcome out[zhac_tz::kMaxKeys + 1];
+
+    {   // Two keys, one converter call: gradient carries gradient_style.
+        const Item m[] = {{"gradient", u(3)}, {"gradient_style", u(2)}};
+        run(m, 2, out);
+        expect("gradient + gradient_style: one frame", g_sent.size() == 1 && g_sent[0].cmd == 0x4C && g_sent[0].main);
+        expect("the converter saw both keys and took the style", g_msg_count == 2 && g_style_seen == 2);
+        expect("gradient sent, gradient_style carried by its frame",
+               out[0].status == Status::Sent && out[1].status == Status::Carried);
+    }
+    {   // From the other key: the style first.
+        const Item m[] = {{"gradient_style", u(1)}, {"gradient", u(3)}};
+        run(m, 2, out);
+        expect("gradient_style first: still one frame, gradient carried",
+               g_sent.size() == 1 && out[0].status == Status::Sent && out[1].status == Status::Carried);
+    }
+    {   // One key: no message for the converter (a host sending one key per call).
+        const Item m[] = {{"gradient", u(3)}};
+        run(m, 1, out);
+        expect("a single key: no sibling list", g_msg_count == 0 && g_style_seen == -1 && g_sent.size() == 1);
+    }
+    {   // Endpoint groups: siblings only on the same endpoint.
+        const Item m[] = {{"gradient_l1", u(3)}, {"gradient_style_l2", u(2)}};
+        run(m, 2, out);
+        expect("keys for two endpoints: two frames, one per endpoint",
+               g_sent.size() == 2 && g_sent[0].ep == 11 && g_sent[1].ep == 12);
+        expect("each converter saw only its endpoint's key, and was told the endpoint",
+               g_msg_count == 1 && g_tz_endpoint == 12);
+        expect("both sent on their own", out[0].status == Status::Sent && out[1].status == Status::Sent);
+    }
+    {   // Several frames: before, main, after; same endpoint; the cluster an extra frame names.
+        const Item m[] = {{"effect_l2", s("stop_effect")}};
+        run(m, 1, out);
+        expect("effect: three frames in order 0x41, 0x40, 0x42",
+               g_sent.size() == 3 && g_sent[0].cmd == 0x41 && g_sent[1].cmd == 0x40 && g_sent[2].cmd == 0x42);
+        expect("only the middle one is the main frame",
+               g_sent.size() == 3 && !g_sent[0].main && g_sent[1].main && !g_sent[2].main);
+        expect("all to the key's endpoint; the after-frame on genIdentify",
+               g_sent.size() == 3 && g_sent[0].ep == 12 && g_sent[1].ep == 12 && g_sent[2].ep == 12 &&
+               g_sent[0].cluster == 0xFC03 && g_sent[2].cluster == 0x0003);
+        expect("effect sent", out[0].status == Status::Sent);
+    }
+    {   // A setting kept without a frame.
+        const Item m[] = {{"sensor_mode", s("auto")}, {"level", u(5)}};
+        run(m, 2, out);
+        expect("kept key: handed over with no frame, no extras", g_sent.size() == 2 && g_sent[0].size == 0 &&
+               g_sent[0].main && g_sent[1].cmd == 0x00);
+        expect("kept, then sent", out[0].status == Status::Kept && out[1].status == Status::Sent);
+    }
+    {   // No converter for a key: that key fails, the others go.
+        const Item m[] = {{"nonsense", u(1)}, {"level", u(5)}};
+        run(m, 2, out);
+        expect("unknown key failed, the other sent",
+               out[0].status == Status::Failed && out[1].status == Status::Sent && g_sent.size() == 1);
+    }
+    {   // The radio refuses: the frame's carried siblings fail with it.
+        g_send_ok = false;
+        const Item m[] = {{"gradient", u(3)}, {"gradient_style", u(2)}};
+        run(m, 2, out);
+        g_send_ok = true;
+        expect("send failed: the key and the one it carried fail",
+               out[0].status == Status::Failed && out[1].status == Status::Failed);
+    }
+    {   // z2m's order: state first, or last when it is OFF.
+        const Item on[] = {{"level", u(5)}, {"state", s("ON")}};
+        run(on, 2, out);
+        expect("state ON goes first", g_sent.size() == 2 && g_sent[0].i == 1 && g_sent[1].i == 0);
+        const Item off[] = {{"state", s("off")}, {"level", u(5)}};
+        run(off, 2, out);
+        expect("state OFF goes last", g_sent.size() == 2 && g_sent[0].i == 1 && g_sent[1].i == 0);
+        expect("outcomes stay with their keys", out[0].status == Status::Sent && out[1].status == Status::Sent);
+    }
+    {   // Colour temperature: the mireds the light holds, for the color_temp key, whoever sent the frame.
+        const Item ct[] = {{"color_temp", u(250)}};
+        run(ct, 1, out);
+        expect("color_temp alone: mirrored through the hook", out[0].ct_mireds == 1250);
+        const Item both[] = {{"brightness", u(200)}, {"color_temp", u(300)}};
+        run(both, 2, out);
+        expect("brightness carrying color_temp: one moveToColorTemp", g_sent.size() == 1 && g_sent[0].cmd == 0x0A);
+        expect("color_temp gets the mireds, brightness none",
+               out[1].ct_mireds == 1300 && out[0].ct_mireds == -1 && out[1].status == Status::Carried);
+        const Item bri[] = {{"brightness", u(200)}};
+        run(bri, 1, out);
+        expect("brightness alone (moveToLevel): no colour temperature", out[0].ct_mireds == -1);
+    }
+    {   // Too many keys: nothing sent.
+        const std::vector<Item> m(zhac_tz::kMaxKeys + 1, Item{"level", u(1)});
+        run(m.data(), m.size(), out);
+        expect("more than kMaxKeys: all failed, nothing sent", g_sent.empty() && out[0].status == Status::Failed);
+    }
+
+    std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "OK", g_fail);
+    return g_fail ? 1 : 0;
+}

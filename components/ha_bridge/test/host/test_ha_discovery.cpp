@@ -381,6 +381,11 @@ static void test_topics_and_payloads() {
         "zhac/devices/000B57FFFE8C4D21/State/set",       // keys are snake_case
     };
     for (const char* s : not_cmd) CHECK(!ha::parse_command_topic(s, strlen(s), "zhac", &ieee, key, sizeof(key)));
+    // W6-T2: z2m's device topic, a set message of several keys: no key, and the payload names them.
+    const char* whole = "zhac/devices/000B57FFFE8C4D21/set";
+    key[0] = 'x';
+    CHECK(ha::parse_command_topic(whole, strlen(whole), "zhac", &ieee, key, sizeof(key)));
+    CHECK(ieee == 0x000B57FFFE8C4D21ULL && key[0] == '\0');
     const char* longkey = "zhac/devices/000B57FFFE8C4D21/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/set";
     CHECK(!ha::parse_command_topic(longkey, strlen(longkey), "zhac", &ieee, key, sizeof(key)));
 

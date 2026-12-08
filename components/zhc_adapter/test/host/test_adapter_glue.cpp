@@ -129,9 +129,10 @@ static int flash_load(uint64_t ieee, uint8_t* out, size_t cap) {
     return static_cast<int>(n);
 }
 static bool g_flash_fails = false;   // NVS refuses the write (full, worn page)
+static std::uint64_t g_flash_fails_for = 0;   // NVS refuses this one device's write
 static bool flash_save(uint64_t ieee, const uint8_t* blob, size_t len) {
     g_flash_writes++;
-    if (g_flash_fails) return false;
+    if (g_flash_fails || ieee == g_flash_fails_for) return false;
     if (len) g_flash[ieee].assign(blob, blob + len);
     else g_flash.erase(ieee);
     return true;
@@ -308,6 +309,21 @@ static void kept_meter_pairs() {
     expect("  and again at the next tick, then kept", g_flash_writes == before + 2 && g_flash[kIeee].size() == 10 * 9);
     attr_flush();
     expect("  then done", g_flash_writes == before + 2);
+
+    // D2 M1 (W6-T2): one device whose write flash refuses does not hold the others back.
+    attr_save_bridge(kDev, 1, 0x0B04, 0x0605, 20);   // device 2 (fails)
+    attr_save_bridge(5, 1, 0x0B04, 0x0605, 30);      // device 5
+    g_flash_fails_for = kIeee;
+    const int before2 = g_flash_writes;
+    attr_flush();
+    expect("a refused device: the next one is still written in the same tick",
+           g_flash_writes == before2 + 2 && g_flash.count(0xAB00000000000005ULL) == 1);
+    g_flash_fails_for = 0;
+    attr_flush();
+    expect("  and the refused one at the next tick", g_flash_writes == before2 + 3);
+    attr_flush();
+    expect("  then done", g_flash_writes == before2 + 3);
+    g_flash.erase(0xAB00000000000005ULL);
 }
 
 // N2: a meter whose pairs never reached flash (a restart before the tick, a refused write) reads them again once
@@ -549,16 +565,19 @@ static void state_only_write() {
     g_holds.clear();
     g_readbacks = 0;
     expect("a write with no frame: done, nothing sent, held or read back",
-           send_encoded(kPlug, "sensor_mode", v, 0x1234, 1, r, frame) && g_af_calls == 0 && g_holds.empty() &&
+           send_encoded(kPlug, "sensor_mode", v, 0x1234, 1, r, frame, true) && g_af_calls == 0 && g_holds.empty() &&
                g_readbacks == 0);
-    expect("  and the task is told it was kept (state-only)", zhac_adapter_last_send_kept());
     r.frame_size = 3;
     frame[0] = 0x01;
     frame[2] = 0x01;
     expect("a write with a frame goes out, is held for a sleeper and read back",
-           send_encoded(kPlug, "state", v, 0x1234, 1, r, frame) && g_af_calls == 1 && g_holds.size() == 1 &&
+           send_encoded(kPlug, "state", v, 0x1234, 1, r, frame, true) && g_af_calls == 1 && g_holds.size() == 1 &&
                g_holds[0].len == 3 && g_readbacks == 1);
-    expect("  and is not kept", !zhac_adapter_last_send_kept());
+    // W6-T2: an extra frame (a Hue identify stop, a Tuya RGB-mode switch) goes out, best effort: not held for a
+    // sleeper, nothing read back after it.
+    expect("an extra frame goes out, is neither held nor read back",
+           send_encoded(kPlug, "state", v, 0x1234, 1, r, frame, false) && g_af_calls == 2 && g_holds.size() == 1 &&
+               g_readbacks == 1);
     g_af_send = nullptr;
 }
 
@@ -573,6 +592,7 @@ static void hub_ctx_carries_the_clock() {
            ctx.wall_clock == &wall_clock_bridge && ctx.state_text != nullptr && ctx.store != nullptr &&
                ctx.store_get != nullptr && ctx.timers == &g_timer_scheduler && ctx.now_ms != nullptr &&
                ctx.device_index == 5 && ctx.device_nwk == 0x2222);
+    expect("hub_ctx: the library's warnings (keys a frame lost) reach the hub's log", ctx.log == &lib_log);
     g_state_text = nullptr;
 }
 
@@ -732,6 +752,22 @@ int main() {
     expect("  and the gang list says it ran out of memory",
            zhac_adapter_onoff_gangs(kPlug, "TS0601", "_TZE200_x", gangs, 4) == ZHAC_ADAPTER_NO_MEMORY);
     g_synth_no_memory = false;
+
+    // W6-T1 widened Expose::enum_count to 16 bits (FreePad-12K/20K: more than 255 action values). The list writes
+    // every one of them; an 8-bit index would wrap at 256 and never end.
+    static std::string many_names[300];
+    static const char* many[300];
+    for (int k = 0; k < 300; ++k) { many_names[k] = "v" + std::to_string(k); many[k] = many_names[k].c_str(); }
+    static const zhc::Expose kMany[] = {{"action", zhc::ExposeType::Enum, zhc::Access::State, nullptr, nullptr, many, 300}};
+    zhc::PreparedDefinition many_def{};
+    many_def.exposes       = kMany;
+    many_def.exposes_count = 1;
+    g_def  = &many_def;
+    g_supp = nullptr;
+    static char big[4096];
+    const std::string all(big, zhac_adapter_build_exposes_json(kPlug, "FreePad", "x", big, sizeof(big)));
+    expect("an enum of 300 values: every value listed",
+           all.find("\"v0\"") != std::string::npos && all.find("\"v299\"]") != std::string::npos);
 
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail;

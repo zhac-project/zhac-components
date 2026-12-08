@@ -346,11 +346,9 @@ void device_shadow_update_optimistic_str(uint64_t, const char*, const char*) {}
 extern "C" bool zhac_adapter_color_state(uint64_t, const char*, const char*, char* hex, const char** mode) {
     hex[0] = '\0'; *mode = nullptr; return false;
 }
-extern "C" int32_t zhac_adapter_color_temp_sent(uint64_t, const char*, const char*, double) { return -1; }
-extern "C" int32_t zhac_adapter_color_temp_text_sent(uint64_t, const char*, const char*, const char*) { return -1; }
 extern "C" bool zhac_adapter_key_is_state(uint64_t, const char*, const char*, const char*) { return false; }
 
-// C10 fix round 1 (M1): a state-only write. zhac_adapter_last_send_kept answers true once after
+// C10 fix round 1 (M1): a state-only write. The adapter's next key comes back kept once after
 // stub_adapter_kept_next(true); device_cmd then keeps the value through device_shadow_process_ieee,
 // which publishes it as ZCL_ATTR as the real shadow does.
 #include "event_bus.h"
@@ -359,7 +357,7 @@ static int  s_keeps = 0;   // values device_shadow_keep published
 void stub_adapter_kept_next(bool k) { s_kept_next = k; }
 void stub_adapter_kept_always(bool k) { s_kept_always = k; }
 int  stub_keeps(void) { return s_keeps; }
-extern "C" bool zhac_adapter_last_send_kept(void) {
+static bool take_kept() {
     const bool k = s_kept_next || s_kept_always;
     s_kept_next = false;
     return k;
@@ -403,52 +401,25 @@ static double s_last_float = 0.0;
 static int    s_float_sends = 0;
 double stub_adapter_last_float() { return s_last_float; }
 int    stub_adapter_float_sends() { return s_float_sends; }
-bool zhac_adapter_send_float(uint64_t ieee, const char* model_id,
-                             const char* manufacturer_name,
-                             uint16_t nwk_addr, uint8_t dst_endpoint,
-                             const char* key, double value, uint16_t transition_ds) {
-    (void)ieee; (void)model_id; (void)manufacturer_name;
-    (void)nwk_addr; (void)dst_endpoint; (void)key; (void)transition_ds;
-    s_last_float = value; s_float_sends++;
-    return s_send_result;
-}
-
-bool zhac_adapter_send_bool(uint64_t ieee, const char* model_id, const char* manufacturer_name,
-                            uint16_t nwk_addr, uint8_t dst_endpoint, const char* key, bool value,
-                            uint16_t transition_ds) {
-    (void)ieee; (void)model_id; (void)manufacturer_name; (void)nwk_addr; (void)dst_endpoint; (void)key; (void)value;
-    (void)transition_ds;
-    return s_send_result;
-}
 static char s_last_str_key[32] = "";
 static char s_last_str[128] = "";   // a zigbee.set value runs to ATTR_STR_MAX - 1
 static int  s_str_sends = 0;
 const char* stub_adapter_last_str_key() { return s_last_str_key; }
 const char* stub_adapter_last_str() { return s_last_str; }
 int         stub_adapter_str_sends() { return s_str_sends; }
-bool zhac_adapter_send_string(uint64_t ieee, const char* model_id, const char* manufacturer_name,
-                              uint16_t nwk_addr, uint8_t dst_endpoint, const char* key, const char* value,
-                              uint16_t transition_ds) {
-    (void)ieee; (void)model_id; (void)manufacturer_name; (void)nwk_addr; (void)dst_endpoint; (void)transition_ds;
-    snprintf(s_last_str_key, sizeof(s_last_str_key), "%s", key ? key : "");
-    snprintf(s_last_str, sizeof(s_last_str), "%s", value ? value : "");
-    s_str_sends++;
-    return s_send_result;
-}
-bool zhac_adapter_send_number(uint64_t ieee, const char* model_id, const char* manufacturer_name,
-                              uint16_t nwk_addr, uint8_t dst_endpoint, const char* key, double value,
-                              uint16_t transition_ds) {
-    (void)ieee; (void)model_id; (void)manufacturer_name; (void)nwk_addr; (void)dst_endpoint; (void)key; (void)value;
-    (void)transition_ds;
-    return s_send_result;
-}
-bool zhac_adapter_send_uint(uint64_t ieee, const char* model_id,
-                            const char* manufacturer_name,
-                            uint16_t nwk_addr, uint8_t dst_endpoint,
-                            const char* key, uint64_t value, uint16_t transition_ds) {
-    (void)ieee; (void)model_id; (void)manufacturer_name;
-    (void)nwk_addr; (void)dst_endpoint; (void)key; (void)value; (void)transition_ds;
-    return s_send_result;
+// The adapter's message (W6-T2): what each key would have been sent as, recorded as the one-key stubs did.
+extern "C" void zhac_adapter_send_message(uint64_t, const char*, const char*, uint16_t, uint8_t,
+                                          const zhac_set_item_t* items, size_t n, uint16_t, zhac_set_outcome_t* out) {
+    for (size_t i = 0; i < n; ++i) {
+        if (items[i].kind == ZHAC_VAL_FLOAT) { s_last_float = items[i].f; s_float_sends++; }
+        if (items[i].kind == ZHAC_VAL_STR) {
+            snprintf(s_last_str_key, sizeof(s_last_str_key), "%s", items[i].key ? items[i].key : "");
+            snprintf(s_last_str, sizeof(s_last_str), "%s", items[i].s ? items[i].s : "");
+            s_str_sends++;
+        }
+        out[i].status = static_cast<uint8_t>(!s_send_result ? ZHAC_SET_FAILED : take_kept() ? ZHAC_SET_KEPT : ZHAC_SET_SENT);
+        out[i].ct_mireds = -1;
+    }
 }
 
 static char s_last_payload[128] = "";

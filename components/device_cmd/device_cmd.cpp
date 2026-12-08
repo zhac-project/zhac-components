@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <new>
 
 #include "device_shadow.h"
 #include "zap_common.h"
@@ -145,15 +147,20 @@ DevCmdResult device_cmd_set_attr(uint64_t ieee, uint8_t ep, const char* key, con
 
 DevCmdResult device_cmd_set_attr_ex(uint64_t ieee, uint8_t ep, const char* key, const DevCmdValue* v,
                                     int32_t transition_ds) {
-    if (!key || !key[0] || !v) return DEVCMD_BAD_ARGS;
+    if (!v) return DEVCMD_BAD_ARGS;
+    const DevCmdKeyValue kv = {key, *v};
+    return device_cmd_set_many(ieee, ep, &kv, 1, transition_ds, nullptr);
+}
+
+namespace {
+// What one key of a message is refused for before anything is sent, or DEVCMD_OK.
+DevCmdResult check_value(const char* key, const DevCmdValue* v) {
+    if (!key || !key[0]) return DEVCMD_BAD_ARGS;
     if (v->kind == DEVCMD_STR && !v->s) return DEVCMD_BAD_VALUE;
     if (v->kind > DEVCMD_STR) return DEVCMD_BAD_VALUE;
     if (v->kind == DEVCMD_FLOAT && v->f != v->f) return DEVCMD_BAD_VALUE;   // NaN
     // Every transport's text stops here at ZHAC_TEXT_MAX - 1 bytes, so no converter gets more (C10 fix round 1, I2).
     if (v->kind == DEVCMD_STR && std::strlen(v->s) >= ZHAC_TEXT_MAX) return DEVCMD_TOO_LONG;
-    // 0xFFFF is the adapter's "none", so 65534 is the largest fade.
-    if (transition_ds != -1 && (transition_ds < 0 || transition_ds > 65534)) return DEVCMD_BAD_VALUE;
-
     // A colour is "#rrggbb" and not black (no colour; off is the power's job):
     // refused here, before the pool lookup, the send and the shadow, so garbage
     // never reaches a converter or a UI, and every caller hears why.
@@ -161,67 +168,35 @@ DevCmdResult device_cmd_set_attr_ex(uint64_t ieee, uint8_t ep, const char* key, 
     if (is_channel_suffix(hex_sfx) &&
         (v->kind != DEVCMD_STR || !is_hex_colour(v->s) || std::strcmp(v->s, "#000000") == 0))
         return DEVCMD_BAD_COLOUR;
+    return DEVCMD_OK;
+}
 
-    // The hub's own keys (device timers) stop here. No lock is held, so the
-    // hook may call set_attr itself.
-    if (device_cmd_pre_fn pre = s_pre) {
-        DevCmdResult out = DEVCMD_OK;
-        if (pre(ieee, ep, key, v, &out)) return out;
-    }
-
-    // Copy what the send needs under the pool lock, then let go of it: the
-    // radio dispatch blocks, and device reports must not wait on it.
-    uint64_t ieee_cp = 0; uint16_t nwk_cp = 0; uint8_t ep_cp = ep;
-    char model_cp[64], manu_cp[64];
-    zigbee_pool_lock();
-    ZapDevice* dev = pool_find_by_ieee(ieee);
-    if (!dev) { zigbee_pool_unlock(); return DEVCMD_NOT_FOUND; }
-    const bool local = dev->protocol == PROTO_LOCAL;
-    ieee_cp = dev->ieee_addr;
-    nwk_cp  = dev->nwk_addr;
-    if (ep_cp == 0) ep_cp = dev->endpoints[0] ? dev->endpoints[0] : 1;
-    std::snprintf(model_cp, sizeof(model_cp), "%s", dev->model_id);
-    std::snprintf(manu_cp,  sizeof(manu_cp),  "%s", dev->manufacturer_name);
-    zigbee_pool_unlock();
-    if (local) return s_local ? s_local(ieee_cp, key, v) : DEVCMD_NO_CONVERTER;
-
-    // The fade: this command's own, else the device's option, else none (the
-    // option answers 0xFFFF for none, the adapter's sentinel).
-    const uint16_t td = transition_ds >= 0 ? static_cast<uint16_t>(transition_ds)
-                                           : device_shadow_get_transition_ds(ieee_cp);
-
-    bool ok = false;
+zhac_set_item_t item_of(const char* key, const DevCmdValue* v) {
+    zhac_set_item_t it{};
+    it.key = key;
     switch (v->kind) {
-        case DEVCMD_BOOL:
-            ok = zhac_adapter_send_bool(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, v->b, td);
-            break;
+        case DEVCMD_BOOL:  it.kind = ZHAC_VAL_BOOL; it.b = v->b; break;
         case DEVCMD_INT:
-            ok = v->i >= 0
-                ? zhac_adapter_send_uint(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, static_cast<uint64_t>(v->i),
-                                       td)
-                : zhac_adapter_send_number(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, static_cast<double>(v->i),
-                                         td);
+            if (v->i >= 0) { it.kind = ZHAC_VAL_UINT; it.u = static_cast<uint64_t>(v->i); }
+            else           { it.kind = ZHAC_VAL_INT;  it.i = v->i; }
             break;
-        case DEVCMD_FLOAT:
-            ok = zhac_adapter_send_float(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, v->f, td);
-            break;
-        case DEVCMD_STR:
-            ok = zhac_adapter_send_string(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, key, v->s, td);
-            break;
+        case DEVCMD_FLOAT: it.kind = ZHAC_VAL_FLOAT; it.f = v->f; break;
+        case DEVCMD_STR:   it.kind = ZHAC_VAL_STR; it.s = v->s; break;
     }
-    if (!ok) return DEVCMD_NO_CONVERTER;
+    return it;
+}
 
-    // A state-only write (the converter kept the value, nothing went on air): final, not optimistic -- a confirmed
-    // state change, the way a device report goes, so rules and Lua see it (C10 fix round 1, M1).
-    if (zhac_adapter_last_send_kept()) return keep_value(ieee_cp, key, v) ? DEVCMD_OK : DEVCMD_NOT_KEPT;
-
+// After a key's frame went out (its own, or a sibling's that carried it): the shadow's optimistic value.
+// `ct_sent`: the mireds a colour-temperature command left with (the adapter's outcome), -1 for none.
+void mirror_sent(uint64_t ieee, const char* model, const char* manu, const char* key, const DevCmdValue* v,
+                 int32_t ct_sent) {
     // A move or step is a command, not a state: no shadow attribute is made
     // for it (brightness_step still shifts the brightness it leads to).
     if (is_command_only(key)) {
         const bool onoff = std::strcmp(key, "brightness_step_onoff") == 0;
         if ((onoff || std::strcmp(key, "brightness_step") == 0) && v->kind == DEVCMD_INT)
-            mirror_brightness_step(ieee_cp, onoff, v->i);
-        return DEVCMD_OK;
+            mirror_brightness_step(ieee, onoff, v->i);
+        return;
     }
 
     // Optimistic shadow: many devices (the whole no-report Tuya class) send
@@ -232,28 +207,26 @@ DevCmdResult device_cmd_set_attr_ex(uint64_t ieee, uint8_t ep, const char* key, 
     // colour from the converter's memory, each with the light's colour mode.
     // A text pick ("warm", "2700K") is the library's to convert (the same conversion that made the frame,
     // so the presets and the light's range live in one place): the shadow gets the mireds it was sent, or
-    // nothing when the adapter cannot say. Text never goes into the numeric attribute.
+    // nothing when the adapter cannot say. Text never goes into the numeric attribute. The mode mirrored with
+    // it is what a light that keeps no colour memory of its own (Tuya led_control) reads after a hub restart.
     const char* ct_sfx = suffix_of(key, "color_temp");
     const bool is_white_key = is_channel_suffix(ct_sfx);
     const bool white_num = is_white_key && (v->kind == DEVCMD_INT || v->kind == DEVCMD_FLOAT);
     const bool white_text = is_white_key && v->kind == DEVCMD_STR;
-    const int32_t ct_sent = white_num ? zhac_adapter_color_temp_sent(ieee_cp, model_cp, manu_cp,
-                                            v->kind == DEVCMD_INT ? static_cast<double>(v->i) : v->f)
-                          : white_text ? zhac_adapter_color_temp_text_sent(ieee_cp, model_cp, manu_cp, v->s)
-                                       : -1;
+    if (!is_white_key) ct_sent = -1;
     const bool white = white_num || (white_text && ct_sent >= 0);
     switch (v->kind) {
         case DEVCMD_BOOL:
-            device_shadow_update_optimistic(ieee_cp, key, VAL_BOOL, v->b ? 1 : 0);
+            device_shadow_update_optimistic(ieee, key, VAL_BOOL, v->b ? 1 : 0);
             break;
         case DEVCMD_INT: {
             const uint8_t vt = (std::strcmp(key, "state") == 0) ? VAL_BOOL : VAL_INT;
-            device_shadow_update_optimistic(ieee_cp, key, vt, ct_sent >= 0 ? ct_sent : static_cast<int32_t>(v->i));
+            device_shadow_update_optimistic(ieee, key, vt, ct_sent >= 0 ? ct_sent : static_cast<int32_t>(v->i));
             break;
         }
         case DEVCMD_FLOAT:
-            if (ct_sent >= 0) device_shadow_update_optimistic(ieee_cp, key, VAL_INT, ct_sent);
-            else device_shadow_update_optimistic(ieee_cp, key, VAL_FLOAT, static_cast<int32_t>(std::lround(v->f * 100.0)));
+            if (ct_sent >= 0) device_shadow_update_optimistic(ieee, key, VAL_INT, ct_sent);
+            else device_shadow_update_optimistic(ieee, key, VAL_FLOAT, static_cast<int32_t>(std::lround(v->f * 100.0)));
             break;
         case DEVCMD_STR:
             // Kept for a key the device reported as text (an enum such as
@@ -263,15 +236,119 @@ DevCmdResult device_cmd_set_attr_ex(uint64_t ieee, uint8_t ep, const char* key, 
             // report. A colour is mirrored below, as the light will report it, and a
             // white pick as the mireds it was sent.
             if (white_text) {
-                if (ct_sent >= 0) device_shadow_update_optimistic(ieee_cp, key, VAL_INT, ct_sent);
+                if (ct_sent >= 0) device_shadow_update_optimistic(ieee, key, VAL_INT, ct_sent);
             } else if (!colour_suffix(key)) {
-                device_shadow_update_optimistic_text(ieee_cp, key, v->s,
-                    zhac_adapter_key_is_state(ieee_cp, model_cp, manu_cp, key));
+                device_shadow_update_optimistic_text(ieee, key, v->s, zhac_adapter_key_is_state(ieee, model, manu, key));
             }
             break;
     }
-    if (white) mirror_str(ieee_cp, "color_mode", ct_sfx, "color_temp");
-    if (const char* sfx = colour_suffix(key)) mirror_colour(ieee_cp, model_cp, manu_cp, sfx);
-    return DEVCMD_OK;
+    if (white) mirror_str(ieee, "color_mode", ct_sfx, "color_temp");
+    if (const char* sfx = colour_suffix(key)) mirror_colour(ieee, model, manu, sfx);
+}
+}  // namespace
+
+static_assert(DEVCMD_MAX_KEYS == ZHAC_SET_MAX_KEYS, "a device_cmd message fits one adapter message");
+
+DevCmdResult device_cmd_set_many(uint64_t ieee, uint8_t ep, const DevCmdKeyValue* kv, size_t n,
+                                 int32_t transition_ds, DevCmdResult* results) {
+    DevCmdResult res[DEVCMD_MAX_KEYS];
+    if (!kv || n == 0 || n > DEVCMD_MAX_KEYS) {
+        for (size_t i = 0; results && i < n; ++i) results[i] = DEVCMD_BAD_ARGS;
+        return DEVCMD_BAD_ARGS;
+    }
+    // 0xFFFF is the adapter's "none", so 65534 is the largest fade.
+    const bool bad_fade = transition_ds != -1 && (transition_ds < 0 || transition_ds > 65534);
+    bool pending[DEVCMD_MAX_KEYS] = {};
+    size_t npending = 0;
+    for (size_t i = 0; i < n; ++i) {
+        res[i] = check_value(kv[i].key, &kv[i].v);
+        if (res[i] == DEVCMD_OK && bad_fade) res[i] = DEVCMD_BAD_VALUE;
+        // The hub's own keys (device timers) stop here. No lock is held, so the
+        // hook may call set_attr itself.
+        if (res[i] == DEVCMD_OK) {
+            if (device_cmd_pre_fn pre = s_pre) {
+                DevCmdResult out = DEVCMD_OK;
+                if (pre(ieee, ep, kv[i].key, &kv[i].v, &out)) { res[i] = out; continue; }
+            }
+            pending[i] = true;
+            npending++;
+        }
+    }
+
+    if (npending) {
+        // Copy what the send needs under the pool lock, then let go of it: the
+        // radio dispatch blocks, and device reports must not wait on it.
+        uint64_t ieee_cp = 0; uint16_t nwk_cp = 0; uint8_t ep_cp = ep;
+        char model_cp[64], manu_cp[64];
+        zigbee_pool_lock();
+        ZapDevice* dev = pool_find_by_ieee(ieee);
+        const bool found = dev != nullptr;
+        bool local = false;
+        if (dev) {
+            local   = dev->protocol == PROTO_LOCAL;
+            ieee_cp = dev->ieee_addr;
+            nwk_cp  = dev->nwk_addr;
+            if (ep_cp == 0) ep_cp = dev->endpoints[0] ? dev->endpoints[0] : 1;
+            std::snprintf(model_cp, sizeof(model_cp), "%s", dev->model_id);
+            std::snprintf(manu_cp,  sizeof(manu_cp),  "%s", dev->manufacturer_name);
+        }
+        zigbee_pool_unlock();
+        if (!found || local) {
+            for (size_t i = 0; i < n; ++i) {
+                if (!pending[i]) continue;
+                res[i] = !found ? DEVCMD_NOT_FOUND
+                                : s_local ? s_local(ieee_cp, kv[i].key, &kv[i].v) : DEVCMD_NO_CONVERTER;
+            }
+        } else {
+            // The fade: this command's own, else the device's option, else none (the
+            // option answers 0xFFFF for none, the adapter's sentinel).
+            const uint16_t td = transition_ds >= 0 ? static_cast<uint16_t>(transition_ds)
+                                                   : device_shadow_get_transition_ds(ieee_cp);
+            // ~1 KB on 32-bit: from the heap, not the caller's task stack (web server, MQTT, rules, Lua).
+            struct Msg {
+                zhac_set_item_t    items[DEVCMD_MAX_KEYS];
+                zhac_set_outcome_t outc[DEVCMD_MAX_KEYS];
+                size_t             at[DEVCMD_MAX_KEYS];   // items[k] is kv[at[k]]
+            };
+            const std::unique_ptr<Msg> msg(new (std::nothrow) Msg{});
+            zhac_set_item_t* const items = msg ? msg->items : nullptr;
+            zhac_set_outcome_t* const outc = msg ? msg->outc : nullptr;
+            size_t* const at = msg ? msg->at : nullptr;
+            size_t m = 0;
+            for (size_t i = 0; i < n; ++i) {
+                if (!pending[i]) continue;
+                if (!msg) { res[i] = DEVCMD_RADIO; continue; }   // no memory for the message: nothing went out
+                at[m] = i;
+                items[m++] = item_of(kv[i].key, &kv[i].v);
+            }
+            // One message: the converters see every key (gradient + gradient_style is one frame).
+            if (m) zhac_adapter_send_message(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, items, m, td, outc);
+            for (size_t k = 0; k < m; ++k) {
+                const size_t i = at[k];
+                switch (outc[k].status) {
+                    case ZHAC_SET_SENT:
+                    case ZHAC_SET_CARRIED:   // went out with a sibling's frame: mirrored as sent
+                        mirror_sent(ieee_cp, model_cp, manu_cp, kv[i].key, &kv[i].v, outc[k].ct_mireds);
+                        res[i] = DEVCMD_OK;
+                        break;
+                    // A state-only write (the converter kept the value, nothing went on air): final, not
+                    // optimistic -- a confirmed state change, the way a device report goes, so rules and Lua see
+                    // it (C10 fix round 1, M1).
+                    case ZHAC_SET_KEPT:
+                        res[i] = keep_value(ieee_cp, kv[i].key, &kv[i].v) ? DEVCMD_OK : DEVCMD_NOT_KEPT;
+                        break;
+                    default:
+                        res[i] = DEVCMD_NO_CONVERTER;
+                        break;
+                }
+            }
+        }
+    }
+    DevCmdResult first = DEVCMD_OK;
+    for (size_t i = 0; i < n; ++i) {
+        if (results) results[i] = res[i];
+        if (first == DEVCMD_OK) first = res[i];
+    }
+    return first;
 }
 

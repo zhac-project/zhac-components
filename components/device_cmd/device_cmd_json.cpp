@@ -5,6 +5,8 @@
 #include "esp_heap_caps.h"
 #include "zcl_attribute.h"   // ZHAC_TEXT_MAX
 
+#include <cstring>
+
 bool device_cmd_value_from_json(JsonVariantConst v, DevCmdValue* out, DevCmdText* text) {
     if (!out) return false;
     if (text && (v.is<JsonObjectConst>() || v.is<JsonArrayConst>())) {
@@ -24,4 +26,19 @@ bool device_cmd_value_from_json(JsonVariantConst v, DevCmdValue* out, DevCmdText
     if (v.is<long long>() || v.is<unsigned long long>()) { *out = device_cmd_int(v.as<long long>()); return true; }
     if (v.is<float>())       { *out = device_cmd_number(v.as<double>()); return true; }
     return false;
+}
+
+DevCmdResult device_cmd_set_json(uint64_t ieee, JsonVariantConst values, int32_t transition_ds) {
+    if (!values.is<JsonObjectConst>()) return DEVCMD_BAD_ARGS;
+    DevCmdKeyValue kv[DEVCMD_MAX_KEYS];
+    DevCmdText     text[DEVCMD_MAX_KEYS];   // an object or array value's JSON text, owned until the set returns
+    size_t n = 0;
+    for (JsonPairConst p : values.as<JsonObjectConst>()) {
+        if (std::strcmp(p.key().c_str(), "transition") == 0) continue;
+        if (n == DEVCMD_MAX_KEYS) return DEVCMD_BAD_ARGS;
+        kv[n].key = p.key().c_str();
+        if (!device_cmd_value_from_json(p.value(), &kv[n].v, &text[n])) return DEVCMD_BAD_VALUE;
+        n++;
+    }
+    return n ? device_cmd_set_many(ieee, 0, kv, n, transition_ds, nullptr) : DEVCMD_BAD_ARGS;
 }

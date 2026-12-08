@@ -101,7 +101,25 @@ static void test_attr_capacity() {
     assert(q.take_due(100, e) && e.count == kMaxAttrs && e.attrs[kMaxAttrs - 1] == kMaxAttrs - 1);
 }
 
+// W6-T2: a manufacturer-specific read (Hue's effect, 0xFC03 attr 0x0002 with code 0x100B, 1 s after the command)
+// carries its code into the frame; it is another frame than a profile-wide read of the same cluster.
+static void test_manufacturer_code() {
+    Queue q;
+    Entry e{};
+    assert(q.add(kLight, 1, 11, 0xFC03, 0x0002, 1000, 0x100B) == Add::Queued);
+    assert(q.add(kLight, 1, 11, 0xFC03, 0x0002, 1000) == Add::Queued);           // profile-wide: its own frame
+    assert(q.add(kLight, 1, 11, 0xFC03, 0x0003, 1000, 0x100B) == Add::Merged);   // same code: same frame
+    assert(q.size() == 2);
+    int coded = 0, plain = 0;
+    while (q.take_due(1000, e)) {
+        if (e.manu == 0x100B) { ++coded; assert(e.count == 2); }
+        if (e.manu == 0) { ++plain; assert(e.count == 1); }
+    }
+    assert(coded == 1 && plain == 1);
+}
+
 int main() {
+    test_manufacturer_code();
     test_merge_and_later_due();
     test_one_entry_per_cluster();
     test_due_order_and_wait();

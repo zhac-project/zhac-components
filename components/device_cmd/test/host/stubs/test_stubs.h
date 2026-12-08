@@ -8,6 +8,7 @@ struct StubSend {
     char model[64] = {}; char manu[64] = {}; char key[32] = {};
     bool b = false; uint64_t u = 0; double f = 0; char s[64] = {};
     uint16_t transition_ds = 0;   // what the adapter was handed (0xFFFF = none)
+    int messages = 0; int msg_n = 0; char keys[4][32] = {};   // zhac_adapter_send_message calls, the last one's keys
 };
 struct StubShadow {
     int writes = 0; uint64_t ieee = 0; char key[32] = {}; uint8_t vt = 0; int32_t val = 0;
@@ -28,16 +29,17 @@ struct StubStore {
     int leave_events = 0; uint64_t leave_event_ieee = 0;
 };
 extern bool g_keep_result;   // what device_shadow_keep answers (true by default; false = table full)
-extern bool g_kept;   // what zhac_adapter_last_send_kept answers (false by default)
+extern bool g_kept;   // every key of the adapter's message comes back kept (state-only) when true
+extern int g_status[4];   // >= 0: the adapter's outcome (zhac_set_status_t) for key i of a message
 extern StubSend g_send; extern StubShadow g_shadow; extern StubStore g_store;
 extern bool g_send_result; extern bool g_radio_result; extern bool g_have_backend;
 // What zhac_adapter_color_state answers: the light's colour as the hub will
 // publish it ("#45ff74" / "xy" by default), false when g_colour_light is false.
 extern bool g_colour_light; extern const char* g_state_hex; extern const char* g_state_mode;
 extern int g_state_calls;
-// What zhac_adapter_color_temp_sent answers (-1 by default: not the shared converter) and was asked.
+// The mireds the adapter's outcome carries for a numeric color_temp key (-1 by default: none) and the value asked.
 extern int32_t g_ct_sent; extern double g_ct_asked;
-// The same for a text white pick ("warm", "2700K"): zhac_adapter_color_temp_text_sent answers g_ct_text_sent
+// The same for a text white pick ("warm", "2700K"): the outcome carries g_ct_text_sent
 // (-1 by default) and records the text it was asked about.
 extern int32_t g_ct_text_sent; extern char g_ct_text_asked[32];
 // What zhac_adapter_key_is_state answers (false by default) and the key it was asked about.

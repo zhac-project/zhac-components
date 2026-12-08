@@ -86,7 +86,7 @@ __attribute__((noinline)) void mirror_battery_pct(uint64_t ieee, const ZclAttrib
 // decodes, so one buffer serves; a key for another device, a removal or a full
 // buffer first hands over what is held. PSRAM, like the shadow's own staging:
 // 32 x 152 B is too much for the radio task's stack (ZR-04). A report has at
-// most ZHC_FIXED_PAYLOAD_CAP (24) keys.
+// most ZHC_FIXED_PAYLOAD_CAP (32 since W6-T1) keys: one report fits.
 namespace {
 constexpr uint8_t kReportMax = 32;
 struct PendingReport { uint64_t ieee; uint8_t count; ZclAttribute attrs[kReportMax]; };

@@ -14,7 +14,7 @@
 // or a lock's `state` is an enum, a sensor's is read-only: neither is a gang.
 //
 // Pure C++ over the library's Expose / EndpointLabel, no ESP-IDF, so it has a host test (test/host);
-// zhac_adapter_onoff_gangs does the definition lookup and calls it, dispatch_and_send routes by route_write.
+// zhac_adapter_onoff_gangs does the definition lookup and calls it, zhac_adapter_send_message routes by route_endpoint.
 #pragma once
 
 #include <cstddef>
@@ -24,7 +24,6 @@
 
 #include "zcl_attribute.h"             // ATTR_KEY_MAX
 #include "zhc/runtime/definition.hpp"  // zhc::EndpointLabel, zhc::PreparedDefinition
-#include "zhc/runtime/dispatch.hpp"    // zhc::RuntimeContext
 #include "zhc/types.hpp"               // zhc::Expose
 
 namespace zhac_gangs {
@@ -48,15 +47,14 @@ inline const zhc::EndpointLabel* match_endpoint_label(std::string_view key, cons
 
 // Where the send path sends a write for `key`: a matched label's endpoint, with `key` cut to its base;
 // else the definition's default_endpoint, else `dst_ep` (the caller's). The converters are told too
-// (ctx.tz_endpoint): z2m routes some keys by endpoint (Bosch BMCT-SLZ `state`: the shutter on 1, relays on 2 / 3).
-inline std::uint8_t route_write(std::string_view& key, const zhc::PreparedDefinition& def, std::uint8_t dst_ep,
-                                zhc::RuntimeContext& ctx) {
+// (ctx.tz_endpoint, tz_send.hpp): z2m routes some keys by endpoint (Bosch BMCT-SLZ `state`: the shutter on 1,
+// relays on 2 / 3).
+inline std::uint8_t route_endpoint(std::string_view& key, const zhc::PreparedDefinition& def, std::uint8_t dst_ep) {
     std::uint8_t ep = def.default_endpoint ? def.default_endpoint : dst_ep;
     if (const auto* l = match_endpoint_label(key, def.endpoint_map, def.endpoint_map_count)) {
         key.remove_suffix(std::strlen(l->label) + 1);
         ep = l->endpoint;
     }
-    ctx.tz_endpoint = ep;
     return ep;
 }
 

@@ -634,6 +634,88 @@ int main() {
               "pre_hook: nullptr clears it");
     }
 
+    // ── W6-T2: one message, several keys ──
+    {
+        // gradient + gradient_style: one adapter message, both keys; the style carried by gradient's frame is
+        // mirrored as sent.
+        arm();
+        g_status[0] = ZHAC_SET_SENT; g_status[1] = ZHAC_SET_CARRIED;
+        const DevCmdKeyValue m[] = {{"gradient", device_cmd_str("[\"#ff0000\",\"#00ff00\"]")},
+                                    {"gradient_style", device_cmd_str("mirrored")}};
+        DevCmdResult r[2] = {DEVCMD_BAD_ARGS, DEVCMD_BAD_ARGS};
+        CHECK(device_cmd_set_many(IEEE, 0, m, 2, -1, r) == DEVCMD_OK && r[0] == DEVCMD_OK && r[1] == DEVCMD_OK,
+              "set_many: two keys, both OK");
+        CHECK(g_send.messages == 1 && g_send.msg_n == 2 && std::strcmp(g_send.keys[0], "gradient") == 0 &&
+                  std::strcmp(g_send.keys[1], "gradient_style") == 0 && g_send.ep == 2 && !g_send.locked_during_send,
+              "set_many: ONE adapter message with both keys, default endpoint, pool lock released");
+        CHECK(g_shadow.text_writes == 2 && std::strcmp(g_shadow.text_key, "gradient_style") == 0,
+              "set_many: the carried key is mirrored as sent");
+
+        // A key refused before the send stays out of the message; the others go.
+        arm();
+        const DevCmdKeyValue bad[] = {{"color_hex", device_cmd_str("#000000")}, {"state", device_cmd_bool(true)}};
+        CHECK(device_cmd_set_many(IEEE, 0, bad, 2, -1, r) == DEVCMD_BAD_COLOUR && r[0] == DEVCMD_BAD_COLOUR &&
+                  r[1] == DEVCMD_OK && g_send.msg_n == 1 && std::strcmp(g_send.keys[0], "state") == 0,
+              "set_many: a refused key is left out, the first failure is the answer");
+
+        // A key the adapter could not send: its result, nothing mirrored for it.
+        arm();
+        g_status[0] = ZHAC_SET_SENT; g_status[1] = ZHAC_SET_FAILED;
+        const DevCmdKeyValue two[] = {{"state", device_cmd_bool(true)}, {"nonsense", device_cmd_int(3)}};
+        CHECK(device_cmd_set_many(IEEE, 0, two, 2, -1, r) == DEVCMD_NO_CONVERTER && r[0] == DEVCMD_OK &&
+                  r[1] == DEVCMD_NO_CONVERTER && g_shadow.writes == 1 && std::strcmp(g_shadow.key, "state") == 0,
+              "set_many: a failed key answers no converter, only the sent one is mirrored");
+
+        // A kept key inside a message is kept as a confirmed state change.
+        arm();
+        g_status[0] = ZHAC_SET_KEPT; g_status[1] = ZHAC_SET_SENT;
+        const DevCmdKeyValue kept[] = {{"sensor_mode", device_cmd_str("auto")}, {"state", device_cmd_bool(true)}};
+        CHECK(device_cmd_set_many(IEEE, 0, kept, 2, -1, r) == DEVCMD_OK && g_shadow.kept == 1 &&
+                  std::strcmp(g_shadow.kept_key, "sensor_mode") == 0 && g_shadow.writes == 1,
+              "set_many: kept key kept, sent key mirrored");
+
+        // led_control: brightness carries color_temp; the outcome's mireds and the colour mode are mirrored, so a
+        // light that keeps no colour memory reads white after a hub restart.
+        arm();
+        g_status[0] = ZHAC_SET_SENT; g_status[1] = ZHAC_SET_CARRIED; g_ct_sent = 370;
+        const DevCmdKeyValue ct[] = {{"brightness", device_cmd_int(200)}, {"color_temp", device_cmd_int(400)}};
+        CHECK(device_cmd_set_many(IEEE, 0, ct, 2, -1, r) == DEVCMD_OK && g_shadow.writes == 2 &&
+                  std::strcmp(g_shadow.log_key[1], "color_temp") == 0 && g_shadow.log_val[1] == 370 &&
+                  g_shadow.str_writes == 1 && std::strcmp(g_shadow.str_key[0], "color_mode") == 0 &&
+                  std::strcmp(g_shadow.str_val[0], "color_temp") == 0,
+              "set_many: a carried color_temp mirrors the mireds sent and color_mode");
+
+        // Too many keys, or none: nothing sent.
+        arm();
+        DevCmdKeyValue many[DEVCMD_MAX_KEYS + 1];
+        for (auto& kv : many) kv = {"state", device_cmd_bool(true)};
+        CHECK(device_cmd_set_many(IEEE, 0, many, DEVCMD_MAX_KEYS + 1, -1, nullptr) == DEVCMD_BAD_ARGS &&
+                  device_cmd_set_many(IEEE, 0, many, 0, -1, nullptr) == DEVCMD_BAD_ARGS && g_send.messages == 0,
+              "set_many: more than DEVCMD_MAX_KEYS keys or none -> BAD_ARGS, nothing sent");
+
+        // The JSON shape every transport hands over (z2m's set message): one message, `transition` left out.
+        arm();
+        JsonDocument doc;
+        deserializeJson(doc, "{\"state\":\"ON\",\"gradient\":[\"#ff0000\"],\"transition\":2}");
+        CHECK(device_cmd_set_json(IEEE, doc.as<JsonVariantConst>(), 20) == DEVCMD_OK && g_send.messages == 1 &&
+                  g_send.msg_n == 2 && std::strcmp(g_send.keys[1], "gradient") == 0 &&
+                  std::strcmp(g_send.s, "[\"#ff0000\"]") == 0 && g_send.transition_ds == 20,
+              "set_json: one message of the object's keys, an array as its JSON text, transition is no key");
+        arm();
+        deserializeJson(doc, "[1,2]");
+        CHECK(device_cmd_set_json(IEEE, doc.as<JsonVariantConst>(), -1) == DEVCMD_BAD_ARGS && g_send.messages == 0,
+              "set_json: not an object -> BAD_ARGS, nothing sent");
+        deserializeJson(doc, "{\"state\":null,\"brightness\":5}");
+        CHECK(device_cmd_set_json(IEEE, doc.as<JsonVariantConst>(), -1) == DEVCMD_BAD_VALUE && g_send.messages == 0,
+              "set_json: a null value refuses the whole message");
+
+        // Unknown device: every key says so.
+        arm(); stub_pool_clear();
+        CHECK(device_cmd_set_many(IEEE, 0, two, 2, -1, r) == DEVCMD_NOT_FOUND && r[1] == DEVCMD_NOT_FOUND &&
+                  g_send.messages == 0,
+              "set_many: unknown device -> NOT_FOUND for each key");
+    }
+
     if (g_fail) { std::printf("%d check(s) failed\n", g_fail); return 1; }
     std::printf("device_cmd contract: all checks passed\n");
     return 0;

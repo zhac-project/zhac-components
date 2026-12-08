@@ -892,8 +892,9 @@ bool parse_command_topic(const char* topic, size_t len, const char* root,
     static constexpr char kDev[] = "/devices/";
     static constexpr char kSet[] = "/set";
     const size_t dlen = sizeof(kDev) - 1, slen = sizeof(kSet) - 1;
-    // root + "/devices/" + 16 hex + "/" + key(>=1) + "/set"
-    if (len < rlen + dlen + 16 + 1 + 1 + slen) return false;
+    // root + "/devices/" + 16 hex + "/" + key(>=1) + "/set", or root + "/devices/" + 16 hex + "/set" (a set
+    // message of several keys, z2m's device topic: key "")
+    if (len < rlen + dlen + 16 + slen) return false;
     if (strncmp(topic, root, rlen) != 0 || strncmp(topic + rlen, kDev, dlen) != 0) return false;
     if (strncmp(topic + len - slen, kSet, slen) != 0) return false;
     const char* hex = topic + rlen + dlen;
@@ -908,6 +909,13 @@ bool parse_command_topic(const char* topic, size_t len, const char* root,
         v = (v << 4) | static_cast<uint64_t>(nib);
     }
     if (hex[16] != '/') return false;
+    if (topic + len - slen == hex + 16) {   // the device's own set topic
+        if (key_cap == 0) return false;
+        key[0] = '\0';
+        *ieee = v;
+        return v != 0;
+    }
+    if (len < rlen + dlen + 16 + 1 + 1 + slen) return false;
     const char* k = hex + 17;
     const size_t klen = static_cast<size_t>(topic + len - slen - k);
     if (klen == 0 || klen >= key_cap) return false;

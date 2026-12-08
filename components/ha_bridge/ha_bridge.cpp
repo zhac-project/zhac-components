@@ -6,6 +6,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
 #include <new>
 
@@ -669,6 +670,23 @@ bool ha_bridge_on_mqtt_rx(const char* topic, int topic_len, const char* data, in
     if (len >= ZHAC_TEXT_MAX) {   // ours, but unusable: drop it
         ESP_LOGW(TAG, "command %s dropped: %u bytes, %u at most", key, static_cast<unsigned>(len),
                  static_cast<unsigned>(ZHAC_TEXT_MAX - 1));
+        return true;
+    }
+    if (!key[0]) {   // <root>/devices/<IEEE>/set: one set message, a JSON object handed on as it came (W6-T2)
+        const char* p = data ? data : "";
+        size_t n = len;
+        while (n && isspace(static_cast<unsigned char>(p[0]))) { p++; n--; }
+        while (n && isspace(static_cast<unsigned char>(p[n - 1]))) n--;
+        if (n < 2 || p[0] != '{' || p[n - 1] != '}') {
+            ESP_LOGW(TAG, "device set message dropped: not a JSON object");
+            return true;
+        }
+        char* obj = static_cast<char*>(ext_alloc(n + 1));
+        if (!obj) return true;
+        memcpy(obj, p, n);
+        obj[n] = '\0';
+        if (!post(Op::Command, ieee, key, obj)) ESP_LOGW(TAG, "command queue full, dropped a set message");
+        heap_caps_free(obj);
         return true;
     }
     char small[kValueJsonCap];

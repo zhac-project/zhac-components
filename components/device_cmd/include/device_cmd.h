@@ -7,7 +7,8 @@
 // (pool lookup, value dispatch, optimistic shadow) and they drifted: REST
 // truncated decimals the WebSocket accepted, group fan-out skipped the shadow,
 // the P4's HAP handler had its own rules. Now REST, WebSocket, MQTT, HAP, Lua
-// and the rule engine call one function and get one set of results.
+// and the rule engine call one function and get one set of results: a message
+// of one key or several (device_cmd_set_many), the same path either way.
 //
 // Contract:
 //   * the device pool is read under its lock and released BEFORE the radio is
@@ -30,7 +31,7 @@
 //     before anything is sent, from every transport, so a converter never gets
 //     more than 1023 bytes;
 //   * a write the adapter kept without a frame (a state-only setting,
-//     zhac_adapter_last_send_kept) is a confirmed state change: the shadow takes
+//     ZHAC_SET_KEPT) is a confirmed state change: the shadow takes
 //     it as ZCL_ATTR (device_shadow_keep), so rules and Lua see it, text included,
 //     whether or not the device ever reported the key -- past the device's
 //     filter / throttle / debounce options, and not at all when the shadow
@@ -108,6 +109,25 @@ DevCmdResult device_cmd_set_attr(uint64_t ieee, uint8_t ep, const char* key, con
 // caller's job.
 DevCmdResult device_cmd_set_attr_ex(uint64_t ieee, uint8_t ep, const char* key, const DevCmdValue* v,
                                     int32_t transition_ds);
+
+// One set message, several keys of one device (z2m's {"gradient": [...],
+// "gradient_style": "linear"}, {"state": "ON", "brightness": 200}): every
+// transport with a message of several keys comes here, and set_attr_ex is a
+// message of one. Each key is checked as set_attr_ex checks one (results[i]);
+// the keys that pass go to the adapter as ONE message
+// (zhac_adapter_send_message): in z2m's order, a converter may carry a sibling
+// key in its own frame (that key is mirrored as sent: it went out with that
+// frame), and sends the extra frames it asks for. Per key the same shadow work
+// as a single set. Returns DEVCMD_OK when every key did, else the first other
+// result in message order. `results` (n entries) may be NULL. n 0 or above
+// DEVCMD_MAX_KEYS: DEVCMD_BAD_ARGS, nothing sent.
+#define DEVCMD_MAX_KEYS 16
+typedef struct {
+    const char* key;
+    DevCmdValue v;
+} DevCmdKeyValue;
+DevCmdResult device_cmd_set_many(uint64_t ieee, uint8_t ep, const DevCmdKeyValue* kv, size_t n,
+                                 int32_t transition_ds, DevCmdResult* results);
 
 // A device on the hub itself (protocol PROTO_LOCAL, the Hub I/O pins) has no
 // radio or converter: set_attr hands it to this handler instead, which drives

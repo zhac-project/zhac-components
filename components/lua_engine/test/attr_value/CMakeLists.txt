@@ -35,3 +35,12 @@ target_include_directories(attr_value_tests PRIVATE ../../src
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../zap_common/include)
 target_link_libraries(attr_value_tests PRIVATE host_lua m)
 add_test(NAME attr_value COMMAND attr_value_tests)
+
+# zhac.set_attr's table form: one set message of several keys (src/lua_set_message.h, W6-T2).
+add_executable(set_message_tests test_set_message.cpp)
+target_compile_options(set_message_tests PRIVATE -Wall -Wextra -Werror -fsanitize=address,undefined)
+target_link_options(set_message_tests PRIVATE -fsanitize=address,undefined)
+target_include_directories(set_message_tests PRIVATE ../../src
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../device_cmd/include)
+target_link_libraries(set_message_tests PRIVATE host_lua m)
+add_test(NAME set_message COMMAND set_message_tests)

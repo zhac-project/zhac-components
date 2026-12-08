@@ -9,7 +9,7 @@
 #include "onoff_gangs.hpp"
 
 using zhac_gangs::append_onoff_gangs;
-using zhac_gangs::route_write;
+using zhac_gangs::route_endpoint;
 using zhc::Access;
 using zhc::Expose;
 using zhc::ExposeType;
@@ -77,7 +77,7 @@ static void test_multiword_label_is_a_gang() {
     assert(gangs(ox, overlap, out, 8) == 2);
 }
 
-// ── The send path: which endpoint a write for <key>_<label> goes to (route_write) ──
+// ── The send path: which endpoint a write for <key>_<label> goes to (route_endpoint) ──
 
 static zhc::PreparedDefinition def_with(const zhc::EndpointLabel* labels, std::uint8_t n, std::uint8_t default_ep = 0) {
     zhc::PreparedDefinition d{};
@@ -88,12 +88,9 @@ static zhc::PreparedDefinition def_with(const zhc::EndpointLabel* labels, std::u
 }
 // The endpoint a write for `key` goes to, the caller having asked for endpoint 9; `base` gets the key the
 // converters see.
-// The converters are told the same endpoint (ctx.tz_endpoint).
 static std::uint8_t route(const char* key, const zhc::PreparedDefinition& d, std::string* base) {
     std::string_view k(key);
-    zhc::RuntimeContext ctx{};
-    const std::uint8_t ep = route_write(k, d, 9, ctx);
-    assert(ctx.tz_endpoint == ep);
+    const std::uint8_t ep = route_endpoint(k, d, 9);
     *base = k;
     return ep;
 }

@@ -18,6 +18,7 @@
 
 #include "esp_log.h"
 #include "device_cmd.h"
+#include "lua_set_message.h"
 #include "esp_timer.h"
 
 #include "cron_parser.h"
@@ -176,10 +177,14 @@ static int l_zhac_sleep(lua_State* L) {
 }
 
 // ── zhac.set_attr(ieee_hex, key, value) → bool [, reason when false] ──
-// bool / integer / decimal / string, through device_cmd.
+// ── zhac.set_attr(ieee_hex, {key = value, ...}) → the same, for one message of several keys ──
+// bool / integer / decimal / string, through device_cmd. The table form is ONE message (device_cmd_set_many): a
+// converter that takes two keys together (Hue gradient + gradient_style) gets both; false and the first reason
+// when any key failed.
 static int l_zhac_set_attr(lua_State* L) {
     const char* ieee_s = luaL_checkstring(L, 1);
-    const char* key    = luaL_checkstring(L, 2);
+    const bool table = lua_istable(L, 2);
+    const char* key = table ? nullptr : luaL_checkstring(L, 2);
     const uint64_t ieee = parse_ieee_hex(ieee_s);
     if (!ieee) {
         ESP_LOGW(TAG, "set_attr: bad ieee '%s'", ieee_s);
@@ -190,15 +195,20 @@ static int l_zhac_set_attr(lua_State* L) {
     // snapshot, value dispatch, optimistic shadow. bool / integer / decimal /
     // string go to the converter as such; an integer-only converter refuses
     // a decimal and this returns false.
-    DevCmdValue val;
-    if (lua_isboolean(L, 3))      val = device_cmd_bool(lua_toboolean(L, 3) != 0);
-    else if (lua_isinteger(L, 3)) val = device_cmd_int(lua_tointeger(L, 3));
-    else if (lua_isnumber(L, 3))  val = device_cmd_number((double)lua_tonumber(L, 3));
-    else if (lua_isstring(L, 3))  val = device_cmd_str(lua_tostring(L, 3));
-    else return luaL_error(L, "zhac.set_attr: value must be bool/number/string");
-    const DevCmdResult r = device_cmd_set_attr(ieee, 0, key, &val);
+    DevCmdKeyValue kv[DEVCMD_MAX_KEYS];
+    int n = 1;
+    if (table) {
+        n = lua_to_set_message(L, 2, kv, DEVCMD_MAX_KEYS);
+        if (n < 0) return luaL_error(L, "zhac.set_attr: a table of 1..%d string keys with bool/number/string values",
+                                     DEVCMD_MAX_KEYS);
+    } else {
+        kv[0].key = key;
+        if (!lua_to_devcmd_value(L, 3, &kv[0].v)) return luaL_error(L, "zhac.set_attr: value must be bool/number/string");
+    }
+    const DevCmdResult r = device_cmd_set_many(ieee, 0, kv, static_cast<size_t>(n), -1, nullptr);
     if (r == DEVCMD_NOT_FOUND) ESP_LOGW(TAG, "set_attr: device 0x%016" PRIx64 " not in pool", ieee);
-    else if (r != DEVCMD_OK) ESP_LOGW(TAG, "set_attr: 0x%016" PRIx64 " %s: %s", ieee, key, device_cmd_result_str(r));
+    else if (r != DEVCMD_OK) ESP_LOGW(TAG, "set_attr: 0x%016" PRIx64 " %s: %s", ieee, table ? "(message)" : key,
+                                      device_cmd_result_str(r));
     lua_pushboolean(L, r == DEVCMD_OK);
     if (r == DEVCMD_OK) return 1;
     lua_pushstring(L, device_cmd_result_str(r));   // false, and why (C10 fix round 2)

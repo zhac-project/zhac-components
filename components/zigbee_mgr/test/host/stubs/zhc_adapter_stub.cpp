@@ -118,17 +118,7 @@ bool zhac_adapter_configure(uint64_t, uint16_t, const char*, const char*) {
     return true;
 }
 
-bool zhac_adapter_send_bool(uint64_t, const char*, const char*, uint16_t,
-                            uint8_t, const char*, bool, uint16_t) {
-    return false;
-}
-
-bool zhac_adapter_send_uint(uint64_t, const char*, const char*, uint16_t,
-                            uint8_t, const char*, uint64_t, uint16_t) {
-    return false;
-}
-
-bool zhac_adapter_send_string(uint64_t, const char*, const char*, uint16_t,
-                              uint8_t, const char*, const char*, uint16_t) {
-    return false;
+void zhac_adapter_send_message(uint64_t, const char*, const char*, uint16_t, uint8_t,
+                               const zhac_set_item_t*, size_t n, uint16_t, zhac_set_outcome_t* out) {
+    for (size_t i = 0; i < n; ++i) out[i] = zhac_set_outcome_t{ZHAC_SET_FAILED, -1};
 }

@@ -46,7 +46,8 @@ struct HaBridgePlatform {
     const char* hub_model;   // shown on the hub's HA device, e.g. "ESP32-P4 wired"
     void (*for_each_device)(HaDeviceCb cb, void* ctx);
     bool (*get_device)(uint64_t ieee, HaDeviceCb cb, void* ctx);
-    // `value_json` is a JSON scalar: 1, 21.5, true, "heat".
+    // `value_json` is a JSON scalar: 1, 21.5, true, "heat" (an object's JSON text as a string). With `key` ""
+    // (<root>/devices/<IEEE>/set) it is a JSON object, ONE set message of its keys (W6-T2).
     bool (*set_attr)(uint64_t ieee, const char* key, const char* value_json);
     // A mains device did not answer its availability ping (zhac_adapter_device_offline). The bridge checks it every
     // second and republishes the device's availability on a mismatch, so a lost DEVICE_SEEN or a publish the broker

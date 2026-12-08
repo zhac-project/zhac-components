@@ -51,7 +51,7 @@ void stub_pool_clear() { s_have_dev = false; }
 void stub_pool_set_protocol(uint8_t proto) { s_dev.protocol = static_cast<NcpProtocol>(proto); }
 bool g_kept = false;
 bool g_keep_result = true;   // device_shadow_keep: false = the shadow table is full
-extern "C" bool zhac_adapter_last_send_kept(void) { return g_kept; }
+int g_status[4] = {-1, -1, -1, -1};
 bool device_shadow_text_put(uint64_t, const char*, const char* text, size_t len, char* slot, bool) {
     if (len >= ZHAC_TEXT_MAX) return false;
     if (len < ATTR_STR_MAX) { std::memcpy(slot, text, len); slot[len] = '\0'; }
@@ -68,6 +68,7 @@ bool device_shadow_keep(uint64_t ieee, const ZclAttribute* a) {
 void stub_reset() {
     g_kept = false;
     g_keep_result = true;
+    for (int& st : g_status) st = -1;
     g_send = StubSend{}; g_shadow = StubShadow{}; g_store = StubStore{};
     g_send_result = true; g_radio_result = true; g_have_backend = false;
     g_colour_light = true; g_state_hex = "#45ff74"; g_state_mode = "xy"; g_state_calls = 0;
@@ -82,32 +83,44 @@ void zigbee_pool_lock()   { g_send.lock_depth++; }
 void zigbee_pool_unlock() { g_send.lock_depth--; }
 ZapDevice* pool_find_by_ieee(uint64_t ieee) { return (s_have_dev && s_dev.ieee_addr == ieee) ? &s_dev : nullptr; }
 
-static bool rec(const char* kind, uint64_t ieee, const char* model, const char* manu,
-                uint16_t nwk, uint8_t ep, const char* key, uint16_t transition_ds) {
-    g_send.calls++;
-    g_send.transition_ds = transition_ds;
-    g_send.locked_during_send = g_send.lock_depth != 0;   // must be false: the lock is released first
-    std::snprintf(g_send.kind, sizeof(g_send.kind), "%s", kind);
-    g_send.ieee = ieee; g_send.nwk = nwk; g_send.ep = ep;
-    std::snprintf(g_send.model, sizeof(g_send.model), "%s", model);
-    std::snprintf(g_send.manu, sizeof(g_send.manu), "%s", manu);
-    std::snprintf(g_send.key, sizeof(g_send.key), "%s", key);
-    return g_send_result;
-}
-extern "C" bool zhac_adapter_send_bool(uint64_t ieee, const char* m, const char* n, uint16_t nwk, uint8_t ep, const char* key, bool v, uint16_t td) {
-    g_send.b = v; return rec("bool", ieee, m, n, nwk, ep, key, td);
-}
-extern "C" bool zhac_adapter_send_uint(uint64_t ieee, const char* m, const char* n, uint16_t nwk, uint8_t ep, const char* key, uint64_t v, uint16_t td) {
-    g_send.u = v; return rec("uint", ieee, m, n, nwk, ep, key, td);
-}
-extern "C" bool zhac_adapter_send_float(uint64_t ieee, const char* m, const char* n, uint16_t nwk, uint8_t ep, const char* key, double v, uint16_t td) {
-    g_send.f = v; return rec("float", ieee, m, n, nwk, ep, key, td);
-}
-extern "C" bool zhac_adapter_send_number(uint64_t ieee, const char* m, const char* n, uint16_t nwk, uint8_t ep, const char* key, double v, uint16_t td) {
-    g_send.f = v; return rec("number", ieee, m, n, nwk, ep, key, td);
-}
-extern "C" bool zhac_adapter_send_string(uint64_t ieee, const char* m, const char* n, uint16_t nwk, uint8_t ep, const char* key, const char* v, uint16_t td) {
-    std::snprintf(g_send.s, sizeof(g_send.s), "%s", v ? v : ""); return rec("string", ieee, m, n, nwk, ep, key, td);
+// The adapter's message: every key recorded in order (g_send keeps the last one, as the one-key tests read it);
+// each key's outcome from g_send_result / g_kept, or g_status[i] when a test sets it (>= 0).
+extern "C" void zhac_adapter_send_message(uint64_t ieee, const char* m, const char* manu, uint16_t nwk, uint8_t ep,
+                                          const zhac_set_item_t* items, size_t n, uint16_t td,
+                                          zhac_set_outcome_t* out) {
+    g_send.messages++;
+    g_send.msg_n = static_cast<int>(n);
+    for (size_t i = 0; i < n; ++i) {
+        const zhac_set_item_t& it = items[i];
+        static const char* const kKind[] = {"bool", "uint", "number", "float", "string"};
+        g_send.calls++;
+        g_send.transition_ds = td;
+        g_send.locked_during_send = g_send.lock_depth != 0;   // must be false: the lock is released first
+        std::snprintf(g_send.kind, sizeof(g_send.kind), "%s", it.kind < 5 ? kKind[it.kind] : "?");
+        g_send.ieee = ieee; g_send.nwk = nwk; g_send.ep = ep;
+        std::snprintf(g_send.model, sizeof(g_send.model), "%s", m);
+        std::snprintf(g_send.manu, sizeof(g_send.manu), "%s", manu);
+        std::snprintf(g_send.key, sizeof(g_send.key), "%s", it.key);
+        if (i < 4) std::snprintf(g_send.keys[i], sizeof(g_send.keys[i]), "%s", it.key);
+        g_send.b = it.b; g_send.u = it.u;
+        g_send.f = it.kind == ZHAC_VAL_INT ? static_cast<double>(it.i) : it.f;
+        std::snprintf(g_send.s, sizeof(g_send.s), "%s", it.kind == ZHAC_VAL_STR && it.s ? it.s : "");
+        out[i].status = static_cast<uint8_t>(i < 4 && g_status[i] >= 0 ? g_status[i]
+                                             : !g_send_result ? ZHAC_SET_FAILED
+                                             : g_kept ? ZHAC_SET_KEPT : ZHAC_SET_SENT);
+        out[i].ct_mireds = -1;
+        // what the adapter says the light got: a moveToColorTemp goes out for the light's white (a key such as
+        // color_temp_startup is a setting, whose frame is no moveToColorTemp)
+        if (std::strcmp(it.key, "color_temp") == 0 || std::strncmp(it.key, "color_temp_l", 12) == 0) {
+            if (it.kind == ZHAC_VAL_STR) {
+                std::snprintf(g_ct_text_asked, sizeof(g_ct_text_asked), "%s", it.s ? it.s : "");
+                out[i].ct_mireds = g_ct_text_sent;
+            } else {
+                g_ct_asked = it.kind == ZHAC_VAL_UINT ? static_cast<double>(it.u) : g_send.f;
+                out[i].ct_mireds = g_ct_sent;
+            }
+        }
+    }
 }
 void device_shadow_update_optimistic(uint64_t ieee, const char* key, uint8_t val_type, int32_t val) {
     if (g_shadow.writes < 4) {
@@ -146,14 +159,6 @@ extern "C" bool zhac_adapter_color_state(uint64_t, const char*, const char*, cha
     std::snprintf(hex, 8, "%s", g_colour_light ? g_state_hex : "");
     *mode = g_colour_light ? g_state_mode : nullptr;
     return g_colour_light;
-}
-extern "C" int32_t zhac_adapter_color_temp_sent(uint64_t, const char*, const char*, double mireds) {
-    g_ct_asked = mireds;
-    return g_ct_sent;
-}
-extern "C" int32_t zhac_adapter_color_temp_text_sent(uint64_t, const char*, const char*, const char* text) {
-    std::snprintf(g_ct_text_asked, sizeof(g_ct_text_asked), "%s", text ? text : "");
-    return g_ct_text_sent;
 }
 extern "C" bool zhac_adapter_key_is_state(uint64_t, const char*, const char*, const char* key) {
     std::snprintf(g_state_key_asked, sizeof(g_state_key_asked), "%s", key ? key : "");

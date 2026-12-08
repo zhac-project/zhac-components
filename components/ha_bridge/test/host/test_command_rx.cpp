@@ -4,6 +4,7 @@
 // ha_bridge_on_mqtt_rx(), cut out of ha_bridge.cpp at build time (CMakeLists.txt): a `/set` command
 // reaches the device whether Home Assistant discovery is on or off (research 2026-11-18 A12).
 // The queue and the root topic are fakes; the topic and value parsing are the real ha_discovery.
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -74,6 +75,12 @@ int main() {
     const std::string over(ZHAC_TEXT_MAX, 'h'), max(ZHAC_TEXT_MAX - 1, 'h');
     expect("a payload of ZHAC_TEXT_MAX bytes is ours but dropped", rx(set, over.c_str()) && g_posted == 0);
     expect("  1023 bytes are taken", rx(set, max.c_str()) && g_posted == 1 && g_value == "\"" + max + "\"");
+    // W6-T2: <root>/devices/<IEEE>/set with an object is ONE set message: the object goes on as it came, no key.
+    const char* dev = "zhac/devices/00158D0007A1B2C3/set";
+    expect("a device set message (object) is queued whole, with no key",
+           rx(dev, " {\"gradient\":[\"#ff0000\"],\"gradient_style\":\"linear\"} ") && g_posted == 1 &&
+               g_key.empty() && g_value == "{\"gradient\":[\"#ff0000\"],\"gradient_style\":\"linear\"}");
+    expect("  anything but an object there is ours but dropped", rx(dev, "ON") && g_posted == 0);
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail;
 }
