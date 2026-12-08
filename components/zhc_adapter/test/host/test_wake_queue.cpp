@@ -285,6 +285,30 @@ static void test_write_rsp_tsn_zero_never_matches() {
     assert(q.pending(kTrv) == 2);
 }
 
+// Write Attributes Undivided (global 0x03; the library sends Aqara WT-A03E temperature_setpoint_hold_duration this
+// way, as z2m): held like a 0x02 write and answered by the same Write Attributes Response (0x04, ZCL 2.5.6.4).
+// zigbee-herdsman gives writeUndiv no `response` and so waits for nothing but a Default Response; the device's 0x04
+// still carries the request's TSN, and that is what the queue matches.
+static const std::uint8_t kUndiv[9] = {0x04, 0x5F, 0x11, 0x00, 0x03, 0x2E, 0x04, 0x21, 0x3C};
+
+static void test_write_undivided() {
+    assert(holdable(0xFCC0, kUndiv, sizeof(kUndiv)));
+    const std::uint8_t plain[7] = {0x00, 0x00, 0x03, 0x00, 0x40, 0x30, 0x01};
+    assert(holdable(0x0201, plain, sizeof(plain)));
+    const std::uint8_t level_stop[3] = {0x01, 0x00, 0x03};
+    assert(!holdable(0x0008, level_stop, sizeof(level_stop)));          // cluster command 0x03 (Stop): never held
+    Queue q;
+    Frame f{};
+    assert(q.hold(kTrv, "temperature_setpoint_hold_duration", false, 1, 0xFCC0, kUndiv, sizeof(kUndiv), 1000, 0x41));
+    const std::uint32_t t = 1000 + kMinGapMs + 1;
+    assert(q.on_wake(kTrv, 0x12EC, t, none) == 1 && q.take_due(t, f));   // sent again when the valve wakes
+    assert(f.len == sizeof(kUndiv) && std::memcmp(f.bytes, kUndiv, sizeof(kUndiv)) == 0 && f.cluster == 0xFCC0);
+    q.note_resend(f, 0x42);
+    assert(!q.on_write_rsp(kTrv, 0xFCC0, 0x43));
+    assert(q.on_write_rsp(kTrv, 0xFCC0, 0x42));                      // its Write Attributes Response clears it
+    assert(q.pending(kTrv) == 0);
+}
+
 int main() {
     test_holdable();
     test_report_of_the_key_confirms();
@@ -305,6 +329,7 @@ int main() {
     test_write_rsp_matches_resend_tsn();
     test_write_rsp_resend_tsn_of_replaced_entry_is_ignored();
     test_write_rsp_tsn_zero_never_matches();
+    test_write_undivided();
     std::printf("wake_queue host tests: ok\n");
     return 0;
 }

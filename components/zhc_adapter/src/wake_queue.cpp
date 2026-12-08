@@ -13,7 +13,7 @@ bool holdable(std::uint16_t cluster, const std::uint8_t* zcl, std::size_t len) {
     if (len < hdr) return false;
     const std::uint8_t cmd = zcl[hdr - 1];
     if (cluster == 0xEF00 && cluster_specific) return cmd == 0x00 || cmd == 0x03 || cmd == 0x04;
-    if (!cluster_specific) return cmd == 0x02;        // Write Attributes
+    if (!cluster_specific) return cmd == 0x02 || cmd == 0x03;   // Write Attributes, and Undivided (Aqara WT-A03E)
     return false;
 }
 
@@ -71,12 +71,13 @@ bool Queue::on_write_rsp(std::uint64_t ieee, std::uint16_t cluster, std::uint8_t
     for (auto& e : slots_) {
         if (!e.used || e.query || e.ieee != ieee || e.cluster != cluster) continue;
         if (e.sent_tsn[0] != tsn && e.sent_tsn[1] != tsn) continue;
-        // The held frame must be a global (frame type 0) Write Attributes (0x02). Same header idiom as holdable():
+        // The held frame must be a global (frame type 0) Write Attributes (0x02) or Write Attributes Undivided
+        // (0x03): the Write Attributes Response answers both (ZCL 2.5.6.4). Same header idiom as holdable():
         // a manufacturer code adds two bytes, so the command id sits at byte 4 instead of byte 2. Its TSN byte is
         // the library's placeholder; the numbers sent are in sent_tsn.
         if (e.len < 3 || (e.bytes[0] & 0x03) != 0x00) continue;
         const std::size_t hdr = (e.bytes[0] & 0x04) ? 5 : 3;
-        if (e.len < hdr || e.bytes[hdr - 1] != 0x02) continue;
+        if (e.len < hdr || (e.bytes[hdr - 1] != 0x02 && e.bytes[hdr - 1] != 0x03)) continue;
         e = Frame{};
         return true;
     }

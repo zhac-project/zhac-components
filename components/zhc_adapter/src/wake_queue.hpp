@@ -48,7 +48,7 @@ struct Frame {
 };
 
 // Safe to send twice: Tuya setData (0x00 / 0x04) and dataQuery (0x03) on
-// 0xEF00, and ZCL global Write Attributes (0x02). Commands such as a toggle
+// 0xEF00, and ZCL global Write Attributes (0x02) and Write Attributes Undivided (0x03). Commands such as a toggle
 // or a scene recall are not held -- a second copy would act twice.
 bool holdable(std::uint16_t cluster, const std::uint8_t* zcl, std::size_t len);
 
@@ -91,7 +91,7 @@ public:
     // The device answered a Write Attributes (a global 0x04 frame from `ieee` on `cluster`, sequence
     // number `tsn`): drop the held write it answers -- whatever the status, the device has heard it and
     // resending a write it refused would not help. Matches the non-query entry whose frame is a global
-    // Write Attributes (0x02) and that was sent with this TSN (hold, note_resend); the frame's own TSN
+    // Write Attributes (0x02 or Undivided 0x03) and that was sent with this TSN (hold, note_resend); the frame's own TSN
     // byte is the library's placeholder and is never compared. TSN 0 matches nothing. Nothing else is
     // dropped. True if one was.
     bool on_write_rsp(std::uint64_t ieee, std::uint16_t cluster, std::uint8_t tsn);

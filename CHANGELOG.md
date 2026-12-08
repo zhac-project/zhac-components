@@ -18,6 +18,7 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 ### Fixed
 
+- **A Write Attributes Undivided to a sleeping device is held for its next wake** (`zhc_adapter` wake queue, SLS W6-T6a fix round 2 review M-2): embedded-zhc now sends the Aqara WT-A03E `temperature_setpoint_hold_duration` as ZCL Write Attributes Undivided (global 0x03), as z2m does. The wake queue held only Write Attributes (0x02), so that write to a valve asleep was sent once and lost. It is now held and resent like 0x02, and its Write Attributes Response (0x04, the reply to both) clears it.
 - **`rule_cron` stack 8 → 10 KB** (`kRuleCron`, round 2026-12-07 C11 fix round 1, W6-T2 ruling): a cron rule's set runs the same chain as a rule on `TaskEventBus` (~6.6 KB deep by `-fstack-usage`, ~1.4 KB left of 8 KB). +2 KB internal RAM on the P4; PSRAM on the S31.
 - **An enum of more than 255 values no longer hangs the exposes list** (`zhc_adapter`): embedded-zhc W6-T1 widened `Expose::enum_count` to 16 bits; the list's 8-bit index would have wrapped forever (FreePad-12K / 20K actions).
 - **A light whose colour memory lives on the hub keeps white after a restart** (W3-T3 concern): the colour temperature a write sent is mirrored from the frame that went out (a moveToColorTemp, whoever made it), so Tuya led_control lights (Lidl light bar, TS0505A_led) get `color_temp` (clamped mireds, also for a text pick such as "warm") and `color_mode` in the shadow, which their converter reads after a hub restart.
