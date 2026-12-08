@@ -30,7 +30,9 @@ esp_err_t nvs_open(const char*, nvs_open_mode_t, nvs_handle_t* out) { *out = 1; 
 esp_err_t nvs_commit(nvs_handle_t) { return ESP_OK; }
 void      nvs_close(nvs_handle_t) {}
 
+bool g_nvs_stub_set_fails = false;   // flash refuses writes (full / worn): tests set it
 esp_err_t nvs_set_blob(nvs_handle_t, const char* key, const void* val, size_t len) {
+    if (g_nvs_stub_set_fails) return ESP_ERR_NVS_NO_FREE_PAGES;
     const uint8_t* p = static_cast<const uint8_t*>(val);
     g_blobs[key] = std::vector<uint8_t>(p, p + len);
     return ESP_OK;

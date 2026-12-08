@@ -996,11 +996,30 @@ bool configure_bind_bridge(std::uint16_t idx, std::uint8_t ep,
                             [&](std::uint8_t e) { return g_cfg_bind(a.ieee, e, cluster); });
 }
 
+// A reportable change is sent in the attribute's own width: one past its largest value would wrap (a meter row's
+// 5 W x acPowerDivisor 10000 = 50000 is negative as an int16; z2m's herdsman refuses it and the configure fails).
+// Clamped to the largest change the type holds -- a threshold no reading crosses less often than z2m intended.
+std::uint32_t clamp_report_change(std::uint8_t type, std::uint32_t change) {
+    std::uint32_t max = 0xFFFFFFFFu;
+    switch (type) {
+        case 0x20: max = 0xFF; break;         // uint8
+        case 0x21: max = 0xFFFF; break;       // uint16
+        case 0x22: max = 0xFFFFFF; break;     // uint24
+        case 0x28: max = 0x7F; break;         // int8
+        case 0x29: max = 0x7FFF; break;       // int16
+        case 0x2A: max = 0x7FFFFF; break;     // int24
+        case 0x2B: max = 0x7FFFFFFF; break;   // int32
+        default: break;                       // wider integers hold any uint32; others carry no change
+    }
+    return change > max ? max : change;
+}
+
 bool configure_report_bridge(std::uint16_t idx, std::uint8_t ep,
                               std::uint16_t cluster, std::uint16_t attr,
                               std::uint8_t type, std::uint16_t mn,
                               std::uint16_t mx, std::uint32_t change,
                               std::uint16_t manu_code) {
+    change = clamp_report_change(type, change);
     const auto a = bridge_addr_for(idx);
     return g_cfg_report && a.ok &&
            on_row_endpoints(a.ieee, ep, cluster, [&](std::uint8_t e) {
@@ -1087,11 +1106,17 @@ struct AttrLock {
     ~AttrLock() { if (ok) xSemaphoreGive(g_attr_mtx); }
 };
 
+std::uint32_t wake_now_ms();   // the wake task's clock (below)
+// A meter whose pairs never reached flash (a restart before the tick, a refused write) reads them again this long
+// after its first lookup found none: its configure is done and persisted, it does not run again (fix round 2, N2).
+constexpr std::uint32_t kAttrRereadMs = 60u * 1000u;
+
 // Under the lock: the device's kept values into the table, once per boot (again after flash could not be read).
 void attr_load_locked(std::uint16_t idx, std::uint64_t ieee) {
     if (!g_kept.needs_load(idx)) return;
     const int n = g_attr_load ? g_attr_load(ieee, g_attr_blob, sizeof(g_attr_blob)) : 0;
     g_kept.loaded(idx, n >= 0, g_attr_blob, n > 0 ? std::min(static_cast<std::size_t>(n), sizeof(g_attr_blob)) : 0);
+    if (n == 0) g_kept.note_missing(idx, wake_now_ms(), kAttrRereadMs);
 }
 
 bool attr_get_bridge(std::uint16_t idx, std::uint8_t ep, std::uint16_t cluster, std::uint16_t attr,
@@ -1121,7 +1146,38 @@ int attr_endpoints_bridge(std::uint16_t idx, std::uint16_t cluster, std::uint8_t
     return a.ok && g_node_endpoints ? g_node_endpoints(a.ieee, cluster, out, cap) : -1;
 }
 
-// On the wake task's tick: one blob write per changed or removed device, outside the lock.
+// A configure Read of a meter's multiplier / divisor (haElectricalMeasurement 0x0200-0x0205, 0x0400-0x0401,
+// 0x0600-0x0605; seMetering 0x0301-0x0302): what the hub reads again for a meter that has none kept.
+bool is_pair_read(const zhc::ConfigStep& s) {
+    if (s.op != zhc::ConfigStepOp::Read || !s.payload || s.payload_len < 2) return false;
+    for (std::uint8_t i = 0; i + 1 < s.payload_len; i += 2) {
+        const auto a = static_cast<std::uint16_t>(s.payload[i] | s.payload[i + 1] << 8);
+        const bool pair = s.cluster_id == 0x0B04 ? (a >= 0x0200 && a <= 0x0205) || a == 0x0400 || a == 0x0401 ||
+                                                       (a >= 0x0600 && a <= 0x0605)
+                                                 : s.cluster_id == 0x0702 && (a == 0x0301 || a == 0x0302);
+        if (!pair) return false;
+    }
+    return true;
+}
+
+// The device's definition when it is a registry one (static: never freed); null for none, the negative-match
+// sentinel or a fallback-built one (an eviction may free those at any time; they read no pairs). Matched by
+// pointer against the registry, never dereferenced before -- once per meter per boot, off the decode path.
+const zhc::PreparedDefinition* registry_def_of(std::uint16_t idx) {
+    const zhc::PreparedDefinition* def = nullptr;
+    {
+        SlotsLock lock;
+        if (idx >= g_slot_count) return nullptr;
+        def = g_slots[idx].cached_def;
+    }
+    if (!def || !g_merged_ready.load()) return nullptr;
+    for (std::size_t i = 0; i < g_merged_count; ++i)
+        if (g_merged[i] == def) return def;
+    return nullptr;
+}
+
+// On the wake task's tick: one blob write per changed or removed device, outside the lock; a refused one is tried
+// again at the next tick (fix round 2, N1). Then, one device a tick, the pair reads of a meter that has none kept.
 void attr_flush() {
     bool full = false;
     for (;;) {
@@ -1135,12 +1191,36 @@ void attr_flush() {
         }
         const auto a = bridge_addr_for(idx);
         if (!a.ok || !g_attr_save) continue;
-        g_attr_save(a.ieee, g_attr_flush_blob, len);
+        if (!g_attr_save(a.ieee, g_attr_flush_blob, len)) {
+            AttrLock l;
+            if (l.ok) g_kept.mark_dirty(idx);
+            ESP_LOGW(TAG, "[attr] 0x%016llx: meter multiplier / divisor not written -- again at the next tick",
+                     static_cast<unsigned long long>(a.ieee));
+            break;   // flash refuses: the rest waits for the next tick too
+        }
         ESP_LOGI(TAG, "[attr] 0x%016llx: meter multiplier / divisor %s (%u values)",
                  static_cast<unsigned long long>(a.ieee), len ? "kept" : "dropped",
                  static_cast<unsigned>(len / zhac_attr::kRecBytes));
     }
     if (full) ESP_LOGW(TAG, "[attr] kept values table full: a meter's multiplier / divisor not kept");
+
+    std::uint16_t idx = 0;
+    bool due = false;
+    {
+        AttrLock l;
+        due = l.ok && g_kept.take_reread(wake_now_ms(), &idx);
+    }
+    const zhc::PreparedDefinition* def = due ? registry_def_of(idx) : nullptr;
+    for (std::uint8_t i = 0; def && def->config_steps && i < def->config_steps_count; ++i) {
+        const zhc::ConfigStep& s = def->config_steps[i];
+        if (!is_pair_read(s)) continue;
+        // As the configure walker sends it: endpoint 0 with kStepFlagEveryEndpoint = every endpoint with the cluster.
+        const std::uint8_t ep = s.endpoint ? s.endpoint : ((s.flags & zhc::kStepFlagEveryEndpoint) ? 0 : 1);
+        (void)configure_read_bridge(idx, ep, s.cluster_id, s.payload, static_cast<std::uint8_t>(s.payload_len / 2),
+                                    s.manu_code);
+        ESP_LOGI(TAG, "[attr] device %u: no meter multiplier / divisor kept -- read again (cluster 0x%04x)",
+                 static_cast<unsigned>(idx), static_cast<unsigned>(s.cluster_id));
+    }
 }
 
 // A removed device's kept values go with it: from RAM now, from flash at the next tick (or now, when the device

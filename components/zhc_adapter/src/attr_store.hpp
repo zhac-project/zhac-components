@@ -51,6 +51,12 @@ public:
             if (r.slot == idx + 1u) r = Rec{};
     }
 
+    bool has(std::uint16_t idx) const {
+        for (const Rec& r : recs_)
+            if (r.slot == idx + 1u) return true;
+        return false;
+    }
+
     // The device's records as its blob, whole records only; the length written.
     std::size_t encode(std::uint16_t idx, std::uint8_t* out, std::size_t cap) const {
         std::size_t n = 0;
@@ -139,6 +145,28 @@ public:
         }
         return false;
     }
+    // The write of take_dirty's blob failed: the device is due again (the next tick tries again).
+    void mark_dirty(std::uint16_t idx) {
+        if (idx < Slots) dirty_[idx] = true;
+    }
+    // The device's first lookup after boot found nothing kept: its values are read again from the device at
+    // `now` + `delay_ms` unless they arrive before (its configure stores them: a join).
+    void note_missing(std::uint16_t idx, std::uint32_t now, std::uint32_t delay_ms) {
+        if (idx >= Slots) return;
+        reread_[idx] = true;
+        reread_at_[idx] = now + delay_ms;
+    }
+    // The next device due for that read, once per note_missing; one that has values by then is dropped.
+    bool take_reread(std::uint32_t now, std::uint16_t* idx) {
+        for (std::size_t i = 0; i < Slots; ++i) {
+            if (!reread_[i] || static_cast<std::int32_t>(now - reread_at_[i]) < 0) continue;
+            reread_[i] = false;
+            if (table_.has(static_cast<std::uint16_t>(i))) continue;
+            *idx = static_cast<std::uint16_t>(i);
+            return true;
+        }
+        return false;
+    }
     // True once, when a value could not be kept (table full) since the last call: the caller logs it.
     bool take_full() {
         const bool f = full_;
@@ -150,6 +178,8 @@ private:
     Table<N> table_;
     bool loaded_[Slots] = {};
     bool dirty_[Slots] = {};
+    bool reread_[Slots] = {};
+    std::uint32_t reread_at_[Slots] = {};
     bool full_ = false;
 };
 

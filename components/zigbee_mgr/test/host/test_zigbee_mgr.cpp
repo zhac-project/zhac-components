@@ -123,6 +123,7 @@ extern zhac_node_endpoints_fn_t g_stub_node_endpoints;
 extern zhac_node_refill_fn_t g_stub_node_refill;
 extern zhac_attr_blob_load_fn_t g_stub_attr_load;
 extern zhac_attr_blob_save_fn_t g_stub_attr_save;
+extern bool g_nvs_stub_set_fails;
 extern std::string g_stub_registered;
 extern "C" void zhc_shadow_bridge_register(void);
 
@@ -1010,13 +1011,18 @@ int main() {
             const uint8_t blob[9] = {1, 0x04, 0x0B, 0x05, 0x06, 10, 0, 0, 0};   // ep 1, 0x0B04, 0x0605 = 10
             uint8_t out[32] = {};
             CHECK(g_stub_attr_load(kMeter, out, sizeof(out)) == 0, "nothing kept yet: empty");
-            g_stub_attr_save(kMeter, blob, sizeof(blob));
+            g_nvs_stub_set_fails = true;   // fix round 2, N1: the adapter tries again only when told it failed
+            CHECK(!g_stub_attr_save(kMeter, blob, sizeof(blob)) && g_stub_attr_load(kMeter, out, sizeof(out)) == 0,
+                  "a write flash refuses reports false");
+            g_nvs_stub_set_fails = false;
+            CHECK(g_stub_attr_save(kMeter, blob, sizeof(blob)), "a write that lands reports true");
             CHECK(g_stub_attr_load(kMeter, out, sizeof(out)) == static_cast<int>(sizeof(blob)) &&
                       memcmp(out, blob, sizeof(blob)) == 0,
                   "the blob comes back after a restart");
             CHECK(g_stub_attr_load(0x2222000000000D03ULL, out, sizeof(out)) == 0, "another device: none");
-            g_stub_attr_save(kMeter, nullptr, 0);
+            CHECK(g_stub_attr_save(kMeter, nullptr, 0), "dropped with the device: true");
             CHECK(g_stub_attr_load(kMeter, out, sizeof(out)) == 0, "dropped with the device");
+            CHECK(g_stub_attr_save(kMeter, nullptr, 0), "dropping what is not there: true (nothing to retry)");
         }
     }
 

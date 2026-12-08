@@ -101,6 +101,7 @@ static std::size_t synth_tuya_exposes(const zhc::PreparedDefinition*, std::uniqu
 #include <algorithm>
 #include <map>
 #include "attr_store.hpp"
+#include "zhc/runtime/attr_store.hpp"   // kStepFlagEveryEndpoint
 #ifndef ESP_LOGI
 #define ESP_LOGI(tag, ...) log_sink(tag, __VA_ARGS__)
 #endif
@@ -125,13 +126,26 @@ static int flash_load(uint64_t ieee, uint8_t* out, size_t cap) {
     std::memcpy(out, it->second.data(), n);
     return static_cast<int>(n);
 }
-static void flash_save(uint64_t ieee, const uint8_t* blob, size_t len) {
+static bool g_flash_fails = false;   // NVS refuses the write (full, worn page)
+static bool flash_save(uint64_t ieee, const uint8_t* blob, size_t len) {
     g_flash_writes++;
+    if (g_flash_fails) return false;
     if (len) g_flash[ieee].assign(blob, blob + len);
     else g_flash.erase(ieee);
+    return true;
 }
 static zhac_attr_blob_load_fn_t g_attr_load = flash_load;
 static zhac_attr_blob_save_fn_t g_attr_save = flash_save;
+// For the pairs' re-read (D2 fix round 2, N2): the meter's registry definition and the configure read hook.
+static const zhc::PreparedDefinition* g_reread_def = nullptr;
+static const zhc::PreparedDefinition* registry_def_of(std::uint16_t) { return g_reread_def; }
+struct ReadSent { std::uint16_t idx; std::uint8_t ep; std::uint16_t cluster; std::uint8_t count; };
+static std::vector<ReadSent> g_reads_sent;
+static bool configure_read_bridge(std::uint16_t idx, std::uint8_t ep, std::uint16_t cluster, const std::uint8_t*,
+                                  std::uint8_t count, std::uint16_t) {
+    g_reads_sent.push_back({idx, ep, cluster, count});
+    return true;
+}
 
 #include "adapter_glue.inc"
 
@@ -228,6 +242,83 @@ static void kept_meter_pairs() {
     expect("endpoints of a cluster for the meter rows", attr_endpoints_bridge(kDev, 0x0402, eps, 4) == 2 && eps[0] == 35);
     g_node_endpoints = nullptr;
     expect("  unknown without descriptors", attr_endpoints_bridge(kDev, 0x0402, eps, 4) == -1);
+
+    // N1: a write NVS refuses stays due and is tried again at the next tick.
+    attr_save_bridge(kDev, 3, 0x0B04, 0x0605, 10);
+    g_flash_fails = true;
+    const int before = g_flash_writes;
+    attr_flush();
+    expect("refused write: tried once", g_flash_writes == before + 1 && g_flash[kIeee].size() == 9 * 9);
+    g_flash_fails = false;
+    attr_flush();
+    expect("  and again at the next tick, then kept", g_flash_writes == before + 2 && g_flash[kIeee].size() == 10 * 9);
+    attr_flush();
+    expect("  then done", g_flash_writes == before + 2);
+}
+
+// N2: a meter whose pairs never reached flash (a restart before the tick, a refused write) reads them again once
+// per boot, a minute after its first value lookup found none kept -- configure DONE is persisted and never re-runs.
+static const std::uint8_t kPairAc[] = {0x05, 0x06, 0x04, 0x06};   // acPowerDivisor, acPowerMultiplier
+static const std::uint8_t kPairSe[] = {0x01, 0x03, 0x02, 0x03};   // multiplier, divisor
+static const std::uint8_t kOnOffStartUp[] = {0x03, 0x40};
+static const zhc::ConfigStep kMeterSteps[] = {
+    {zhc::ConfigStepOp::Read, 0, 0x0B04, 0, zhc::kStepFlagEveryEndpoint, kPairAc, sizeof(kPairAc), 0, 0},
+    {zhc::ConfigStepOp::Read, 1, 0x0006, 0, 0, kOnOffStartUp, sizeof(kOnOffStartUp), 0, 0},   // not a pair
+    {zhc::ConfigStepOp::Read, 5, 0x0702, 0, 0, kPairSe, sizeof(kPairSe), 0, 0},
+};
+static void meter_pairs_read_again() {
+    constexpr std::uint16_t kDev = 4;
+    zhc::PreparedDefinition meter{};
+    meter.config_steps = kMeterSteps;
+    meter.config_steps_count = sizeof(kMeterSteps) / sizeof(kMeterSteps[0]);
+    g_reread_def = &meter;
+    g_flash.clear();
+    g_kept = zhac_attr::Kept<64, 8>{};
+    g_reads_sent.clear();
+    std::uint32_t v = 0;
+    g_now = 1000;
+    attr_get_bridge(kDev, 1, 0x0B04, 0x0605, &v);   // after a boot: the first meter frame, nothing kept
+    g_now = 1000 + 30000;
+    attr_flush();
+    expect("pairs missing: not re-read before a minute", g_reads_sent.empty());
+    g_now = 1000 + 60000;
+    attr_flush();
+    expect("  then re-read once: its pair Read steps, as configure sends them",
+           g_reads_sent.size() == 2 && g_reads_sent[0].ep == 0 && g_reads_sent[0].cluster == 0x0B04 &&
+               g_reads_sent[0].count == 2 && g_reads_sent[1].ep == 5 && g_reads_sent[1].cluster == 0x0702);
+    g_now += 120000;
+    attr_flush();
+    expect("  once per boot", g_reads_sent.size() == 2);
+
+    // A device whose configure stores its pairs within the minute (a join) is not read again.
+    g_reads_sent.clear();
+    g_now = 500000;
+    attr_get_bridge(5, 1, 0x0B04, 0x0605, &v);
+    attr_save_bridge(5, 1, 0x0B04, 0x0605, 10);
+    g_now += 61000;
+    attr_flush();
+    expect("pairs kept meanwhile: no re-read", g_reads_sent.empty());
+
+    // A definition with no pair reads (a pinned or plain meter) reads nothing.
+    g_reread_def = nullptr;
+    g_now = 900000;
+    attr_get_bridge(6, 1, 0x0B04, 0x0605, &v);
+    g_now += 61000;
+    attr_flush();
+    expect("no meter definition: nothing read", g_reads_sent.empty());
+}
+
+// N4: a scaled reportable change wider than the attribute (5 W x divisor 10000 = 50000 in an int16) is clamped
+// to the type's largest change instead of wrapping negative.
+static void report_change_clamped() {
+    expect("int16 activePower 50000 -> 32767", clamp_report_change(0x29, 50000) == 32767);
+    expect("uint16 rmsVoltage 5 x 20000 -> 65535", clamp_report_change(0x21, 100000) == 65535);
+    expect("int8 powerFactor 1000 -> 127", clamp_report_change(0x28, 1000) == 127);
+    expect("uint8 300 -> 255", clamp_report_change(0x20, 300) == 255);
+    expect("int24 / uint24", clamp_report_change(0x2A, 0x1000000) == 0x7FFFFF && clamp_report_change(0x22, 0x1000000) == 0xFFFFFF);
+    expect("in range: as is", clamp_report_change(0x29, 50) == 50 && clamp_report_change(0x21, 65535) == 65535);
+    expect("uint48 energy fits", clamp_report_change(0x25, 360000) == 360000);
+    expect("discrete types untouched", clamp_report_change(0x10, 1) == 1 && clamp_report_change(0x30, 7) == 7);
 }
 
 // A mains device, quiet long enough to be pinged; the clock at its ping.
@@ -250,6 +341,9 @@ static std::size_t offline_after_wait(std::uint32_t ping_at) {
 int main() {
     g_seen_cb = seen;
     kept_meter_pairs();
+    meter_pairs_read_again();
+    report_change_clamped();
+    g_now = 0;
 
     // Review P3 #1: the bridge hands a report's keys to the shadow in one call at the report's end.
     g_shadow_update = shadow_bridge;

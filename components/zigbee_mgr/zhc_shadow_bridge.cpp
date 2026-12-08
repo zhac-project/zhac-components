@@ -390,7 +390,7 @@ int zhc_attr_blob_load(uint64_t ieee, uint8_t* out, size_t cap) {
     return static_cast<int>(n);
 }
 
-void zhc_attr_blob_save(uint64_t ieee, const uint8_t* blob, size_t len) {
+bool zhc_attr_blob_save(uint64_t ieee, const uint8_t* blob, size_t len) {
     nvs_handle_t h;
     esp_err_t e = nvs_open_from_partition(zap_store_data_part(), zap_nvs::ZHC_ATTR, NVS_READWRITE, &h);
     if (e == ESP_OK) {
@@ -400,9 +400,10 @@ void zhc_attr_blob_save(uint64_t ieee, const uint8_t* blob, size_t len) {
         if (e == ESP_OK) e = nvs_commit(h);
         nvs_close(h);
     }
-    if (e != ESP_OK && !(len == 0 && e == ESP_ERR_NVS_NOT_FOUND))
-        ESP_LOGW(TAG, "0x%016llx: meter multiplier / divisor not %s (%s)", static_cast<unsigned long long>(ieee),
-                 len ? "kept" : "dropped", esp_err_to_name(e));
+    if (e == ESP_OK || (len == 0 && e == ESP_ERR_NVS_NOT_FOUND)) return true;   // nothing there to drop: done
+    ESP_LOGW(TAG, "0x%016llx: meter multiplier / divisor not %s (%s)", static_cast<unsigned long long>(ieee),
+             len ? "kept" : "dropped", esp_err_to_name(e));
+    return false;
 }
 
 }  // namespace

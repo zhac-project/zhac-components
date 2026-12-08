@@ -246,10 +246,11 @@ void zhac_adapter_register_state_text(zhac_state_text_fn_t fn);
 // multiplier / divisor pairs, which z2m keeps in its database), as one blob per device the platform keeps in flash.
 // load: the device's blob into out[0..cap), its length; 0 when none is kept, -1 when flash could not be read (asked
 // again later). Called on the decode path the first time after boot a device's values are needed (a flash read).
-// save: replace it; len 0 = drop it. Called on the adapter's wake task, once per device whose values changed (at
-// its configure) or that was removed -- never on the decode path.
+// save: replace it; len 0 = drop it; false when flash refused it (the adapter tries again at its next tick).
+// Called on the adapter's wake task, once per device whose values changed (at its configure) or that was removed
+// -- never on the decode path.
 typedef int (*zhac_attr_blob_load_fn_t)(uint64_t ieee, uint8_t* out, size_t cap);
-typedef void (*zhac_attr_blob_save_fn_t)(uint64_t ieee, const uint8_t* blob, size_t len);
+typedef bool (*zhac_attr_blob_save_fn_t)(uint64_t ieee, const uint8_t* blob, size_t len);
 void zhac_adapter_register_attr_blob(zhac_attr_blob_load_fn_t load, zhac_attr_blob_save_fn_t save);
 
 // ── Configure hooks ──────────────────────────────────────────────────

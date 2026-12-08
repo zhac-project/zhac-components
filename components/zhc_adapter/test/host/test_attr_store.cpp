@@ -96,8 +96,35 @@ static void test_kept_writes_once_per_device() {
     assert(!k.get(1, 1, 0x0B04, 0x0605, &v));
 }
 
+// D2 fix round 2. N1: a refused write leaves the device due. N2: a device whose first lookup found nothing kept is
+// read again once, after the delay, unless its values arrived meanwhile.
+static void test_kept_retry_and_reread() {
+    Kept<16, 4> k;
+    std::uint8_t blob[64];
+    std::uint16_t idx = 0;
+    std::size_t len = 0;
+    k.loaded(1, true, nullptr, 0);
+    k.put(1, 1, 0x0B04, 0x0605, 10);
+    assert(k.take_dirty(&idx, blob, sizeof blob, &len) && idx == 1);
+    k.mark_dirty(1);                                            // the write was refused
+    assert(k.take_dirty(&idx, blob, sizeof blob, &len) && idx == 1 && len == kRecBytes);
+    assert(!k.take_dirty(&idx, blob, sizeof blob, &len));
+
+    k.note_missing(2, 1000, 60000);
+    assert(!k.take_reread(1000 + 59999, &idx));                 // not yet
+    assert(k.take_reread(1000 + 60000, &idx) && idx == 2);      // due, nothing kept: read again
+    assert(!k.take_reread(1000 + 999999, &idx));                // once
+    k.note_missing(3, 0, 60000);
+    k.loaded(3, true, nullptr, 0);
+    k.put(3, 1, 0x0702, 0x0302, 1000);                          // configure stored the pair meanwhile
+    assert(!k.take_reread(60000, &idx));
+    k.note_missing(0, 0xFFFFF000u, 60000);                      // the clock wraps
+    assert(!k.take_reread(0xFFFFF000u + 100, &idx) && k.take_reread(0xFFFFF000u + 60000, &idx) && idx == 0);
+}
+
 int main() {
     test_get_put();
+    test_kept_retry_and_reread();
     test_kept_writes_once_per_device();
     test_restart_reads_the_blob_back();
     test_encode_whole_records_only();
