@@ -1885,7 +1885,7 @@ int main() {
         ShadowAttr o{};
         CHECK(device_shadow_get_attr(K, "sensor_mode", &o) && strcmp(o.str_val, "contact") == 0,
               "  kept past the throttle window and the filter list");
-        CHECK(!device_shadow_keep(K, &a) && zcl == 1, "the same value again: nothing, no event (no loop)");
+        CHECK(device_shadow_keep(K, &a) && zcl == 1, "the same value again: held (true), no event (no loop)");
         zcl_attr_set_str(&a, "sensor_mode", "window");
         CHECK(device_shadow_keep(K, &a) && zcl == 2, "another value: kept and published");
         // C10 phase B: a kept value persists like a reported one (the entry is marked dirty) ...
@@ -1900,6 +1900,16 @@ int main() {
         device_shadow_flush_now();
         CHECK(read_attr_blob(U, "sensor_mode", &p), "  and saved");
         device_shadow_remove(U);
+        // A full table: false (the set reports it), nothing published (C10 phase B fix round 1, M9).
+        for (uint64_t f = 0; f < ZAP_MAX_DEVICES; ++f) {
+            ZclAttribute w{};
+            zcl_attr_set_int(&w, "battery", 50, VAL_INT);
+            device_shadow_process_ieee(0x7000000ULL + f, &w, 1);
+        }
+        const int before = zcl;
+        CHECK(!device_shadow_keep(0x0BADULL, &a) && zcl == before && !device_shadow_get_attr(0x0BADULL, "sensor_mode", &o),
+              "a full table: false, nothing kept or published");
+        for (uint64_t f = 0; f < ZAP_MAX_DEVICES; ++f) device_shadow_remove(0x7000000ULL + f);
         event_bus_unsubscribe(hz);
         event_bus_unsubscribe(ho);
         device_shadow_remove(K);

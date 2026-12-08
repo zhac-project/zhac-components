@@ -400,6 +400,12 @@ int main() {
         arm(); g_kept = true; v = device_cmd_bool(true);
         CHECK(device_cmd_set_attr(IEEE, 0, "state", &v) == DEVCMD_OK && g_shadow.kept_vt == VAL_BOOL && g_shadow.kept_val == 1,
               "kept bool -> confirmed VAL_BOOL");
+        // C10 phase B fix round 1 (M9): a value the shadow could not keep (its table full) is an error, not OK.
+        arm(); g_kept = true; g_keep_result = false; v = device_cmd_str("two");
+        CHECK(device_cmd_set_attr(IEEE, 0, "sensor_mode", &v) == DEVCMD_NOT_KEPT &&
+                  std::strcmp(device_cmd_result_str(DEVCMD_NOT_KEPT), "failed") != 0,
+              "kept value the shadow could not store -> DEVCMD_NOT_KEPT");
+        g_keep_result = true;
         arm(); v = device_cmd_int(1);
         CHECK(device_cmd_set_attr(IEEE, 0, "linkage", &v) == DEVCMD_OK && g_shadow.kept == 0 && g_shadow.writes == 1,
               "a write with a frame stays optimistic");

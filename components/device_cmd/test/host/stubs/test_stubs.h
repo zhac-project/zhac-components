@@ -27,6 +27,7 @@ struct StubStore {
     int changed_calls = 0; uint64_t changed_ieee = 0;
     int leave_events = 0; uint64_t leave_event_ieee = 0;
 };
+extern bool g_keep_result;   // what device_shadow_keep answers (true by default; false = table full)
 extern bool g_kept;   // what zhac_adapter_last_send_kept answers (false by default)
 extern StubSend g_send; extern StubShadow g_shadow; extern StubStore g_store;
 extern bool g_send_result; extern bool g_radio_result; extern bool g_have_backend;

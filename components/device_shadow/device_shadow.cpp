@@ -1658,7 +1658,7 @@ bool device_shadow_keep(uint64_t ieee, const ZclAttribute* a) {
     xSemaphoreGive(s_mutex);
     if (staged) publish_staged(EventType::ZCL_ATTR);
     xSemaphoreGive(s_emit_mutex);
-    return staged;
+    return e != nullptr;   // held: kept now, or already (C10 phase B fix round 1, M9: false = table full)
 }
 
 // The string twin of the above: same lock order (s_emit_mutex outermost, held

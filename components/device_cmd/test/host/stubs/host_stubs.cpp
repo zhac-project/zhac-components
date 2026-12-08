@@ -50,6 +50,7 @@ void stub_pool_set(uint64_t ieee, uint16_t nwk, uint8_t ep0, const char* model, 
 void stub_pool_clear() { s_have_dev = false; }
 void stub_pool_set_protocol(uint8_t proto) { s_dev.protocol = static_cast<NcpProtocol>(proto); }
 bool g_kept = false;
+bool g_keep_result = true;   // device_shadow_keep: false = the shadow table is full
 extern "C" bool zhac_adapter_last_send_kept(void) { return g_kept; }
 bool device_shadow_text_put(uint64_t, const char*, const char* text, size_t len, char* slot, bool) {
     if (len >= ZHAC_TEXT_MAX) return false;
@@ -62,10 +63,11 @@ bool device_shadow_keep(uint64_t ieee, const ZclAttribute* a) {
     std::snprintf(g_shadow.kept_key, sizeof(g_shadow.kept_key), "%s", a->key);
     if (a->val_type == VAL_STR) std::snprintf(g_shadow.kept_str, sizeof(g_shadow.kept_str), "%s", a->str_val);
     else g_shadow.kept_val = a->int_val;
-    return true;
+    return g_keep_result;
 }
 void stub_reset() {
     g_kept = false;
+    g_keep_result = true;
     g_send = StubSend{}; g_shadow = StubShadow{}; g_store = StubStore{};
     g_send_result = true; g_radio_result = true; g_have_backend = false;
     g_colour_light = true; g_state_hex = "#45ff74"; g_state_mode = "xy"; g_state_calls = 0;

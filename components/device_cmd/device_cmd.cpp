@@ -27,6 +27,7 @@ const char* device_cmd_result_str(DevCmdResult r) {
         case DEVCMD_TIMER_ORDER:  return "Turn-off time is before turn-on time";
         case DEVCMD_TIMER_FULL:   return "Too many timers";
         case DEVCMD_TOO_LONG:     return "text value too long (max 1023 bytes)";
+        case DEVCMD_NOT_KEPT:     return "the hub could not keep the value (device table full)";
     }
     return "failed";
 }
@@ -112,7 +113,8 @@ thread_local uint8_t t_hop = 0;
 
 // A state-only write as a confirmed state change: bool, integer ("state" as a bool), decimal x100, or text (a long
 // one through the long-text table). device_shadow_keep: past the pipeline, nothing when the value is already held.
-void keep_value(uint64_t ieee, const char* key, const DevCmdValue* v) {
+// False when the shadow could not keep it (its table full, or the long-text table): the set reports DEVCMD_NOT_KEPT.
+bool keep_value(uint64_t ieee, const char* key, const DevCmdValue* v) {
     ZclAttribute a{};
     switch (v->kind) {
         case DEVCMD_BOOL:  zcl_attr_set_int(&a, key, v->b ? 1 : 0, VAL_BOOL); break;
@@ -122,11 +124,11 @@ void keep_value(uint64_t ieee, const char* key, const DevCmdValue* v) {
         case DEVCMD_FLOAT: zcl_attr_set_int(&a, key, static_cast<int32_t>(std::lround(v->f * 100.0)), VAL_FLOAT); break;
         case DEVCMD_STR:
             zcl_attr_set_str(&a, key, "");
-            if (!device_shadow_text_put(ieee, key, v->s, std::strlen(v->s), a.str_val)) return;
+            if (!device_shadow_text_put(ieee, key, v->s, std::strlen(v->s), a.str_val)) return false;
             break;
     }
     a.hop = t_hop;
-    device_shadow_keep(ieee, &a);
+    return device_shadow_keep(ieee, &a);
 }
 }  // namespace
 
@@ -211,10 +213,7 @@ DevCmdResult device_cmd_set_attr_ex(uint64_t ieee, uint8_t ep, const char* key, 
 
     // A state-only write (the converter kept the value, nothing went on air): final, not optimistic -- a confirmed
     // state change, the way a device report goes, so rules and Lua see it (C10 fix round 1, M1).
-    if (zhac_adapter_last_send_kept()) {
-        keep_value(ieee_cp, key, v);
-        return DEVCMD_OK;
-    }
+    if (zhac_adapter_last_send_kept()) return keep_value(ieee_cp, key, v) ? DEVCMD_OK : DEVCMD_NOT_KEPT;
 
     // A move or step is a command, not a state: no shadow attribute is made
     // for it (brightness_step still shifts the brightness it leads to).

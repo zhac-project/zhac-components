@@ -169,8 +169,9 @@ void device_shadow_update_optimistic(uint64_t ieee, const char* key,
 // Lua see it) with a->hop, the rule hops behind it, past the pipeline's filter,
 // throttle and debounce (nothing will report it again). Nothing at all when the
 // shadow already holds that value, so a rule that writes what triggered it stops
-// there (false then). Like a report it persists (the entry is marked dirty) and a
-// device with no entry yet gets one; false only when the table is full (C10 phase B).
+// there. Like a report it persists (the entry is marked dirty) and a device with no
+// entry yet gets one. True when the shadow holds the value (kept now or already);
+// false only when the table is full (C10 phase B fix round 1).
 bool device_shadow_keep(uint64_t ieee, const ZclAttribute* a);
 
 // The string twin of device_shadow_update_optimistic (a colour "#rrggbb", a
