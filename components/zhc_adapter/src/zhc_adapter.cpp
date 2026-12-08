@@ -2657,7 +2657,7 @@ extern "C" void zhac_adapter_send_message(uint64_t ieee, const char* model_id, c
                                           const zhac_set_item_t* items, size_t n,
                                           uint16_t transition_ds, zhac_set_outcome_t* out) {
     if (!out) return;
-    for (size_t i = 0; i < n && i < ZHAC_SET_MAX_KEYS; ++i) out[i] = zhac_set_outcome_t{ZHAC_SET_FAILED, -1};
+    for (size_t i = 0; i < n && i < ZHAC_SET_MAX_KEYS; ++i) out[i] = zhac_set_outcome_t{ZHAC_SET_FAILED, -1, -1};
     if (!model_id || !items || n == 0 || n > ZHAC_SET_MAX_KEYS) return;
 
     // Reuse the per-ieee cached def that try_decode maintains (def 6)
@@ -2744,7 +2744,7 @@ extern "C" void zhac_adapter_send_message(uint64_t ieee, const char* model_id, c
         },
         // kTzColorTemp and its variants, and Tuya's led_control: the same conversion made the frame.
         [](const zhc::PreparedDefinition& d, const zhc::Value& v) { return zhc::generic::color_temp_to_send(d, v); });
-    for (size_t i = 0; i < n; ++i) out[i] = zhac_set_outcome_t{static_cast<uint8_t>(res[i].status), res[i].ct_mireds};
+    for (size_t i = 0; i < n; ++i) out[i] = zhac_set_outcome_t{static_cast<uint8_t>(res[i].status), res[i].ct_mireds, res[i].level};
 }
 
 extern "C" void zhac_adapter_register_send(zhac_af_send_fn_t fn) {

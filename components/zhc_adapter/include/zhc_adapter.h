@@ -510,6 +510,10 @@ typedef struct {
     // resolved, clamped to the light's range). -1 otherwise. device_cmd mirrors it, so the shadow holds what the
     // light got, and the kept mode survives a hub restart.
     int32_t ct_mireds;
+    // A brightness / brightness_percent that went in ONE frame with state ON (z2m light_onoff_brightness): the level
+    // the light was sent and z2m publishes as `brightness` (0 -> 1, 255 -> 254, a percent mapped to 0-254). -1
+    // otherwise. device_cmd mirrors it under `brightness` (with the key's endpoint suffix) in place of the value.
+    int32_t level;
 } zhac_set_outcome_t;
 // out[0..n) gets each key's outcome. n 0 or above ZHAC_SET_MAX_KEYS: all failed, nothing sent.
 void zhac_adapter_send_message(uint64_t ieee,

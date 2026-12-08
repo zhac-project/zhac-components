@@ -692,6 +692,26 @@ int main() {
         CHECK(device_cmd_set_many(IEEE, 0, off, 2, -1, r) == DEVCMD_OK && r[1] == DEVCMD_OK &&
                   g_shadow.writes == 0 && g_shadow.text_writes == 1 && std::strcmp(g_shadow.text_key, "state") == 0,
               "set_many: an ignored brightness is OK and mirrors nothing");
+        // Phase C (library review I1/I2): a level sent with state ON in one frame mirrors the level z2m publishes
+        // (0 -> 1, 255 -> 254, brightness_percent mapped to 0-254), under `brightness`.
+        arm();
+        g_status[0] = ZHAC_SET_SENT; g_status[1] = ZHAC_SET_CARRIED; g_level[1] = 254;
+        const DevCmdKeyValue on255[] = {{"state", device_cmd_str("ON")}, {"brightness", device_cmd_int(255)}};
+        CHECK(device_cmd_set_many(IEEE, 0, on255, 2, -1, r) == DEVCMD_OK && g_shadow.writes == 1 &&
+                  std::strcmp(g_shadow.log_key[0], "brightness") == 0 && g_shadow.log_val[0] == 254,
+              "set_many: ON + brightness 255 mirrors 254, the level sent");
+        arm();
+        g_status[0] = ZHAC_SET_SENT; g_status[1] = ZHAC_SET_CARRIED; g_level[1] = 128;
+        const DevCmdKeyValue pct[] = {{"state_l2", device_cmd_str("ON")}, {"brightness_percent_l2", device_cmd_int(50)}};
+        CHECK(device_cmd_set_many(IEEE, 0, pct, 2, -1, r) == DEVCMD_OK && g_shadow.writes == 1 &&
+                  std::strcmp(g_shadow.log_key[0], "brightness_l2") == 0 && g_shadow.log_val[0] == 128,
+              "set_many: ON + brightness_percent 50 mirrors brightness 128 (not brightness_percent 50)");
+        arm();
+        g_status[0] = ZHAC_SET_SENT; g_status[1] = ZHAC_SET_CARRIED;
+        const DevCmdKeyValue plain[] = {{"state", device_cmd_str("ON")}, {"brightness", device_cmd_int(90)}};
+        CHECK(device_cmd_set_many(IEEE, 0, plain, 2, -1, r) == DEVCMD_OK && g_shadow.writes == 1 &&
+                  std::strcmp(g_shadow.log_key[0], "brightness") == 0 && g_shadow.log_val[0] == 90,
+              "set_many: no level from the adapter -> the value as given");
         arm();
         g_status[0] = ZHAC_SET_NO_MEMORY;
         CHECK(device_cmd_set_many(IEEE, 0, off, 1, -1, r) == DEVCMD_NO_MEMORY && g_shadow.text_writes == 0 &&

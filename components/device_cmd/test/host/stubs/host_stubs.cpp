@@ -52,6 +52,7 @@ void stub_pool_set_protocol(uint8_t proto) { s_dev.protocol = static_cast<NcpPro
 bool g_kept = false;
 bool g_keep_result = true;   // device_shadow_keep: false = the shadow table is full
 int g_status[4] = {-1, -1, -1, -1};
+int32_t g_level[4] = {-1, -1, -1, -1};
 bool device_shadow_text_put(uint64_t, const char*, const char* text, size_t len, char* slot, bool) {
     if (len >= ZHAC_TEXT_MAX) return false;
     if (len < ATTR_STR_MAX) { std::memcpy(slot, text, len); slot[len] = '\0'; }
@@ -69,6 +70,7 @@ void stub_reset() {
     g_kept = false;
     g_keep_result = true;
     for (int& st : g_status) st = -1;
+    for (int32_t& l : g_level) l = -1;
     g_send = StubSend{}; g_shadow = StubShadow{}; g_store = StubStore{};
     g_send_result = true; g_radio_result = true; g_have_backend = false;
     g_colour_light = true; g_state_hex = "#45ff74"; g_state_mode = "xy"; g_state_calls = 0;
@@ -109,6 +111,7 @@ extern "C" void zhac_adapter_send_message(uint64_t ieee, const char* m, const ch
                                              : !g_send_result ? ZHAC_SET_FAILED
                                              : g_kept ? ZHAC_SET_KEPT : ZHAC_SET_SENT);
         out[i].ct_mireds = -1;
+        out[i].level = i < 4 ? g_level[i] : -1;
         // what the adapter says the light got: a moveToColorTemp goes out for the light's white (a key such as
         // color_temp_startup is a setting, whose frame is no moveToColorTemp)
         if (std::strcmp(it.key, "color_temp") == 0 || std::strncmp(it.key, "color_temp_l", 12) == 0) {

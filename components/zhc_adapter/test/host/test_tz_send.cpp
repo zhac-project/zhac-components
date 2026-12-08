@@ -86,7 +86,24 @@ constexpr zhc::TzConverter kState{"state", "genOnOff", 0x0006, 0, &tz_plain, nul
 constexpr zhc::TzConverter kLevel{"level", "genLevelCtrl", 0x0008, 0, &tz_plain, nullptr};
 constexpr zhc::TzConverter kCtKey{"color_temp", "lightingColorCtrl", 0x0300, 0, &tz_ct, nullptr};
 constexpr zhc::TzConverter kCtBri{"brightness", "lightingColorCtrl", 0x0300, 0, &tz_ct, nullptr};
-const zhc::TzConverter* const kTz[] = {&kGradient, &kStyle, &kEffect, &kKept, &kState, &kLevel, &kCtKey, &kCtBri};
+constexpr zhc::TzConverter kPct{"brightness_percent", "genLevelCtrl", 0x0008, 0, &tz_plain, nullptr};
+const zhc::TzConverter* const kTz[] = {&kGradient, &kStyle, &kEffect, &kKept, &kState, &kLevel, &kCtKey, &kCtBri, &kPct};
+// A generic light as the library's W6-T2 phase B writers: state takes brightness / brightness_percent and brightness
+// takes state, into one moveToLevelWithOnOff (0x04) on ON, an Off (0x00) on OFF; brightness alone is
+// moveToLevelWithOnOff. brightness_percent has no writer of its own (state's frame carries it).
+bool tz_light(std::string_view key, const zhc::Value& in, const zhc::TzConverter&, const zhc::PreparedDefinition&,
+              zhc::RuntimeContext& ctx, std::span<std::uint8_t> out, std::size_t& n) {
+    const zhc::Value* st = key == "state" ? &in : zhc::tz_take(ctx, "state");
+    const zhc::Value* lvl = key != "state" ? &in : zhc::tz_take(ctx, "brightness");
+    if (!lvl) lvl = zhc::tz_take(ctx, "brightness_percent");
+    if (!st) return frame(out, n, 0x04, static_cast<std::uint8_t>(lvl->u));
+    const bool on = st->type == zhc::ValueType::StringRef && (st->str[1] | 0x20) == 'n';
+    if (lvl && on) return frame(out, n, 0x04, static_cast<std::uint8_t>(lvl->u));
+    return frame(out, n, on ? 0x01 : 0x00);
+}
+constexpr zhc::TzConverter kLightState{"state", "genOnOff", 0x0006, 0, &tz_light, nullptr};
+constexpr zhc::TzConverter kLightBri{"brightness", "genLevelCtrl", 0x0008, 0, &tz_light, nullptr};
+const zhc::TzConverter* const kLightTz[] = {&kLightState, &kLightBri};
 constexpr zhc::EndpointLabel kMap[] = {{"l1", 11}, {"l2", 12}};
 zhc::PreparedDefinition make_def() {
     zhc::PreparedDefinition d{};
@@ -95,6 +112,14 @@ zhc::PreparedDefinition make_def() {
     return d;
 }
 const zhc::PreparedDefinition kDef = make_def();
+zhc::PreparedDefinition make_light() {
+    zhc::PreparedDefinition d{};
+    d.to_zigbee = kLightTz;
+    d.to_zigbee_count = sizeof(kLightTz) / sizeof(kLightTz[0]);
+    return d;
+}
+const zhc::PreparedDefinition kLight = make_light();
+const zhc::PreparedDefinition* g_def = &kDef;   // the definition run() dispatches to
 
 struct Sent { std::size_t i; std::uint8_t ep; std::uint16_t cluster; std::uint8_t cmd; std::size_t size; bool main; std::uint8_t a; };
 std::vector<Sent> g_sent;
@@ -115,7 +140,7 @@ void run(const Item* items, std::size_t n, Outcome* out) {
         [](zhc::RuntimeContext& ctx) { ctx.device_index = 7; },
         [](const zhc::PreparedDefinition*& def, std::string_view k, const zhc::Value& v, zhc::RuntimeContext& ctx,
            std::span<std::uint8_t> f) {
-            const zhc::PreparedDefinition& d = def ? *def : kDef;
+            const zhc::PreparedDefinition& d = def ? *def : *g_def;
             const auto r = zhc::dispatch_to_zigbee(d, k, v, ctx, f);
             if (r.ok && !def) def = &d;
             return r;
@@ -230,8 +255,13 @@ int main() {
                out[0].status == Status::Carried && out[1].status == Status::Sent && out[0].ct_mireds == 1300);
         const Item pct[] = {{"color_temp", u(300)}, {"brightness_percent", u(40)}, {"state", s("ON")}};
         run(pct, 3, out);
-        expect("brightness_percent and state lead too (state, brightness_percent, then color_temp)",
-               g_sent.size() >= 2 && g_sent[0].i == 2 && g_sent.back().i != 2);
+        expect("brightness_percent and state lead too (in message order, then color_temp's three frames)",
+               g_sent.size() == 5 && g_sent[0].i == 1 && g_sent[0].cmd == 0x00 && g_sent[0].a == 40 && g_sent[1].i == 2 &&
+                   g_sent[2].i == 0 && g_sent[3].i == 0 && g_sent[3].cmd == 0x0A && g_sent[4].i == 0);
+        const Item pct_only[] = {{"color_temp", u(300)}, {"brightness_percent", u(40)}};
+        run(pct_only, 2, out);
+        expect("brightness_percent leads color_temp without a state", g_sent.size() == 4 && g_sent[0].i == 1 &&
+                                                                       g_sent[1].i == 0 && g_sent[2].cmd == 0x0A);
     }
     {   // Fix round 1 I2 (interim, until the library's state converter takes brightness as z2m's
         // light_onoff_brightness does): OFF + brightness is Off and nothing else -- never a level command that would
@@ -244,6 +274,51 @@ int main() {
         const Item other_ep[] = {{"brightness_l2", u(128)}, {"state_l1", s("OFF")}};
         run(other_ep, 2, out);
         expect("  a brightness for another endpoint still goes", g_sent.size() == 2);
+    }
+    {   // Phase C (library review I1/I2): a level the state's ON frame carried is reported as z2m publishes it
+        // (light_onoff_brightness: 0 -> 1, 255 -> 254, brightness_percent mapped 0-100 -> 0-255 rounded, then 255 ->
+        // 254), whichever of the two keys' converters made the frame; anything else reports no level.
+        g_def = &kLight;
+        struct C { const char* key; std::uint64_t v; std::int32_t level; };
+        bool all = true;
+        for (const C& c : {C{"brightness", 100, 100}, C{"brightness", 0, 1}, C{"brightness", 255, 254},
+                           C{"brightness_percent", 50, 128}, C{"brightness_percent", 0, 1}, C{"brightness_percent", 100, 254},
+                           C{"brightness_percent", 1, 3}}) {
+            const Item m[] = {{c.key, u(c.v)}, {"state", s("on")}};
+            run(m, 2, out);
+            const bool ok = g_sent.size() == 1 && out[0].status != Status::Failed && out[1].status != Status::Failed &&
+                            out[0].level == c.level && out[1].level == -1;
+            if (!ok) std::printf("  %s %u: level %d\n", c.key, unsigned(c.v), int(out[0].level));
+            all = all && ok;
+        }
+        expect("ON + level in one frame: the level z2m publishes (0 -> 1, 255 -> 254, percent mapped)", all);
+        const Item ep2[] = {{"brightness_l2", u(255)}, {"state_l2", s("ON")}};
+        run(ep2, 2, out);
+        expect("  per endpoint too (brightness_l2 with state_l2)", g_sent.size() == 1 && out[0].level == 254);
+        const Item state_first[] = {{"state", s("ON")}, {"brightness_percent", u(50)}};
+        run(state_first, 2, out);
+        expect("  a brightness_percent with no writer of its own, carried by state's frame: carried, level 128",
+               g_sent.size() == 1 && out[1].status == Status::Carried && out[1].level == 128);
+        const Item pct_first[] = {{"brightness_percent", u(50)}, {"state", s("ON")}};
+        run(pct_first, 2, out);
+        expect("  ... also when it comes first (its own lookup failed, the later frame carried it)",
+               g_sent.size() == 1 && out[0].status == Status::Carried && out[0].level == 128);
+        const Item other_ep[] = {{"brightness_l2", u(255)}, {"state_l1", s("ON")}};
+        run(other_ep, 2, out);
+        expect("  a brightness for another endpoint: its own frame, the value as given",
+               g_sent.size() == 2 && out[0].status == Status::Sent && out[0].level == -1);
+        const Item alone[] = {{"brightness", u(255)}};
+        run(alone, 1, out);
+        expect("  brightness alone: no level", out[0].status == Status::Sent && out[0].level == -1);
+        const Item off[] = {{"state", s("OFF")}, {"brightness", u(255)}};
+        run(off, 2, out);
+        expect("  OFF + brightness: Off only, the brightness void, no level",
+               g_sent.size() == 1 && g_sent[0].cmd == 0x00 && out[1].status == Status::Ignored && out[1].level == -1);
+        g_def = &kDef;
+        const Item apart[] = {{"brightness", u(255)}, {"state", s("ON")}};
+        run(apart, 2, out);
+        expect("  a light whose state takes no level (each key its own frame): the values as given",
+               g_sent.size() == 2 && out[0].status == Status::Sent && out[0].level == -1);
     }
     {   // Fix round 1 (review M3): the main frame refused -> no after-frames (they would act on a failed command).
         g_main_fails = true;

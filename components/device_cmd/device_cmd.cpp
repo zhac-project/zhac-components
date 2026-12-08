@@ -187,6 +187,16 @@ zhac_set_item_t item_of(const char* key, const DevCmdValue* v) {
     return it;
 }
 
+// A brightness / brightness_percent that went in one frame with state ON: the level the light was sent, as z2m
+// publishes it (light_onoff_brightness: `brightness`, 0 -> 1, 255 -> 254, a percent mapped), under `brightness` with
+// the key's endpoint suffix -- never the percent, never the value as asked.
+void mirror_level(uint64_t ieee, const char* key, int32_t level) {
+    const char* sfx = std::strncmp(key, "brightness_percent", 18) == 0 ? key + 18 : key + 10;
+    char k[ATTR_KEY_MAX];
+    std::snprintf(k, sizeof(k), "brightness%s", sfx);
+    device_shadow_update_optimistic(ieee, k, VAL_INT, level);
+}
+
 // After a key's frame went out (its own, or a sibling's that carried it): the shadow's optimistic value.
 // `ct_sent`: the mireds a colour-temperature command left with (the adapter's outcome), -1 for none.
 void mirror_sent(uint64_t ieee, const char* model, const char* manu, const char* key, const DevCmdValue* v,
@@ -334,7 +344,8 @@ DevCmdResult device_cmd_set_many(uint64_t ieee, uint8_t ep, const DevCmdKeyValue
                 switch (msg->outc[k].status) {
                     case ZHAC_SET_SENT:
                     case ZHAC_SET_CARRIED:   // went out with a sibling's frame: mirrored as sent
-                        mirror_sent(ieee_cp, model_cp, manu_cp, kv[i].key, &kv[i].v, msg->outc[k].ct_mireds);
+                        if (msg->outc[k].level >= 0) mirror_level(ieee_cp, kv[i].key, msg->outc[k].level);
+                        else mirror_sent(ieee_cp, model_cp, manu_cp, kv[i].key, &kv[i].v, msg->outc[k].ct_mireds);
                         res[i] = DEVCMD_OK;
                         break;
                     // A state-only write (the converter kept the value, nothing went on air): final, not

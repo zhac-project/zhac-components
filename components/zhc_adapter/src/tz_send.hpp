@@ -4,7 +4,8 @@
 // One set message (several keys of one device) through the definition's converters, as embedded-zhc's sender
 // contract asks (zhc/runtime/dispatch.hpp, dispatch_to_zigbee; round 2026-12-07 W6):
 //   * keys in z2m's order (publish.ts: `state`, `brightness`, `brightness_percent` first, last when state is
-//     "OFF"; an OFF voids a brightness on its endpoint, z2m's light_onoff_brightness), grouped by the
+//     "OFF"; an OFF voids a brightness on its endpoint, z2m's light_onoff_brightness; a level sent in one frame with
+//     an ON is reported as z2m publishes it, Outcome::level), grouped by the
 //     endpoint the write goes to; a converter sees its group's keys (endpoint suffix removed) in ctx.tz_message
 //     and may carry siblings in its own frame (tz_take): a key an earlier frame carried sends nothing itself and
 //     counts as carried by that frame (sent, kept or failed with it);
@@ -17,6 +18,7 @@
 #pragma once
 
 #include <cctype>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -46,12 +48,41 @@ struct Item {
 struct Outcome {
     Status       status = Status::Failed;
     std::int32_t ct_mireds = -1;   // a moveToColorTemp went out for this key: the mireds the light holds now
+    std::int32_t level = -1;       // a brightness / brightness_percent sent in one frame with state ON: the level z2m
+                                   // publishes as `brightness` (on_level); -1: mirror the value
 };
 
 // "off" in any case, as z2m compares message.state.toLowerCase().
 inline bool is_off(const zhc::Value& v) {
     const char* s = v.type == zhc::ValueType::StringRef ? v.str : nullptr;
     return s && (s[0] | 0x20) == 'o' && (s[1] | 0x20) == 'f' && (s[2] | 0x20) == 'f' && s[3] == '\0';
+}
+// "on" in any case, likewise.
+inline bool is_on(const zhc::Value& v) {
+    const char* s = v.type == zhc::ValueType::StringRef ? v.str : nullptr;
+    return s && (s[0] | 0x20) == 'o' && (s[1] | 0x20) == 'n' && s[2] == '\0';
+}
+inline bool level_key(const char* k) {
+    return std::strcmp(k, "brightness") == 0 || std::strcmp(k, "brightness_percent") == 0;
+}
+// The level z2m publishes as `brightness` for a brightness / brightness_percent that went in ONE frame with state ON
+// (light_onoff_brightness, the library's generic writers since W6-T2 phase B): a percent mapped 0-100 -> 0-255
+// (mapNumberRange, rounded), then 255 -> 254, 0 -> 1. -1: no number the converter would take.
+inline std::int32_t on_level(const char* key, const zhc::Value& v) {
+    double x;
+    switch (v.type) {
+        case zhc::ValueType::Uint:  x = static_cast<double>(v.u); break;
+        case zhc::ValueType::Int:   x = static_cast<double>(v.i); break;
+        case zhc::ValueType::Float: x = static_cast<double>(v.f); break;
+        default: return -1;
+    }
+    if (std::strcmp(key, "brightness_percent") == 0) {
+        if (!(x >= 0 && x <= 100)) return -1;
+        x = x * 255.0 / 100.0;
+    }
+    if (!(x >= 0 && x <= 255)) return -1;
+    const long l = std::lround(x);
+    return l == 255 ? 254 : l == 0 ? 1 : static_cast<std::int32_t>(l);
 }
 // z2m's lead keys (publish.ts sorts every set message by them).
 inline bool lead_key(const char* k) {
@@ -231,9 +262,20 @@ void send_message(const Item* items, std::size_t n, Outcome* out, Route&& route,
             const std::size_t bit = w->slot[b] - g;
             if (bit >= 32 || !(r.consumed & (std::uint32_t{1} << bit))) continue;
             if (std::strcmp(w->keys[b], "color_temp") == 0) ct_item = b;
-            if (w->done[b]) continue;   // already sent on its own (an earlier key): stays as it went
+            // Already sent on its own (an earlier key): stays as it went. One that failed earlier is carried now
+            // (brightness_percent before state: no writer of its own, state's frame takes it, as z2m's
+            // light_onoff_brightness answers for either key).
+            if (w->done[b] && out[b].status != Status::Failed) continue;
             w->done[b] = true;
             out[b].status = r.status == Status::Sent ? Status::Carried : r.status;
+            // State ON and a level in one frame (z2m light_onoff_brightness): the level is reported as the light got
+            // it, whichever key's converter made the frame (phase C, library review I1/I2).
+            if (r.status != Status::Sent) continue;
+            const bool lb = level_key(w->keys[b]) && std::strcmp(w->keys[i], "state") == 0;
+            const bool li = level_key(w->keys[i]) && std::strcmp(w->keys[b], "state") == 0;
+            if (!lb && !li) continue;
+            const std::size_t lv = lb ? b : i;
+            if (is_on(items[lb ? i : b].value)) out[lv].level = on_level(w->keys[lv], items[lv].value);
         }
         if (r.made_ct && ct_item < n) out[ct_item].ct_mireds = ct(*r.def, items[ct_item].value);
     }

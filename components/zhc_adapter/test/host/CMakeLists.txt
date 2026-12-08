@@ -164,4 +164,12 @@ if(ZHAC_ADAPTER_REGISTRY_TEST)
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../zap_common/include)
     target_link_libraries(led_control_send_host_test PRIVATE zhc_definitions)
     add_test(NAME led_control_send COMMAND led_control_send_host_test)
+    # State + brightness to real lights through tz_send (W6-T2 phase C): the library takes the sibling, the hub voids
+    # nothing (z2m light_onoff_brightness; a Tuya datapoint dimmer sends both datapoints).
+    add_executable(light_onoff_send_host_test test_light_onoff_send.cpp)
+    target_include_directories(light_onoff_send_host_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../zap_common/include)
+    target_link_libraries(light_onoff_send_host_test PRIVATE zhc_definitions)
+    add_test(NAME light_onoff_send COMMAND light_onoff_send_host_test)
 endif()

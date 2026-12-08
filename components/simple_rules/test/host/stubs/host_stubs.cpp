@@ -419,6 +419,7 @@ extern "C" void zhac_adapter_send_message(uint64_t, const char*, const char*, ui
         }
         out[i].status = static_cast<uint8_t>(!s_send_result ? ZHAC_SET_FAILED : take_kept() ? ZHAC_SET_KEPT : ZHAC_SET_SENT);
         out[i].ct_mireds = -1;
+        out[i].level = -1;
     }
 }
 
