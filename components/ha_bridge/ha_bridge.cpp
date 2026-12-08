@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cctype>
 #include <cstring>
+#include <strings.h>   // strncasecmp
 #include <new>
 
 #include "ArduinoJson.h"
@@ -677,14 +678,18 @@ bool ha_bridge_on_mqtt_rx(const char* topic, int topic_len, const char* data, in
         size_t n = len;
         while (n && isspace(static_cast<unsigned char>(p[0]))) { p++; n--; }
         while (n && isspace(static_cast<unsigned char>(p[n - 1]))) n--;
-        if (n < 2 || p[0] != '{' || p[n - 1] != '}') {
+        // z2m maps a plain state word to {"state": word} (fix round 1, review M6).
+        static constexpr const char* kWords[] = {"on", "off", "toggle", "open", "close", "stop", "lock", "unlock"};
+        bool word = false;
+        for (const char* w : kWords) word = word || (strlen(w) == n && strncasecmp(p, w, n) == 0);
+        if (!word && (n < 2 || p[0] != '{' || p[n - 1] != '}')) {
             ESP_LOGW(TAG, "device set message dropped: not a JSON object");
             return true;
         }
-        char* obj = static_cast<char*>(ext_alloc(n + 1));
+        char* obj = static_cast<char*>(ext_alloc(n + 13));   // {"state":"…"} around a word
         if (!obj) return true;
-        memcpy(obj, p, n);
-        obj[n] = '\0';
+        if (word) snprintf(obj, n + 13, "{\"state\":\"%.*s\"}", static_cast<int>(n), p);
+        else { memcpy(obj, p, n); obj[n] = '\0'; }
         if (!post(Op::Command, ieee, key, obj)) ESP_LOGW(TAG, "command queue full, dropped a set message");
         heap_caps_free(obj);
         return true;

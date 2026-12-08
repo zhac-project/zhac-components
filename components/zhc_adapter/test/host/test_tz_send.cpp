@@ -65,11 +65,16 @@ bool tz_plain(std::string_view key, const zhc::Value& in, const zhc::TzConverter
     if (in.type != zhc::ValueType::Uint && in.type != zhc::ValueType::StringRef) return false;
     return frame(out, n, key == "state" ? 0x01 : 0x00, in.type == zhc::ValueType::Uint ? static_cast<std::uint8_t>(in.u) : 0);
 }
-// moveToColorTemp; brightness with color_temp in the message makes the colour-temperature frame (led_control).
+// moveToColorTemp; brightness with color_temp in the message makes the colour-temperature frame (led_control:
+// RGB-mode switch 0xF0 before it, moveToLevel after it).
 bool tz_ct(std::string_view key, const zhc::Value& in, const zhc::TzConverter&, const zhc::PreparedDefinition&,
            zhc::RuntimeContext& ctx, std::span<std::uint8_t> out, std::size_t& n) {
     const zhc::Value* ct = key == "color_temp" ? &in : zhc::tz_take(ctx, "color_temp");
     if (!ct) return frame(out, n, 0x00, static_cast<std::uint8_t>(in.u));   // moveToLevel
+    if (ctx.tz_frame == 1) return frame(out, n, 0xF0);
+    if (ctx.tz_frame == 2) { ctx.tz_cluster_override = 0x0008; return frame(out, n, 0x00, key == "brightness" ? static_cast<std::uint8_t>(in.u) : 0x55); }
+    ctx.tz_frames_before = 1;
+    ctx.tz_frames_after  = 1;
     return frame(out, n, 0x0A, static_cast<std::uint8_t>(ct->type == zhc::ValueType::Uint ? ct->u : 0));
 }
 
@@ -91,9 +96,10 @@ zhc::PreparedDefinition make_def() {
 }
 const zhc::PreparedDefinition kDef = make_def();
 
-struct Sent { std::size_t i; std::uint8_t ep; std::uint16_t cluster; std::uint8_t cmd; std::size_t size; bool main; };
+struct Sent { std::size_t i; std::uint8_t ep; std::uint16_t cluster; std::uint8_t cmd; std::size_t size; bool main; std::uint8_t a; };
 std::vector<Sent> g_sent;
 bool g_send_ok = true;
+bool g_main_fails = false;   // the radio refuses main frames only
 
 void run(const Item* items, std::size_t n, Outcome* out) {
     g_sent.clear();
@@ -115,8 +121,9 @@ void run(const Item* items, std::size_t n, Outcome* out) {
             return r;
         },
         [](std::size_t i, std::uint8_t ep, const zhc::TzDispatchResult& r, std::uint8_t* f, bool main) {
-            g_sent.push_back({i, ep, r.cluster_id, r.frame_size ? f[2] : std::uint8_t{0}, r.frame_size, main});
-            return g_send_ok;
+            g_sent.push_back({i, ep, r.cluster_id, r.frame_size ? f[2] : std::uint8_t{0}, r.frame_size, main,
+                              r.frame_size > 3 ? f[3] : std::uint8_t{0}});
+            return g_send_ok && !(main && g_main_fails);
         },
         [](const zhc::PreparedDefinition&, const zhc::Value& v) -> std::int32_t {
             return v.type == zhc::ValueType::Uint ? static_cast<std::int32_t>(v.u) + 1000 : -1;
@@ -203,12 +210,48 @@ int main() {
         expect("color_temp alone: mirrored through the hook", out[0].ct_mireds == 1250);
         const Item both[] = {{"brightness", u(200)}, {"color_temp", u(300)}};
         run(both, 2, out);
-        expect("brightness carrying color_temp: one moveToColorTemp", g_sent.size() == 1 && g_sent[0].cmd == 0x0A);
+        expect("brightness carrying color_temp: one frame set (mode, moveToColorTemp, moveToLevel)",
+               g_sent.size() == 3 && g_sent[1].cmd == 0x0A && g_sent[1].main);
         expect("color_temp gets the mireds, brightness none",
                out[1].ct_mireds == 1300 && out[0].ct_mireds == -1 && out[1].status == Status::Carried);
         const Item bri[] = {{"brightness", u(200)}};
         run(bri, 1, out);
         expect("brightness alone (moveToLevel): no colour temperature", out[0].ct_mireds == -1);
+    }
+    {   // Fix round 1 I1: z2m's lead keys are state, brightness, brightness_percent (publish.ts). {color_temp,
+        // brightness} on a led_control light: brightness first, ONE converter call carries color_temp -- z2m's three
+        // frames (RGB-mode switch, moveToColorTemp, moveToLevel at the message's brightness), not six.
+        const Item m[] = {{"color_temp", u(300)}, {"brightness", u(100)}};
+        run(m, 2, out);
+        expect("color_temp before brightness: brightness leads, three frames in z2m's order",
+               g_sent.size() == 3 && g_sent[0].i == 1 && g_sent[0].cmd == 0xF0 && g_sent[1].cmd == 0x0A &&
+                   g_sent[2].cmd == 0x00 && g_sent[2].cluster == 0x0008 && g_sent[2].a == 100);
+        expect("  color_temp carried by brightness's frame, mireds mirrored",
+               out[0].status == Status::Carried && out[1].status == Status::Sent && out[0].ct_mireds == 1300);
+        const Item pct[] = {{"color_temp", u(300)}, {"brightness_percent", u(40)}, {"state", s("ON")}};
+        run(pct, 3, out);
+        expect("brightness_percent and state lead too (state, brightness_percent, then color_temp)",
+               g_sent.size() >= 2 && g_sent[0].i == 2 && g_sent.back().i != 2);
+    }
+    {   // Fix round 1 I2 (interim, until the library's state converter takes brightness as z2m's
+        // light_onoff_brightness does): OFF + brightness is Off and nothing else -- never a level command that would
+        // switch the light on first.
+        const Item m[] = {{"brightness", u(128)}, {"state", s("OFF")}};
+        run(m, 2, out);
+        expect("OFF + brightness: only the Off frame", g_sent.size() == 1 && g_sent[0].i == 1 && g_sent[0].cmd == 0x01);
+        expect("  brightness has no effect of its own (as z2m: not sent, not mirrored)",
+               out[1].status == Status::Sent && out[0].status == Status::Ignored);
+        const Item other_ep[] = {{"brightness_l2", u(128)}, {"state_l1", s("OFF")}};
+        run(other_ep, 2, out);
+        expect("  a brightness for another endpoint still goes", g_sent.size() == 2);
+    }
+    {   // Fix round 1 (review M3): the main frame refused -> no after-frames (they would act on a failed command).
+        g_main_fails = true;
+        const Item m[] = {{"effect", s("stop_effect")}};
+        run(m, 1, out);
+        g_main_fails = false;
+        expect("main frame refused: the before-frame went, no after-frame",
+               g_sent.size() == 2 && g_sent[0].cmd == 0x41 && g_sent[1].cmd == 0x40 && out[0].status == Status::Failed);
     }
     {   // Too many keys: nothing sent.
         const std::vector<Item> m(zhac_tz::kMaxKeys + 1, Item{"level", u(1)});

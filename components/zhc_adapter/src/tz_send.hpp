@@ -3,7 +3,8 @@
 //
 // One set message (several keys of one device) through the definition's converters, as embedded-zhc's sender
 // contract asks (zhc/runtime/dispatch.hpp, dispatch_to_zigbee; round 2026-12-07 W6):
-//   * keys in z2m's order (publish.ts: `state` and `color_mode` first, last when state is "OFF"), grouped by the
+//   * keys in z2m's order (publish.ts: `state`, `brightness`, `brightness_percent` first, last when state is
+//     "OFF"; an OFF voids a brightness on its endpoint, z2m's light_onoff_brightness), grouped by the
 //     endpoint the write goes to; a converter sees its group's keys (endpoint suffix removed) in ctx.tz_message
 //     and may carry siblings in its own frame (tz_take): a key an earlier frame carried sends nothing itself and
 //     counts as carried by that frame (sent, kept or failed with it);
@@ -33,7 +34,9 @@ namespace zhac_tz {
 constexpr std::size_t kMaxKeys  = 16;   // keys one message may carry (ZHAC_SET_MAX_KEYS)
 constexpr std::size_t kFrameMax = 64;   // one encoded frame
 
-enum class Status : std::uint8_t { Failed = 0, Sent, Kept, Carried };
+// Ignored: taken by another key's command and of no effect of its own (z2m: brightness in an OFF message), nothing
+// sent, nothing to mirror. NoMemory: the message's work memory could not be had, nothing sent.
+enum class Status : std::uint8_t { Failed = 0, Sent, Kept, Carried, Ignored, NoMemory };
 
 struct Item {
     const char* key = nullptr;      // as the caller named it, endpoint suffix included
@@ -45,24 +48,28 @@ struct Outcome {
     std::int32_t ct_mireds = -1;   // a moveToColorTemp went out for this key: the mireds the light holds now
 };
 
-// z2m sorts a message before it walks it: `state` / `color_mode` first, or last when state is "off" (so a light
-// takes its brightness before it goes off). Stable otherwise. Fills order[0..n).
+// "off" in any case, as z2m compares message.state.toLowerCase().
+inline bool is_off(const zhc::Value& v) {
+    const char* s = v.type == zhc::ValueType::StringRef ? v.str : nullptr;
+    return s && (s[0] | 0x20) == 'o' && (s[1] | 0x20) == 'f' && (s[2] | 0x20) == 'f' && s[3] == '\0';
+}
+// z2m's lead keys (publish.ts sorts every set message by them).
+inline bool lead_key(const char* k) {
+    return k && (std::strcmp(k, "state") == 0 || std::strcmp(k, "brightness") == 0 ||
+                 std::strcmp(k, "brightness_percent") == 0);
+}
+
+// z2m sorts a message before it walks it: `state`, `brightness`, `brightness_percent` first, or last when state is
+// "off". Stable otherwise. Fills order[0..n).
 inline void z2m_order(const Item* items, std::size_t n, std::uint8_t* order) {
     bool off = false;
-    for (std::size_t i = 0; i < n; ++i) {
-        if (!items[i].key || std::strcmp(items[i].key, "state") != 0) continue;
-        const zhc::Value& v = items[i].value;
-        if (v.type == zhc::ValueType::StringRef && v.str) {
-            const char* s = v.str;
-            off = (s[0] | 0x20) == 'o' && (s[1] | 0x20) == 'f' && (s[2] | 0x20) == 'f' && s[3] == '\0';
-        }
-    }
-    auto lead = [](const char* k) { return k && (std::strcmp(k, "state") == 0 || std::strcmp(k, "color_mode") == 0); };
+    for (std::size_t i = 0; i < n; ++i)
+        if (items[i].key && std::strcmp(items[i].key, "state") == 0) off = is_off(items[i].value);
     std::size_t at = 0;
     for (int pass = 0; pass < 2; ++pass) {
         const bool want_lead = (pass == 0) != off;
         for (std::size_t i = 0; i < n; ++i)
-            if (lead(items[i].key) == want_lead) order[at++] = static_cast<std::uint8_t>(i);
+            if (lead_key(items[i].key) == want_lead) order[at++] = static_cast<std::uint8_t>(i);
     }
 }
 
@@ -84,15 +91,64 @@ inline bool is_move_to_color_temp(const zhc::TzDispatchResult& r, const std::uin
 //            main: the key's main frame (frame_size 0 = kept, nothing on air; wake hold, read-back); else an extra
 //            frame, best effort
 //   ct(const zhc::PreparedDefinition&, const zhc::Value&) -> std::int32_t   mireds a colour-temperature value sends
-// out[0..n) gets each key's outcome. More than kMaxKeys keys: all Failed, nothing sent.
+// out[0..n) gets each key's outcome. More than kMaxKeys keys: all Failed, nothing sent. A message of one key needs no
+// work memory; a longer one whose work memory cannot be had: all NoMemory, nothing sent.
 template <class Route, class Prep, class Dispatch, class Send, class Ct>
 void send_message(const Item* items, std::size_t n, Outcome* out, Route&& route, Prep&& prep, Dispatch&& dispatch,
                   Send&& send, Ct&& ct) {
     for (std::size_t i = 0; i < n; ++i) out[i] = Outcome{};
     if (n == 0 || n > kMaxKeys) return;
+    for (std::size_t i = 0; i < n; ++i)
+        if (!items[i].key) return;
 
-    // The message's keys as the converters see them, grouped by endpoint. One heap block for a message of several
-    // keys (~1.4 KB on 32-bit, never on the caller's stack); a single key needs none (no siblings to offer).
+    // One key's frames: the main one and the extra ones its converter asks for, before it and -- only when the main
+    // frame went, they act on it -- after it. `msg` / `msg_n`: its endpoint's keys for the converter (none for a
+    // message of one).
+    struct Sent { Status status; std::uint32_t consumed; bool made_ct; const zhc::PreparedDefinition* def; };
+    auto send_key = [&](std::size_t i, std::string_view key, std::uint8_t ep0, const zhc::KeyValue* msg,
+                        std::uint8_t msg_n) -> Sent {
+        zhc::RuntimeContext ctx{};
+        prep(ctx);
+        ctx.tz_endpoint      = ep0;
+        ctx.tz_message       = msg;
+        ctx.tz_message_count = msg_n;
+        std::uint8_t main[kFrameMax] = {};
+        const zhc::PreparedDefinition* def = nullptr;
+        ctx.tz_frame = 0;
+        const zhc::TzDispatchResult r = dispatch(def, key, items[i].value, ctx, std::span<std::uint8_t>(main, sizeof(main)));
+        if (!r.ok || !def) return Sent{Status::Failed, 0, false, nullptr};
+        // A write z2m makes on a fixed endpoint goes there whatever the key named (the converter's endpoint).
+        const std::uint8_t ep = r.endpoint ? r.endpoint : ep0;
+        const std::uint8_t total = static_cast<std::uint8_t>(r.frames_before + r.frames_after);
+        auto extra = [&](std::uint8_t f) {
+            std::uint8_t frame[kFrameMax] = {};
+            ctx.tz_frame = f;
+            const zhc::TzDispatchResult e = dispatch(def, key, items[i].value, ctx, std::span<std::uint8_t>(frame, sizeof(frame)));
+            if (e.ok && e.frame_size) (void)send(i, ep, e, frame, false);
+        };
+        const bool kept = r.frame_size == 0;
+        if (!kept) for (std::uint8_t f = 1; f <= r.frames_before; ++f) extra(f);
+        const bool ok = send(i, ep, r, main, true);
+        if (!kept && ok) for (std::uint8_t f = r.frames_before + 1; f <= total; ++f) extra(f);
+        return Sent{!ok ? Status::Failed : kept ? Status::Kept : Status::Sent, r.consumed,
+                    ok && !kept && is_move_to_color_temp(r, main), def};
+    };
+
+    if (n == 1) {   // a message of one: no sibling list, no work memory
+        std::string_view k(items[0].key);
+        const std::uint8_t ep = route(k);
+        if (k.empty() || k.size() >= ATTR_KEY_MAX) return;   // Failed
+        char key[ATTR_KEY_MAX];
+        std::memcpy(key, k.data(), k.size());
+        key[k.size()] = '\0';
+        const Sent r = send_key(0, std::string_view(key, k.size()), ep, nullptr, 0);
+        out[0].status = r.status;
+        if (r.made_ct && std::strncmp(key, "color_temp", 10) == 0) out[0].ct_mireds = ct(*r.def, items[0].value);
+        return;
+    }
+
+    // The message's keys as the converters see them, grouped by endpoint: one heap block (~1.4 KB on 32-bit), never
+    // on the caller's stack.
     struct Work {
         std::uint8_t  order[kMaxKeys];
         std::uint8_t  ep[kMaxKeys];
@@ -100,22 +156,37 @@ void send_message(const Item* items, std::size_t n, Outcome* out, Route&& route,
         std::uint8_t  slot[kMaxKeys];       // item -> its place in msg
         std::uint8_t  group[kMaxKeys];      // msg place of the item's group's first key
         std::uint8_t  group_n[kMaxKeys];    // keys in that group
+        std::uint8_t  off_by[kMaxKeys];     // 1 + the OFF state whose message makes this brightness void; 0 none
         bool          done[kMaxKeys];
         char          keys[kMaxKeys][ATTR_KEY_MAX];
         alignas(zhc::KeyValue) unsigned char msg_mem[kMaxKeys * sizeof(zhc::KeyValue)];   // zhc::Value has no default
         zhc::KeyValue* msg() { return reinterpret_cast<zhc::KeyValue*>(msg_mem); }
     };
     std::unique_ptr<Work> w(new (std::nothrow) Work{});
-    if (!w) return;
+    if (!w) {
+        for (std::size_t i = 0; i < n; ++i) out[i].status = Status::NoMemory;
+        return;
+    }
     z2m_order(items, n, w->order);
     for (std::size_t i = 0; i < n; ++i) {
-        if (!items[i].key) return;
         std::string_view k(items[i].key);
         w->ep[i] = route(k);
         if (k.empty() || k.size() >= ATTR_KEY_MAX) { w->done[i] = true; continue; }   // Failed
         std::memcpy(w->keys[i], k.data(), k.size());
         w->keys[i][k.size()] = '\0';
         w->len[i] = static_cast<std::uint8_t>(k.size());
+    }
+    // OFF + brightness on one endpoint is Off and nothing else (z2m light_onoff_brightness turns off and ignores the
+    // level). Interim, until the library's state converter carries brightness / brightness_percent itself (W6-T2 fix
+    // round 1 I2): a level command first would switch the light on before it goes off.
+    for (std::size_t s = 0; s < n; ++s) {
+        if (w->len[s] == 0 || std::strcmp(w->keys[s], "state") != 0 || !is_off(items[s].value)) continue;
+        for (std::size_t b = 0; b < n; ++b) {
+            if (b == s || w->done[b] || w->ep[b] != w->ep[s]) continue;
+            if (std::strcmp(w->keys[b], "brightness") != 0 && std::strcmp(w->keys[b], "brightness_percent") != 0) continue;
+            w->done[b] = true;
+            w->off_by[b] = static_cast<std::uint8_t>(s + 1);
+        }
     }
     // Groups in order of first appearance, keys in message order inside each.
     std::size_t placed = 0;
@@ -146,50 +217,31 @@ void send_message(const Item* items, std::size_t n, Outcome* out, Route&& route,
         const std::size_t i = w->order[a];
         if (w->done[i]) continue;
         w->done[i] = true;
-        const std::string_view key(w->keys[i], w->len[i]);
-        zhc::RuntimeContext ctx{};
-        prep(ctx);
-        ctx.tz_endpoint = w->ep[i];
-        if (n > 1) {
-            ctx.tz_message       = &w->msg()[w->group[i]];
-            ctx.tz_message_count = w->group_n[i];
-        }
-        std::uint8_t main[kFrameMax] = {};
-        const zhc::PreparedDefinition* def = nullptr;
-        ctx.tz_frame = 0;
-        const zhc::TzDispatchResult r = dispatch(def, key, items[i].value, ctx, std::span<std::uint8_t>(main, sizeof(main)));
-        if (!r.ok || !def) continue;   // Failed
-        // A write z2m makes on a fixed endpoint goes there whatever the key named (the converter's endpoint).
-        const std::uint8_t ep = r.endpoint ? r.endpoint : w->ep[i];
-        const std::uint8_t total = static_cast<std::uint8_t>(r.frames_before + r.frames_after);
-        auto extra = [&](std::uint8_t f) {
-            std::uint8_t frame[kFrameMax] = {};
-            ctx.tz_frame = f;
-            const zhc::TzDispatchResult e = dispatch(def, key, items[i].value, ctx, std::span<std::uint8_t>(frame, sizeof(frame)));
-            if (e.ok && e.frame_size) (void)send(i, ep, e, frame, false);
-        };
-        const bool kept = r.frame_size == 0;
-        if (!kept) for (std::uint8_t f = 1; f <= r.frames_before && f <= total; ++f) extra(f);
-        const bool ok = send(i, ep, r, main, true);
-        if (!kept) for (std::uint8_t f = r.frames_before + 1; f <= total; ++f) extra(f);
-        const Status st = !ok ? Status::Failed : kept ? Status::Kept : Status::Sent;
-        out[i].status = st;
+        const Sent r = send_key(i, std::string_view(w->keys[i], w->len[i]), w->ep[i], &w->msg()[w->group[i]],
+                                w->group_n[i]);
+        out[i].status = r.status;
+        if (r.status == Status::Failed && !r.def) continue;   // no converter: it carried nothing
 
         // The siblings this frame carried: not sent on their own, and they share its fate.
         const std::size_t g = w->group[i];
         std::size_t ct_item = n;   // the key whose value set the colour temperature
         if (std::strncmp(w->keys[i], "color_temp", 10) == 0) ct_item = i;
         for (std::size_t b = 0; b < n; ++b) {
-            if (b == i || w->ep[b] != w->ep[i] || w->len[b] == 0) continue;
+            if (b == i || w->ep[b] != w->ep[i] || w->len[b] == 0 || w->off_by[b]) continue;
             const std::size_t bit = w->slot[b] - g;
             if (bit >= 32 || !(r.consumed & (std::uint32_t{1} << bit))) continue;
             if (std::strcmp(w->keys[b], "color_temp") == 0) ct_item = b;
             if (w->done[b]) continue;   // already sent on its own (an earlier key): stays as it went
             w->done[b] = true;
-            out[b].status = st == Status::Sent ? Status::Carried : st;
+            out[b].status = r.status == Status::Sent ? Status::Carried : r.status;
         }
-        if (ok && !kept && ct_item < n && is_move_to_color_temp(r, main))
-            out[ct_item].ct_mireds = ct(*def, items[ct_item].value);
+        if (r.made_ct && ct_item < n) out[ct_item].ct_mireds = ct(*r.def, items[ct_item].value);
+    }
+    // A brightness an OFF voided: no effect of its own when the Off went (or was kept), else the Off's failure.
+    for (std::size_t b = 0; b < n; ++b) {
+        if (!w->off_by[b]) continue;
+        const Status st = out[w->off_by[b] - 1].status;
+        out[b].status = (st == Status::Sent || st == Status::Kept || st == Status::Carried) ? Status::Ignored : st;
     }
 }
 

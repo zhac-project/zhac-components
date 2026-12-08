@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <strings.h>
 #include <string>
 
 #include "ha_discovery.h"
@@ -80,7 +81,11 @@ int main() {
     expect("a device set message (object) is queued whole, with no key",
            rx(dev, " {\"gradient\":[\"#ff0000\"],\"gradient_style\":\"linear\"} ") && g_posted == 1 &&
                g_key.empty() && g_value == "{\"gradient\":[\"#ff0000\"],\"gradient_style\":\"linear\"}");
-    expect("  anything but an object there is ours but dropped", rx(dev, "ON") && g_posted == 0);
+    // Fix round 1 (review M6): z2m maps a plain state word on the device topic to {"state": word}.
+    expect("  a plain ON is {\"state\":\"ON\"}", rx(dev, "ON") && g_posted == 1 && g_key.empty() &&
+                                                    g_value == "{\"state\":\"ON\"}");
+    expect("  toggle in lower case too", rx(dev, " toggle\n") && g_posted == 1 && g_value == "{\"state\":\"toggle\"}");
+    expect("  anything else but an object is ours but dropped", rx(dev, "21") && g_posted == 0);
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail;
 }

@@ -84,6 +84,7 @@ typedef enum {
     DEVCMD_TIMER_FULL,     // device timers: no room for one more timer
     DEVCMD_TOO_LONG,       // a text value of ZHAC_TEXT_MAX bytes or more (C10 fix round 1): nothing sent
     DEVCMD_NOT_KEPT,       // a state-only value the shadow could not keep (its table full; C10 phase B fix round 1)
+    DEVCMD_NO_MEMORY,      // the hub had no memory for the command: nothing sent (W6-T2 fix round 1)
 } DevCmdResult;
 
 // The words every transport answers with. Stable: the web UI and the docs use them.

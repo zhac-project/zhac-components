@@ -15,7 +15,11 @@ namespace zhac::stack {
 // ── P4 main tasks ──────────────────────────────────────────────────
 inline constexpr uint32_t kZigbee       = 6144;
 inline constexpr uint32_t kHapP4        = 6144;
-inline constexpr uint32_t kEventBus     = 8192;
+// 10 KB (8 KB before W6-T2 fix round 1, review I3): a rule's set runs here -- the rule (~2.7 KB with the bus drain),
+// device_cmd_set_many 544 B, an `on_for` pre-hook re-entering it (+~1 KB), the adapter's message (~1.25 KB), the
+// converter and send_encoded's log line (~1.3 KB): ~6.7 KB measured with -fstack-usage, < 1.5 KB left of 8 KB.
+// +2 KB internal RAM on the P4 (PSRAM where zhac_task_create can put stacks, S31).
+inline constexpr uint32_t kEventBus     = 10240;
 inline constexpr uint32_t kLog          = 6144;
 inline constexpr uint32_t kWdt          = 2048;
 inline constexpr uint32_t kStackMonP4   = 2048;

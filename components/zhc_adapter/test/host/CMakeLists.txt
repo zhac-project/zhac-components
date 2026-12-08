@@ -157,4 +157,11 @@ if(ZHAC_ADAPTER_REGISTRY_TEST)
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../zap_common/include)
     target_link_libraries(exposes_size_host_test PRIVATE zhc_definitions)
     add_test(NAME exposes_size COMMAND exposes_size_host_test)
+    # A real Tuya led_control light through tz_send (W6-T2 fix round 1 I1): z2m's lead keys, one frame set.
+    add_executable(led_control_send_host_test test_led_control_send.cpp)
+    target_include_directories(led_control_send_host_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../src
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../zap_common/include)
+    target_link_libraries(led_control_send_host_test PRIVATE zhc_definitions)
+    add_test(NAME led_control_send COMMAND led_control_send_host_test)
 endif()

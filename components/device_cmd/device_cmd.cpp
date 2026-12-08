@@ -30,6 +30,7 @@ const char* device_cmd_result_str(DevCmdResult r) {
         case DEVCMD_TIMER_FULL:   return "Too many timers";
         case DEVCMD_TOO_LONG:     return "text value too long (max 1023 bytes)";
         case DEVCMD_NOT_KEPT:     return "the hub could not keep the value (device table full)";
+        case DEVCMD_NO_MEMORY:    return "the hub is out of memory";
     }
     return "failed";
 }
@@ -251,14 +252,29 @@ static_assert(DEVCMD_MAX_KEYS == ZHAC_SET_MAX_KEYS, "a device_cmd message fits o
 
 DevCmdResult device_cmd_set_many(uint64_t ieee, uint8_t ep, const DevCmdKeyValue* kv, size_t n,
                                  int32_t transition_ds, DevCmdResult* results) {
-    DevCmdResult res[DEVCMD_MAX_KEYS];
     if (!kv || n == 0 || n > DEVCMD_MAX_KEYS) {
         for (size_t i = 0; results && i < n; ++i) results[i] = DEVCMD_BAD_ARGS;
         return DEVCMD_BAD_ARGS;
     }
+    // The message's working set, ~1.2 KB on 32-bit: from the heap, not the caller's task stack (web server, MQTT,
+    // the rule engine and the alarm on 8 KB tasks, device timers re-entering through the pre-hook; fix round 1 I3).
+    struct Msg {
+        DevCmdResult       res[DEVCMD_MAX_KEYS];
+        bool               pending[DEVCMD_MAX_KEYS];
+        char               model[64], manu[64];
+        zhac_set_item_t    items[DEVCMD_MAX_KEYS];
+        zhac_set_outcome_t outc[DEVCMD_MAX_KEYS];
+        uint8_t            at[DEVCMD_MAX_KEYS];   // items[k] is kv[at[k]]
+    };
+    const std::unique_ptr<Msg> msg(new (std::nothrow) Msg{});
+    if (!msg) {
+        for (size_t i = 0; results && i < n; ++i) results[i] = DEVCMD_NO_MEMORY;
+        return DEVCMD_NO_MEMORY;
+    }
+    DevCmdResult* const res = msg->res;
+    bool* const pending = msg->pending;
     // 0xFFFF is the adapter's "none", so 65534 is the largest fade.
     const bool bad_fade = transition_ds != -1 && (transition_ds < 0 || transition_ds > 65534);
-    bool pending[DEVCMD_MAX_KEYS] = {};
     size_t npending = 0;
     for (size_t i = 0; i < n; ++i) {
         res[i] = check_value(kv[i].key, &kv[i].v);
@@ -279,7 +295,8 @@ DevCmdResult device_cmd_set_many(uint64_t ieee, uint8_t ep, const DevCmdKeyValue
         // Copy what the send needs under the pool lock, then let go of it: the
         // radio dispatch blocks, and device reports must not wait on it.
         uint64_t ieee_cp = 0; uint16_t nwk_cp = 0; uint8_t ep_cp = ep;
-        char model_cp[64], manu_cp[64];
+        char* const model_cp = msg->model;
+        char* const manu_cp  = msg->manu;
         zigbee_pool_lock();
         ZapDevice* dev = pool_find_by_ieee(ieee);
         const bool found = dev != nullptr;
@@ -289,8 +306,8 @@ DevCmdResult device_cmd_set_many(uint64_t ieee, uint8_t ep, const DevCmdKeyValue
             ieee_cp = dev->ieee_addr;
             nwk_cp  = dev->nwk_addr;
             if (ep_cp == 0) ep_cp = dev->endpoints[0] ? dev->endpoints[0] : 1;
-            std::snprintf(model_cp, sizeof(model_cp), "%s", dev->model_id);
-            std::snprintf(manu_cp,  sizeof(manu_cp),  "%s", dev->manufacturer_name);
+            std::snprintf(model_cp, sizeof(msg->model), "%s", dev->model_id);
+            std::snprintf(manu_cp,  sizeof(msg->manu),  "%s", dev->manufacturer_name);
         }
         zigbee_pool_unlock();
         if (!found || local) {
@@ -304,31 +321,20 @@ DevCmdResult device_cmd_set_many(uint64_t ieee, uint8_t ep, const DevCmdKeyValue
             // option answers 0xFFFF for none, the adapter's sentinel).
             const uint16_t td = transition_ds >= 0 ? static_cast<uint16_t>(transition_ds)
                                                    : device_shadow_get_transition_ds(ieee_cp);
-            // ~1 KB on 32-bit: from the heap, not the caller's task stack (web server, MQTT, rules, Lua).
-            struct Msg {
-                zhac_set_item_t    items[DEVCMD_MAX_KEYS];
-                zhac_set_outcome_t outc[DEVCMD_MAX_KEYS];
-                size_t             at[DEVCMD_MAX_KEYS];   // items[k] is kv[at[k]]
-            };
-            const std::unique_ptr<Msg> msg(new (std::nothrow) Msg{});
-            zhac_set_item_t* const items = msg ? msg->items : nullptr;
-            zhac_set_outcome_t* const outc = msg ? msg->outc : nullptr;
-            size_t* const at = msg ? msg->at : nullptr;
             size_t m = 0;
             for (size_t i = 0; i < n; ++i) {
                 if (!pending[i]) continue;
-                if (!msg) { res[i] = DEVCMD_RADIO; continue; }   // no memory for the message: nothing went out
-                at[m] = i;
-                items[m++] = item_of(kv[i].key, &kv[i].v);
+                msg->at[m] = static_cast<uint8_t>(i);
+                msg->items[m++] = item_of(kv[i].key, &kv[i].v);
             }
             // One message: the converters see every key (gradient + gradient_style is one frame).
-            if (m) zhac_adapter_send_message(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, items, m, td, outc);
+            zhac_adapter_send_message(ieee_cp, model_cp, manu_cp, nwk_cp, ep_cp, msg->items, m, td, msg->outc);
             for (size_t k = 0; k < m; ++k) {
-                const size_t i = at[k];
-                switch (outc[k].status) {
+                const size_t i = msg->at[k];
+                switch (msg->outc[k].status) {
                     case ZHAC_SET_SENT:
                     case ZHAC_SET_CARRIED:   // went out with a sibling's frame: mirrored as sent
-                        mirror_sent(ieee_cp, model_cp, manu_cp, kv[i].key, &kv[i].v, outc[k].ct_mireds);
+                        mirror_sent(ieee_cp, model_cp, manu_cp, kv[i].key, &kv[i].v, msg->outc[k].ct_mireds);
                         res[i] = DEVCMD_OK;
                         break;
                     // A state-only write (the converter kept the value, nothing went on air): final, not
@@ -336,6 +342,12 @@ DevCmdResult device_cmd_set_many(uint64_t ieee, uint8_t ep, const DevCmdKeyValue
                     // it (C10 fix round 1, M1).
                     case ZHAC_SET_KEPT:
                         res[i] = keep_value(ieee_cp, kv[i].key, &kv[i].v) ? DEVCMD_OK : DEVCMD_NOT_KEPT;
+                        break;
+                    case ZHAC_SET_IGNORED:   // void in this message (a brightness with state OFF): done, nothing kept
+                        res[i] = DEVCMD_OK;
+                        break;
+                    case ZHAC_SET_NO_MEMORY:
+                        res[i] = DEVCMD_NO_MEMORY;
                         break;
                     default:
                         res[i] = DEVCMD_NO_CONVERTER;
@@ -351,4 +363,3 @@ DevCmdResult device_cmd_set_many(uint64_t ieee, uint8_t ep, const DevCmdKeyValue
     }
     return first;
 }
-

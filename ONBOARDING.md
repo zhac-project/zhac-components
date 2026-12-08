@@ -169,9 +169,12 @@ Exported surface (no direct `zhc::` includes elsewhere):
 
 ```cpp
 bool zhac_adapter_try_decode(const ZclFrame&, ZclAttribute* out);
-bool zhac_adapter_send_bool(uint64_t ieee, const char* key, bool v);
-bool zhac_adapter_send_uint(uint64_t ieee, const char* key, uint32_t v);
-bool zhac_adapter_send_string(uint64_t ieee, const char* key, const char* s);
+// One set message (1..16 keys of one device, z2m's order and carried keys, extra frames);
+// out[i] says sent / kept / carried / ignored / failed per key. Callers go through
+// device_cmd_set_attr / device_cmd_set_many, which mirror the shadow.
+void zhac_adapter_send_message(uint64_t ieee, const char* model, const char* manu, uint16_t nwk,
+                               uint8_t ep, const zhac_set_item_t* items, size_t n,
+                               uint16_t transition_ds, zhac_set_outcome_t* out);
 bool zhac_adapter_has_def(uint64_t ieee);
 bool zhac_adapter_configure(uint64_t ieee);            // bind + reports + initial reads
 char* zhac_adapter_build_exposes_json(uint64_t ieee);  // caller frees

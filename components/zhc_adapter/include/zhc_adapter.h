@@ -500,6 +500,8 @@ typedef enum {
     ZHAC_SET_SENT,        // its frame went out
     ZHAC_SET_KEPT,        // state-only: taken, nothing sent
     ZHAC_SET_CARRIED,     // another key's frame carried it (sent with that frame)
+    ZHAC_SET_IGNORED,     // void in this message, nothing sent or to mirror (a brightness with state OFF, as z2m)
+    ZHAC_SET_NO_MEMORY,   // the hub had no memory for the message: nothing sent
 } zhac_set_status_t;
 typedef struct {
     uint8_t status;      // zhac_set_status_t

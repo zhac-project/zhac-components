@@ -685,6 +685,19 @@ int main() {
                   std::strcmp(g_shadow.str_val[0], "color_temp") == 0,
               "set_many: a carried color_temp mirrors the mireds sent and color_mode");
 
+        // Fix round 1: a brightness an OFF voided is done and not mirrored; an adapter without memory says so.
+        arm();
+        g_status[0] = ZHAC_SET_SENT; g_status[1] = ZHAC_SET_IGNORED;
+        const DevCmdKeyValue off[] = {{"state", device_cmd_str("OFF")}, {"brightness", device_cmd_int(128)}};
+        CHECK(device_cmd_set_many(IEEE, 0, off, 2, -1, r) == DEVCMD_OK && r[1] == DEVCMD_OK &&
+                  g_shadow.writes == 0 && g_shadow.text_writes == 1 && std::strcmp(g_shadow.text_key, "state") == 0,
+              "set_many: an ignored brightness is OK and mirrors nothing");
+        arm();
+        g_status[0] = ZHAC_SET_NO_MEMORY;
+        CHECK(device_cmd_set_many(IEEE, 0, off, 1, -1, r) == DEVCMD_NO_MEMORY && g_shadow.text_writes == 0 &&
+                  std::strcmp(device_cmd_result_str(DEVCMD_NO_MEMORY), "failed") != 0,
+              "set_many: no memory in the adapter answers DEVCMD_NO_MEMORY, not no converter");
+
         // Too many keys, or none: nothing sent.
         arm();
         DevCmdKeyValue many[DEVCMD_MAX_KEYS + 1];

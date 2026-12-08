@@ -1835,16 +1835,24 @@ extern "C" size_t zhac_adapter_onoff_gangs(uint64_t ieee, const char* model_id, 
 // runs on the one Zigbee rx task (zigbee_mgr), so it needs no lock.
 static tuya_mcu::TimePushGate g_time_push;
 
-// The decode path's stack (W6-T1 review I3: 32 keys per frame put ~640 B more on it). The high-water mark of the task
-// that decodes (TaskZigbee on the wired backend, zcl_attr elsewhere), logged each time it drops 64 B below the last
-// line, so a console shows how close the deepest frame came. Cheap: one look at the stack's fill per frame.
+// The decode path's stack (W6-T1 review I3: 32 keys per frame put ~640 B more on it). The high-water mark of each task
+// that decodes (TaskZigbee on the wired backend, the wake task's replays), logged when it drops 64 B below that task's
+// last line, so a console shows how close the deepest frame came. Sampled every 32nd frame: the look walks the unused
+// stack (fix round 1, review M7). ponytail: 4 tasks tracked, a fifth decoding task is not logged.
 static void note_decode_stack() {
-    static std::atomic<unsigned> s_logged{~0u};
+    static std::atomic<std::uint32_t> s_frames{0};
+    if ((s_frames.fetch_add(1) & 31u) != 0) return;
+    struct Seen { TaskHandle_t task; unsigned logged; };
+    static Seen s_seen[4] = {};
+    const TaskHandle_t me = xTaskGetCurrentTaskHandle();
+    Seen* e = nullptr;
+    for (Seen& x : s_seen) if (x.task == me || (!e && !x.task)) { e = &x; if (x.task == me) break; }
+    if (!e) return;
+    if (!e->task) { e->task = me; e->logged = ~0u; }
     const unsigned free_b = static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr) * sizeof(StackType_t));
-    unsigned last = s_logged.load();
-    if (free_b + 64 <= last && s_logged.compare_exchange_strong(last, free_b))
-        ESP_LOGI(TAG, "[stack] %s: %u B of stack never used (decode path, lowest so far)", pcTaskGetName(nullptr),
-                 free_b);
+    if (free_b + 64 > e->logged) return;
+    e->logged = free_b;
+    ESP_LOGI(TAG, "[stack] %s: %u B of stack never used (decode path, lowest so far)", pcTaskGetName(nullptr), free_b);
 }
 
 static bool decode_frame(uint64_t ieee,
@@ -1859,7 +1867,7 @@ static bool decode_frame(uint64_t ieee,
                          bool publish = true) {
     _METRIC_TIMER_SCOPE(METRIC_ZHC_DECODE);
     _METRIC_COUNTER_INC(METRIC_ZB_RX_FRAMES_TOTAL, 1);
-    note_decode_stack();   // the deepest earlier frame, as the watermark keeps it
+    note_decode_stack();   // the deepest earlier frame, as the watermark keeps it (every 32nd frame)
 
     // Fast path: per-ieee def cache (snapshotted under s_slots_mtx so the
     // radio task never dereferences g_slots without the lock). Fills on
@@ -2684,9 +2692,15 @@ extern "C" void zhac_adapter_send_message(uint64_t ieee, const char* model_id, c
     // The message's keys and outcomes off the caller's stack (~450 B on 32-bit; the callers are the web server's,
     // MQTT's, the rule engine's and Lua's tasks), freed on return.
     static_assert(ZHAC_SET_MAX_KEYS == zhac_tz::kMaxKeys, "one message limit");
+    static_assert(ZHAC_SET_IGNORED == static_cast<int>(zhac_tz::Status::Ignored) &&
+                  ZHAC_SET_NO_MEMORY == static_cast<int>(zhac_tz::Status::NoMemory) &&
+                  ZHAC_SET_CARRIED == static_cast<int>(zhac_tz::Status::Carried), "the C outcome is tz_send's");
     struct Msg { zhac_tz::Item in[ZHAC_SET_MAX_KEYS]; zhac_tz::Outcome res[ZHAC_SET_MAX_KEYS]; };
     const std::unique_ptr<Msg> msg(new (std::nothrow) Msg{});
-    if (!msg) return;
+    if (!msg) {
+        for (size_t i = 0; i < n; ++i) out[i].status = ZHAC_SET_NO_MEMORY;
+        return;
+    }
     zhac_tz::Item* const in = msg->in;
     zhac_tz::Outcome* const res = msg->res;
     for (size_t i = 0; i < n; ++i) {
