@@ -153,7 +153,10 @@ public:
     // Keep `h` (ieee, qkey, key, ep, kind and value filled). The entry with the same (ieee, qkey) takes the new key and
     // value in its place; else a free slot; else the oldest goes (*pushed_out = true). False when qkey, key or text
     // does not fit (nothing kept).
-    bool put(const Held& h, bool* pushed_out = nullptr);
+    // `evicted` (if given) gets a copy of the setting that went to make room.
+    bool put(const Held& h, bool* pushed_out = nullptr, Held* evicted = nullptr);
+    // Forget every setting kept for `ieee` (the device was removed). How many went.
+    std::size_t drop(std::uint64_t ieee);
     // `ieee` reported from `nwk`: its settings are due. How many.
     std::size_t flush(std::uint64_t ieee, std::uint16_t nwk);
     // Take the due setting queued first, out of the queue. False when none is due.

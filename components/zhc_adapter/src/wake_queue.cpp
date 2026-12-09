@@ -119,7 +119,8 @@ bool fits(const char* s, std::size_t max) { return s && std::strlen(s) <= max; }
 bool older(std::uint32_t a, std::uint32_t b) { return b - a < 0x80000000u && a != b; }   // a was taken before b
 }  // namespace
 
-bool HeldQueue::put(const Held& h, bool* pushed_out) {
+bool HeldQueue::put(const Held& h, bool* pushed_out, Held* evicted) {
+    (void)evicted;
     if (pushed_out) *pushed_out = false;
     if (!fits(h.qkey, kQueueKeyMax) || !fits(h.key, kKeyMax) || std::strlen(h.text) > kTextMax) return false;
     Held* slot = nullptr;
@@ -145,6 +146,8 @@ bool HeldQueue::put(const Held& h, bool* pushed_out) {
     slot->seq  = seq;
     return true;
 }
+
+std::size_t HeldQueue::drop(std::uint64_t) { return 0; }
 
 std::size_t HeldQueue::flush(std::uint64_t ieee, std::uint16_t nwk) {
     std::size_t n = 0;

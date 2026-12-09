@@ -469,6 +469,24 @@ static void test_held_queue() {
     assert(f.put(held(kTrv, "late", "late", 99), &out) && out);
     assert(f.flush(kTrv, 1) == kHeldSlots);
     assert(f.take_due(h) && std::strcmp(h.key, "k1") == 0);   // k0 went
+    // W6-H4 fix 1 (M2): the evicted setting is handed back, so the hub can say whose it was.
+    HeldQueue e;
+    for (unsigned i = 0; i < kHeldSlots; ++i) {
+        std::snprintf(k, sizeof k, "k%u", i);
+        assert(e.put(held(i == 0 ? kOther : kTrv, k, k, i)));
+    }
+    Held gone{};
+    out = false;
+    assert(e.put(held(kTrv, "late", "late", 99), &out, &gone) && out);
+    assert(gone.ieee == kOther && std::strcmp(gone.qkey, "k0") == 0 && std::strcmp(gone.key, "k0") == 0);
+    // A removed device's settings go with it; the others stay, in their order.
+    HeldQueue r;
+    assert(r.put(held(kTrv, "setpoint", "occupied_heating_setpoint", 22)));
+    assert(r.put(held(kOther, "setpoint", "occupied_heating_setpoint", 18)));
+    assert(r.put(held(kTrv, "keypad_lockout", "keypad_lockout", 1)));
+    assert(r.drop(kTrv) == 2 && r.pending(kTrv) == 0 && r.pending(kOther) == 1);
+    assert(r.drop(kTrv) == 0);
+    assert(r.flush(kOther, 7) == 1 && r.take_due(h) && h.ieee == kOther && h.u == 18);
 }
 
 // W6-H4: a frame after its pause (Immax 07703L 500 ms): due at its time, in the order kept; the wait is the nearest.
