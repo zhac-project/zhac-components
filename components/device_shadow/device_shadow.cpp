@@ -896,7 +896,9 @@ static void reset_apply_locked(DeviceShadowEntry* e) {
     if (e->reset_default_s == 0) return;
     if (e->reset_timer && xTimerIsTimerActive(e->reset_timer)) return;
     ZclAttribute synthetic{};
-    zcl_attr_set_int(&synthetic, e->reset_key ? e->reset_key : KEY_VIBRATION, 0, VAL_BOOL);
+    // One call per literal key: the copy's length is then known (-Wstringop-truncation on the firmware build).
+    if (e->reset_key == KEY_RUNNING) zcl_attr_set_int(&synthetic, KEY_RUNNING, 0, VAL_BOOL);
+    else                             zcl_attr_set_int(&synthetic, KEY_VIBRATION, 0, VAL_BOOL);
     synthetic.cluster = 0xFFFF;   // synthetic, no ZCL attribute behind it
     synthetic.attr_id = 0xFFFF;
     upsert_cache(e, &synthetic, 1);
