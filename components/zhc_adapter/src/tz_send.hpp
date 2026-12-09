@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <span>
 #include <string_view>
@@ -30,6 +31,7 @@
 #include "zcl_attribute.h"             // ATTR_KEY_MAX
 #include "zhc/runtime/definition.hpp"  // zhc::PreparedDefinition
 #include "zhc/runtime/dispatch.hpp"    // zhc::RuntimeContext, dispatch_to_zigbee's contract
+#include "rpc_gate.hpp"                // one RPC at a time (W6-B fix round 2)
 
 namespace zhac_tz {
 
@@ -165,17 +167,26 @@ void send_message(const Item* items, std::size_t n, Outcome* out, Route&& route,
         // A write z2m makes on a fixed endpoint goes there whatever the key named (the converter's endpoint).
         const std::uint8_t ep = r.endpoint ? r.endpoint : ep0;
         const std::uint8_t total = static_cast<std::uint8_t>(r.frames_before + r.frames_after);
+        // A converter with its own APS profile sends one RPC in several frames (Shelly Gen4: txCtl, then the JSON
+        // chunks): one RPC at a time hub-wide, and every frame must go (send waits for each one's answer) or the key
+        // fails and no state is mirrored (W6-B fix round 2, I-A, src/rpc_gate.hpp). Other converters' extra frames
+        // stay best effort (a Hue identify stop, a Tuya mode switch).
+        const bool rpc = r.profile_id != 0;
+        std::unique_lock<std::mutex> rpc_lock;
+        if (rpc) rpc_lock = std::unique_lock<std::mutex>(zhac_rpc::gate().key_lock());
+        bool extras_ok = true;
         auto extra = [&](std::uint8_t f) {
             std::uint8_t frame[kFrameMax] = {};
             ctx.tz_frame = f;
             const zhc::TzDispatchResult e = dispatch(def, key, items[i].value, ctx, std::span<std::uint8_t>(frame, sizeof(frame)));
-            if (e.ok && e.frame_size) (void)send(i, ep, e, frame, false);
+            const bool went = e.ok && e.frame_size && send(i, ep, e, frame, false);
+            if (rpc && !went) extras_ok = false;
         };
         const bool kept = r.frame_size == 0;
-        if (!kept) for (std::uint8_t f = 1; f <= r.frames_before; ++f) extra(f);
-        const bool ok = send(i, ep, r, main, true);
-        if (!kept && ok) for (std::uint8_t f = r.frames_before + 1; f <= total; ++f) extra(f);
-        return Sent{!ok ? Status::Failed : kept ? Status::Kept : Status::Sent, r.consumed,
+        if (!kept) for (std::uint8_t f = 1; f <= r.frames_before && extras_ok; ++f) extra(f);
+        const bool ok = extras_ok && send(i, ep, r, main, true);
+        if (!kept && ok) for (std::uint8_t f = r.frames_before + 1; f <= total && extras_ok; ++f) extra(f);
+        return Sent{!ok || !extras_ok ? Status::Failed : kept ? Status::Kept : Status::Sent, r.consumed,
                     ok && !kept && is_move_to_color_temp(r, main), def, ok && !kept ? frame_level(r, main) : -1};
     };
 

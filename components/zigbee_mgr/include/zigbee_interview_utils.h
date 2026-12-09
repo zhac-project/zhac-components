@@ -32,8 +32,8 @@ bool zigbee_parse_basic_identity(const uint8_t* data, uint8_t data_len,
                                  char* mfg_out, uint8_t mfg_cap,
                                  uint16_t* mfg_code_out);
 
-// Basic applicationVersion (0x0001, uint8) from the same Read Attributes Response, -1 when it is not there or the
-// read failed. Definition matching uses it (z2m fingerprint applicationVersion; W6-B2 H6).
+// Basic applicationVersion (0x0001, uint8) from a Basic Read Attributes Response or report, -1 when it is not there
+// or the read failed. Definition matching uses it (z2m fingerprint applicationVersion; W6-B2 H6).
 int zigbee_parse_app_version(const uint8_t* data, uint8_t data_len);
 
 // Copy text a device sent (a ZCL string, a decoded string value) into a C

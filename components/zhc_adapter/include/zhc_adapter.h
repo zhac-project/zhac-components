@@ -391,6 +391,8 @@ void zhac_adapter_set_local_exposes_fn(zhac_local_exposes_fn fn);
 // flash and used to match its definition, as z2m's fingerprint applicationVersion (HOBEIAN ZG-101Z vs ZG-101ZD).
 // Anything else is ignored; a new value drops the device's cached definition.
 void zhac_adapter_set_app_version(uint64_t ieee, int app_version);
+// The kept applicationVersion, -1 when the hub has none: the interview reads Basic again for a known device then.
+int zhac_adapter_app_version(uint64_t ieee);
 void zhac_adapter_invalidate_def_cache(uint64_t ieee);
 
 // ── Declarative configure-step hooks (v2) ────────────────────────────

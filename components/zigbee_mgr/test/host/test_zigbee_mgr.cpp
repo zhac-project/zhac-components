@@ -947,6 +947,9 @@ int main() {
         const uint8_t no_av[] = {0x18, 0x05, 0x01, 0x01, 0x00, 0x86, 0x05, 0x00, 0x00, 0x42, 0x01, 'X'};
         CHECK(zigbee_parse_app_version(no_av, sizeof(no_av)) == -1, "  unsupported: -1");
         CHECK(zigbee_parse_app_version(nullptr, 0) == -1, "  no frame: -1");
+        // W6-B fix round 2 (I-B): the late path sees Basic reports too (no status byte).
+        const uint8_t av_rep[] = {0x18, 0x06, 0x0A, 0x01, 0x00, 0x20, 145};
+        CHECK(zigbee_parse_app_version(av_rep, sizeof(av_rep)) == 145, "  from a Basic report too");
 
         const uint8_t bad[] = {0xFF, 0x80, 'Z', 0x00, 'Q'};
         uint8_t g[3 + 5 + sizeof(bad)] = {0x18, 0x02, 0x01, 0x05, 0x00, 0x00, 0x42, sizeof(bad)};

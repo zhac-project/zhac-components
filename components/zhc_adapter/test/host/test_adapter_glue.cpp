@@ -214,6 +214,7 @@ static void configure_ctx(zhc::RuntimeContext& ctx, std::uint16_t idx, std::uint
 }
 static zhc::TimerScheduler g_timer_scheduler{};   // hub_ctx hands it over; never called here
 
+#include "rpc_gate.hpp"   // send_encoded waits for an RPC frame's answer (W6-B fix round 2)
 #include "adapter_glue.inc"
 
 static int g_fail = 0;
@@ -596,16 +597,33 @@ static void state_only_write() {
            send_encoded(kPlug, "state", v, 0x1234, 1, r, frame, false) && g_af_calls == 2 && g_holds.size() == 1 &&
                g_readbacks == 1);
     // W6-B2 H3: the converter's APS profile (Shelly Gen4 RPC: 0xC001 on endpoint 239) goes with every frame of the
-    // key, the held copy too; 0 = the radio's default (Home Automation).
+    // key; 0 = the radio's default (Home Automation).
     expect("  the default profile is 0 (Home Automation)", g_af_profile == 0 && g_holds[0].profile == 0);
+    // W6-B fix round 2 (I-A): an RPC frame counts as sent only once the device answered its Write Attributes Response
+    // (by TSN); none within the time, or a refusal, fails it. It is never held for a sleeper: one chunk resent alone
+    // would corrupt the device's JSON (Shelly Gen4 is mains-powered anyway).
     r.profile_id = 0xC001;
+    r.cluster_id = 0xFC01;
     g_holds.clear();
-    expect("a converter's profile 0xC001: sent with it, held with it",
+    g_af_send = [](uint16_t, uint8_t, uint16_t cluster, const uint8_t*, size_t, uint16_t profile) -> uint8_t {
+        g_af_profile = profile;
+        zhac_rpc::gate().answered(kPlug, cluster, 0x31, true);   // the device answers at once
+        return 0x31;
+    };
+    expect("an RPC frame (profile 0xC001), answered: sent with the profile, not held",
            send_encoded(kPlug, "switch_type_sw1", v, 0x1234, 239, r, frame, true) && g_af_profile == 0xC001 &&
-               g_holds.size() == 1 && g_holds[0].profile == 0xC001);
+               g_holds.empty());
     g_af_profile = 0;
     expect("  an extra frame of it too", send_encoded(kPlug, "switch_type_sw1", v, 0x1234, 239, r, frame, false) &&
                                           g_af_profile == 0xC001);
+    g_af_send = [](uint16_t, uint8_t, uint16_t cluster, const uint8_t*, size_t, uint16_t) -> uint8_t {
+        zhac_rpc::gate().answered(kPlug, cluster, 0x32, false);   // refused
+        return 0x32;
+    };
+    expect("  refused by the device: failed", !send_encoded(kPlug, "switch_type_sw1", v, 0x1234, 239, r, frame, false));
+    g_af_send = [](uint16_t, uint8_t, uint16_t, const uint8_t*, size_t, uint16_t) -> uint8_t { return 0x33; };
+    expect("  never answered: failed after the wait",
+           !send_encoded(kPlug, "switch_type_sw1", v, 0x1234, 239, r, frame, false));
     g_af_send = nullptr;
 }
 
@@ -877,6 +895,13 @@ int main() {
     for (std::size_t at = wl.find("{\"name\""); at != std::string::npos; at = wl.find("{\"name\"", at + 1)) rows_listed++;
     expect("300 exposes (+ a supplement of 300): all 300 listed once, the supplement's new row too",
            rows_listed == 301 && wl.find("\"n299\"") != std::string::npos && wl.find("\"extra\"") != std::string::npos);
+
+    // W6-B fix round 2 (review m-4): zhac_adapter_key_is_state walks a definition past 255 exposes.
+    supp_rows[299].access = zhc::Access::Set;
+    g_def = &wide_supp;
+    expect("key_is_state: row 299 of 300 found (write-only: not a state)",
+           !zhac_adapter_key_is_state(kPlug, "Icon2", "Danfoss", "extra") &&
+               zhac_adapter_key_is_state(kPlug, "Icon2", "Danfoss", "n298"));
 
     // W6-B2 H2: fractional bounds (value_decimals) are written as z2m writes them: SR-ZG9095B floor_sensor_calibration
     // -2.5..2.5 step 0.1 (stored -25, 25, 1 with 1 decimal); SONOFF delayed_power_on_time 0.5..3599.5 step 0.5.

@@ -529,8 +529,8 @@ int build_device(const Device& d, const Context& c, EmitFn emit, void* user, boo
     if (!d.exposes || deserializeJson(in, d.exposes) || !in.is<JsonArrayConst>()) return -1;
     JsonArrayConst arr = in.as<JsonArrayConst>();
 
-    // 128 x 48 B on the hub (riscv32) = 6 KB: past malloc's 4 KB internal threshold (SPIRAM_MALLOC_ALWAYSINTERNAL),
-    // so PSRAM -- the 64 it was (3 KB) came out of internal RAM on every publish.
+    // 128 x 64 B on the hub (riscv32; double bounds since W6-B2) = 8 KB: past malloc's 4 KB internal threshold
+    // (SPIRAM_MALLOC_ALWAYSINTERNAL), so PSRAM -- the 64 it was (3 KB) came out of internal RAM on every publish.
     constexpr size_t kMax = kMaxExposes;
     std::unique_ptr<Expose[]> ex(new (std::nothrow) Expose[kMax]);
     if (!ex) return -1;

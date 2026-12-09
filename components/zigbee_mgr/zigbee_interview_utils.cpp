@@ -194,12 +194,13 @@ bool zigbee_parse_basic_identity(const uint8_t* data, uint8_t data_len,
 int zigbee_parse_app_version(const uint8_t* data, uint8_t data_len) {
     if (!data || data_len < 3) return -1;
     uint8_t pos = (data[0] & 0x04) ? 5 : 3;
-    if (pos > data_len || data[pos - 1] != 0x01) return -1;   // Read Attributes Response only
-    while (pos + 3 <= data_len) {
+    if (pos > data_len) return -1;
+    const bool read_rsp = data[pos - 1] == 0x01;               // Read Attributes Response, or
+    if (!read_rsp && data[pos - 1] != 0x0A) return -1;         // a report (the late path sees those too)
+    while (pos + (read_rsp ? 3 : 2) <= data_len) {
         const uint16_t attr = (uint16_t)data[pos] | ((uint16_t)data[pos + 1] << 8);
-        const uint8_t status = data[pos + 2];
-        pos += 3;
-        if (status != 0x00) continue;
+        pos += 2;
+        if (read_rsp && data[pos++] != 0x00) continue;          // that attribute's read failed
         if (pos >= data_len) break;
         const uint8_t type = data[pos++];
         const int val_sz = zcl_value_size(type, data + pos, (uint8_t)(data_len - pos));

@@ -4,7 +4,10 @@
 // One set message through the library's real dispatcher (src/tz_send.hpp; round 2026-12-07 W6-T2): several keys,
 // one converter call where a converter carries its siblings; the extra frames a converter asks for, in order; a
 // key kept without a frame; z2m's key order; the colour-temperature mirror.
+#include <chrono>
 #include <cstdio>
+#include <mutex>
+#include <thread>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -88,6 +91,14 @@ bool tz_schedule(std::string_view, const zhc::Value&, const zhc::TzConverter&, c
     n = 66;
     return true;
 }
+// A Shelly Gen4 RPC as the library sends it (W6-H H3): txCtl as the main frame, then the JSON in chunks as after-frames,
+// all with APS profile 0xC001 (W6-B fix round 2, I-A). g_rpc_tag marks this call's frames.
+thread_local std::uint8_t g_rpc_tag = 0;
+bool tz_rpc(std::string_view, const zhc::Value&, const zhc::TzConverter&, const zhc::PreparedDefinition&,
+            zhc::RuntimeContext& ctx, std::span<std::uint8_t> out, std::size_t& n) {
+    if (ctx.tz_frame == 0) ctx.tz_frames_after = 3;
+    return frame(out, n, static_cast<std::uint8_t>(0xA0 + ctx.tz_frame), g_rpc_tag);
+}
 constexpr zhc::TzConverter kGradient{"gradient", "manuSpecificPhilips2", 0xFC03, 0, &tz_gradient, nullptr};
 constexpr zhc::TzConverter kStyle{"gradient_style", "manuSpecificPhilips2", 0xFC03, 0, &tz_gradient, nullptr};
 constexpr zhc::TzConverter kEffect{"effect", "manuSpecificPhilips2", 0xFC03, 0, &tz_effect, nullptr};
@@ -98,8 +109,9 @@ constexpr zhc::TzConverter kCtKey{"color_temp", "lightingColorCtrl", 0x0300, 0, 
 constexpr zhc::TzConverter kCtBri{"brightness", "lightingColorCtrl", 0x0300, 0, &tz_ct, nullptr};
 constexpr zhc::TzConverter kPct{"brightness_percent", "genLevelCtrl", 0x0008, 0, &tz_plain, nullptr};
 constexpr zhc::TzConverter kSchedule{"schedule", "manuSpecificTuya", 0xEF00, 0, &tz_schedule, nullptr};
+constexpr zhc::TzConverter kRpc{"switch_type", "shellyRpc", 0xFC01, 0, &tz_rpc, nullptr, 239, 0xC001};
 const zhc::TzConverter* const kTz[] = {&kGradient, &kStyle, &kEffect, &kKept, &kState, &kLevel, &kCtKey, &kCtBri, &kPct,
-                                       &kSchedule};
+                                       &kSchedule, &kRpc};
 // A generic light as the library's W6-T2 phase B writers: state takes brightness / brightness_percent and brightness
 // takes state, into one moveToLevelWithOnOff (0x04) on genLevelCtrl on ON, an Off (0x00) on genOnOff on OFF;
 // brightness alone is moveToLevelWithOnOff. brightness_percent has no writer of its own (state's frame carries it).
@@ -149,11 +161,14 @@ const zhc::PreparedDefinition* g_def = &kDef;   // the definition run() dispatch
 
 struct Sent { std::size_t i; std::uint8_t ep; std::uint16_t cluster; std::uint8_t cmd; std::size_t size; bool main; std::uint8_t a; };
 std::vector<Sent> g_sent;
+std::vector<std::uint16_t> g_profiles;
 bool g_send_ok = true;
 bool g_main_fails = false;   // the radio refuses main frames only
+int  g_fail_at = -1;         // the radio refuses (or nobody answers) the n-th frame of a run, 0-based; -1 none
 
 void run(const Item* items, std::size_t n, Outcome* out) {
     g_sent.clear();
+    g_profiles.clear();
     g_msg_count = -1;
     zhac_tz::send_message(items, n, out,
         [](std::string_view& k) -> std::uint8_t {
@@ -174,7 +189,8 @@ void run(const Item* items, std::size_t n, Outcome* out) {
         [](std::size_t i, std::uint8_t ep, const zhc::TzDispatchResult& r, std::uint8_t* f, bool main) {
             g_sent.push_back({i, ep, r.cluster_id, r.frame_size ? f[2] : std::uint8_t{0}, r.frame_size, main,
                               r.frame_size > 3 ? f[3] : std::uint8_t{0}});
-            return g_send_ok && !(main && g_main_fails);
+            g_profiles.push_back(r.profile_id);
+            return g_send_ok && !(main && g_main_fails) && static_cast<int>(g_sent.size()) - 1 != g_fail_at;
         },
         [](const zhc::PreparedDefinition&, const zhc::Value& v) -> std::int32_t {
             return v.type == zhc::ValueType::Uint ? static_cast<std::int32_t>(v.u) + 1000 : -1;
@@ -382,6 +398,57 @@ int main() {
         expect("a 66-byte schedule frame goes whole",
                g_sent.size() == 1 && g_sent[0].size == 66 && g_sent[0].main && out[0].status == Status::Sent);
         expect("  the frame buffer is the largest unfragmented ZCL frame (82 bytes)", zhac_tz::kFrameMax == 82);
+    }
+    {   // W6-B fix round 2 (I-A): a Shelly RPC (profile 0xC001) goes txCtl, chunk 1, 2, 3 in order, every frame with the
+        // profile; a frame that fails (refused, or not answered: send_encoded waits for its Write Attributes Response)
+        // fails the key and stops the rest -- no state is mirrored for a Failed key.
+        const Item m[] = {{"switch_type", s("momentary")}};
+        run(m, 1, out);
+        expect("RPC: txCtl then three chunks, in order, profile 0xC001 on each",
+               out[0].status == Status::Sent && g_sent.size() == 4 && g_sent[0].cmd == 0xA0 && g_sent[1].cmd == 0xA1 &&
+                   g_sent[3].cmd == 0xA3 && g_profiles == std::vector<std::uint16_t>(4, 0xC001));
+        g_fail_at = 2;   // chunk 2
+        run(m, 1, out);
+        g_fail_at = -1;
+        expect("RPC: chunk 2 fails -> the key fails, chunk 3 is not sent",
+               out[0].status == Status::Failed && g_sent.size() == 3);
+        // A plain converter's extra frame stays best effort (a Hue identify stop).
+        const Item e[] = {{"effect", s("stop_effect")}};
+        g_fail_at = 2;
+        run(e, 1, out);
+        g_fail_at = -1;
+        expect("a plain converter's failed after-frame: the key still sent", out[0].status == Status::Sent);
+    }
+    {   // I-A: two RPCs to Shelly devices from two tasks at once never interleave: one RPC at a time, hub-wide.
+        std::mutex mu;
+        std::vector<std::uint8_t> order;   // the tags, in the order frames went out
+        auto rpc_thread = [&](std::uint8_t tag) {
+            const Item m[] = {{"switch_type", s("momentary")}};
+            Outcome o[1];
+            zhac_tz::send_message(m, 1, o,
+                [](std::string_view& k) -> std::uint8_t { (void)k; return 239; },
+                [](zhc::RuntimeContext&) {},
+                [tag](const zhc::PreparedDefinition*& def, std::string_view k, const zhc::Value& v, zhc::RuntimeContext& ctx,
+                      std::span<std::uint8_t> f) {
+                    g_rpc_tag = tag;
+                    const zhc::PreparedDefinition& d = def ? *def : kDef;
+                    const auto r = zhc::dispatch_to_zigbee(d, k, v, ctx, f);
+                    if (r.ok && !def) def = &d;
+                    return r;
+                },
+                [&](std::size_t, std::uint8_t, const zhc::TzDispatchResult&, std::uint8_t* f, bool) {
+                    { std::lock_guard<std::mutex> l(mu); order.push_back(f[3]); }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));   // the device's answer takes a while
+                    return true;
+                },
+                [](const zhc::PreparedDefinition&, const zhc::Value&) -> std::int32_t { return -1; });
+        };
+        std::thread a(rpc_thread, std::uint8_t{1}), b(rpc_thread, std::uint8_t{2});
+        a.join();
+        b.join();
+        bool apart = order.size() == 8;
+        for (std::size_t k = 1; apart && k < 4; ++k) apart = order[k] == order[0] && order[k + 4] == order[4];
+        expect("two RPCs at once: one after the other, never interleaved", apart && order[0] != order[4]);
     }
     {   // Too many keys: nothing sent.
         const std::vector<Item> m(zhac_tz::kMaxKeys + 1, Item{"level", u(1)});

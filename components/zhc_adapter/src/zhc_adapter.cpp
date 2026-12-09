@@ -1296,13 +1296,22 @@ void attr_flush() {
     if (full) ESP_LOGW(TAG, "[attr] a meter keeps %u multiplier / divisor values at most: one not kept",
                        static_cast<unsigned>(zhac_attr::kPerDevice));
 
+    // The next device due whose definition reads a pair: every device's blob is loaded once now (its
+    // applicationVersion, W6-B2 H6), so most due ones are no meter -- passed over in the same tick, up to 32, rather
+    // than one tick each ahead of the real meters (W6-B fix round 2, review m-2).
     std::uint16_t idx = 0;
-    bool due = false;
-    {
-        AttrLock l;
-        due = l.ok && g_kept.take_reread(wake_now_ms(), &idx);
+    const zhc::PreparedDefinition* def = nullptr;
+    for (int k = 0; k < 32 && !def; ++k) {
+        bool due = false;
+        {
+            AttrLock l;
+            due = l.ok && g_kept.take_reread(wake_now_ms(), &idx);
+        }
+        if (!due) break;
+        const zhc::PreparedDefinition* d = registry_def_of(idx);
+        for (std::uint8_t i = 0; d && d->config_steps && i < d->config_steps_count && !def; ++i)
+            if (is_pair_read(d->config_steps[i])) def = d;
     }
-    const zhc::PreparedDefinition* def = due ? registry_def_of(idx) : nullptr;
     for (std::uint8_t i = 0; def && def->config_steps && i < def->config_steps_count; ++i) {
         const zhc::ConfigStep& s = def->config_steps[i];
         if (!is_pair_read(s)) continue;
@@ -1520,6 +1529,8 @@ extern "C" void zhac_adapter_fallback_clear(uint64_t ieee) {
     meter_forget(ieee);
     attr_forget(ieee);   // device removed (device_cmd): its meter pairs too
 }
+
+extern "C" int zhac_adapter_app_version(uint64_t ieee) { return ieee ? app_version_of(ieee) : -1; }
 
 extern "C" void zhac_adapter_set_app_version(uint64_t ieee, int app_version) {
     if (!ieee || app_version < 0 || app_version > 255) return;
@@ -2242,6 +2253,7 @@ void wake_seen(uint64_t ieee, uint16_t nwk, const zhc::DispatchResult* result) {
 // (3 bytes) for each that did not. The payload is read only within `n`: a cut-off one logs the records it holds.
 void wake_write_rsp(uint64_t ieee, uint16_t cluster, uint8_t tsn, const uint8_t* rec, size_t n) {
     const auto id = static_cast<unsigned long long>(ieee);
+    zhac_rpc::gate().answered(ieee, cluster, tsn, n == 1 && rec[0] == 0x00);   // an RPC frame waiting for it
     if (g_wake_mtx && g_wake_task && xSemaphoreTake(g_wake_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
         const bool dropped = g_wake.on_write_rsp(ieee, cluster, tsn);
         xSemaphoreGive(g_wake_mtx);
@@ -2671,9 +2683,23 @@ bool send_encoded(uint64_t ieee, const char* key, const zhc::Value& value, uint1
     }
     if (!g_af_send) return false;
     // The converter's APS profile, 0 = the radio's default (Home Automation); Shelly Gen4 RPC: 0xC001 (W6-H H3).
+    // A frame of an RPC (a converter's own profile): it counts as sent once the device answered its Write Attributes
+    // Response; refused or not answered within zhac_rpc::kAnswerMs fails the key (tz_send holds the RPC lock). Never
+    // held for a sleeper: a chunk resent alone would corrupt the JSON the device assembles (Shelly Gen4 is mains-
+    // powered; W6-B fix round 2, I-A).
+    const bool rpc = r.profile_id != 0;
+    if (rpc) zhac_rpc::gate().arm(ieee, r.cluster_id);
     const uint8_t sent_tsn = g_af_send(nwk, target_ep, r.cluster_id,
                                        frame, r.frame_size, r.profile_id);
-    const bool sent = sent_tsn != 0;
+    bool sent = sent_tsn != 0;
+    if (rpc) {
+        if (!sent) zhac_rpc::gate().disarm();
+        else sent = zhac_rpc::gate().wait(sent_tsn);
+        if (!sent) ESP_LOGW(TAG, "[zhc-send] 0x%016llx %s: RPC frame on cl=0x%04x not answered or refused -- failed",
+                            static_cast<unsigned long long>(ieee), key, r.cluster_id);
+        if (main && sent) readback_request(ieee, nwk, target_ep, r.read_back);
+        return sent;
+    }
     if (!main) return sent;
     // Also when the send failed: a device asleep is exactly when it does.
     wake_hold(ieee, key, false, target_ep, r.cluster_id, frame, r.frame_size, sent_tsn, r.profile_id);

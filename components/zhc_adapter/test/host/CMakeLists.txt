@@ -68,7 +68,7 @@ set(EZHC_INCLUDE ${EZHC_ROOT}/include)
 set(GLUE_SLICE ${CMAKE_CURRENT_BINARY_DIR}/adapter_glue.inc)
 add_custom_command(
     OUTPUT ${GLUE_SLICE}
-    COMMAND sh -c "sed -n -e '/^void fire_shadow_updates(/,/^}/p' -e '/^extern \"C\" bool zhac_adapter_try_decode(/,/^}/p' -e '/^struct MeterLock {/,/^};/p' -e '/^void ping_heard(uint64_t ieee) {/,/^}/p' -e '/^void ping_quiet_device(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_unreachable(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_heard(/,/^}/p' -e '/^bool configure_cmd_bridge(/,/^}/p' -e '/^bool wall_clock_bridge(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_announced(/,/^}/p' -e '/^extern \"C\" bool zhac_adapter_answers_read(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_replay(/,/^}/p' -e '/^bool no_supplement(/,/^}/p' -e '/^std::uint8_t tuya_query_endpoint(/,/^}/p' -e '/^template <class Send> bool on_row_endpoints(/,/^}/p' -e '/^extern \"C\" size_t zhac_adapter_build_exposes_json(/,/^}/p' -e '/^extern \"C\" size_t zhac_adapter_onoff_gangs(/,/^}/p' -e '/^std::uint32_t clamp_report_change(/,/^}/p' -e '/^struct AttrLock {/,/^};/p' -e '/^constexpr std::uint32_t kAttrRereadMs/p' -e '/^void attr_load_locked(/,/^}/p' -e '/^bool is_pair_read(/,/^}/p' -e '/^bool attr_get_bridge(/,/^}/p' -e '/^void attr_save_bridge(/,/^}/p' -e '/^int attr_endpoints_bridge(/,/^}/p' -e '/^void attr_flush(/,/^}/p' -e '/^std::size_t poll_rows_of(/,/^}/p' -e '/^bool poll_callback(/,/^}/p' -e '/^bool run_poll_row(/,/^}/p' -e '/^bool send_encoded(/,/^}/p' -e '/^void lib_log(/p' -e '/^void hub_ctx(/,/^}/p' -e '/^void format_value(/,/^}/p' -e '/^void log_payload(/,/^}/p' \"$0\" > \"$1\"" ${ZHC_ADAPTER_CPP} ${GLUE_SLICE}
+    COMMAND sh -c "sed -n -e '/^void fire_shadow_updates(/,/^}/p' -e '/^extern \"C\" bool zhac_adapter_try_decode(/,/^}/p' -e '/^struct MeterLock {/,/^};/p' -e '/^void ping_heard(uint64_t ieee) {/,/^}/p' -e '/^void ping_quiet_device(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_unreachable(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_heard(/,/^}/p' -e '/^bool configure_cmd_bridge(/,/^}/p' -e '/^bool wall_clock_bridge(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_announced(/,/^}/p' -e '/^extern \"C\" bool zhac_adapter_answers_read(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_replay(/,/^}/p' -e '/^bool no_supplement(/,/^}/p' -e '/^std::uint8_t tuya_query_endpoint(/,/^}/p' -e '/^template <class Send> bool on_row_endpoints(/,/^}/p' -e '/^extern \"C\" size_t zhac_adapter_build_exposes_json(/,/^}/p' -e '/^extern \"C\" size_t zhac_adapter_onoff_gangs(/,/^}/p' -e '/^extern \"C\" bool zhac_adapter_key_is_state(/,/^}/p' -e '/^std::uint32_t clamp_report_change(/,/^}/p' -e '/^struct AttrLock {/,/^};/p' -e '/^constexpr std::uint32_t kAttrRereadMs/p' -e '/^void attr_load_locked(/,/^}/p' -e '/^bool is_pair_read(/,/^}/p' -e '/^bool attr_get_bridge(/,/^}/p' -e '/^void attr_save_bridge(/,/^}/p' -e '/^int attr_endpoints_bridge(/,/^}/p' -e '/^void attr_flush(/,/^}/p' -e '/^std::size_t poll_rows_of(/,/^}/p' -e '/^bool poll_callback(/,/^}/p' -e '/^bool run_poll_row(/,/^}/p' -e '/^bool send_encoded(/,/^}/p' -e '/^void lib_log(/p' -e '/^void hub_ctx(/,/^}/p' -e '/^void format_value(/,/^}/p' -e '/^void log_payload(/,/^}/p' \"$0\" > \"$1\"" ${ZHC_ADAPTER_CPP} ${GLUE_SLICE}
     DEPENDS ${ZHC_ADAPTER_CPP}
     VERBATIM)
 add_executable(adapter_glue_host_test
@@ -95,7 +95,15 @@ target_include_directories(tz_send_host_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../zap_common/include   # ATTR_KEY_MAX
     ${EZHC_INCLUDE})
 target_compile_options(tz_send_host_test PRIVATE -Wall -Wextra -Werror)
+find_package(Threads REQUIRED)
+target_link_libraries(tz_send_host_test PRIVATE Threads::Threads)   # two RPCs from two threads (W6-B fix round 2)
 add_test(NAME tz_send COMMAND tz_send_host_test)
+# One RPC frame answered before the next (src/rpc_gate.hpp, W6-B fix round 2 I-A).
+add_executable(rpc_gate_host_test test_rpc_gate.cpp)
+target_include_directories(rpc_gate_host_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../src)
+target_compile_options(rpc_gate_host_test PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(rpc_gate_host_test PRIVATE Threads::Threads)
+add_test(NAME rpc_gate COMMAND rpc_gate_host_test)
 # Every RuntimeContext zhc_adapter.cpp builds is filled by hub_ctx (directly or through configure_ctx) within the
 # next three lines, so no path misses the wall clock (W5-T2c review: the write path had none).
 add_test(NAME ctx_paths COMMAND sh -c "awk '/zhc::RuntimeContext ctx\\{\\};/ { n++; want = NR + 3 } want && NR <= want && /(hub_ctx|configure_ctx)\\(ctx,/ { ok++; want = 0 } END { print ok \"/\" n \" contexts filled by hub_ctx\"; exit !(n > 0 && ok == n) }' \"$0\"" ${ZHC_ADAPTER_CPP})
