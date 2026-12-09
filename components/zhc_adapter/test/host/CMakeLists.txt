@@ -118,12 +118,18 @@ add_executable(vzm36_route_host_test
     ${EZHC_ROOT}/definitions/inovelli/_shared.cpp
     ${EZHC_ROOT}/definitions/inovelli/_effects.cpp
     ${EZHC_ROOT}/definitions/_generic/_shared.cpp
+    ${EZHC_ROOT}/definitions/_shared_tables/tables.cpp
     ${EZHC_ROOT}/src/runtime/dispatch.cpp
     ${EZHC_ROOT}/src/runtime/definition_runtime.cpp
     ${EZHC_ROOT}/src/zcl/header.cpp
     ${EZHC_ROOT}/src/zcl/foundation.cpp
     ${EZHC_ROOT}/src/zcl/decoder.cpp
     ${EZHC_ROOT}/src/zcl/tuya_dp.cpp)
+# The shared tables (W6-S) hold every definition's tables; keep only the ones this definition uses, as the firmware
+# link does.
+set_source_files_properties(${EZHC_ROOT}/definitions/_shared_tables/tables.cpp
+    TARGET_DIRECTORY vzm36_route_host_test PROPERTIES COMPILE_OPTIONS "-fdata-sections")
+target_link_options(vzm36_route_host_test PRIVATE -Wl,--gc-sections)
 target_include_directories(vzm36_route_host_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../src
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../zap_common/include
