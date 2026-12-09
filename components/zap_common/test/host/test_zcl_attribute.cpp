@@ -165,6 +165,17 @@ int main() {
               "channel: null and empty keys are none; the base itself is channel 0");
     }
 
+    {   // Secrets: never logged, kept or retained (ZR-06; W6-T7b5 review C1: Easyiot ZB-ZL01 PINs, Tuya lock codes).
+        static const char* const kSecret[] = {"action_code", "pin_code", "unlock_door", "unlock_door_with_timeout",
+                                              "ephemeral_pin_code", "admin_code", "last_added_user_code"};
+        for (const char* k : kSecret) CHECK(zcl_attr_key_is_secret(k), k);
+        static const char* const kNot[] = {"user", "user_type", "user_enabled", "action_user", "ephemeral_clear_pin_code",
+                                           "ephemeral_clear_all_pin_code", "master_pin_mode", "learned_ir_code",
+                                           "ir_code_to_send", "rf_code", "error_code", "action", "unlock_door_x", ""};
+        for (const char* k : kNot) CHECK(!zcl_attr_key_is_secret(k), k);
+        CHECK(!zcl_attr_key_is_secret(nullptr), "secret: null key is none");
+    }
+
     printf("\n%s — %d failure(s)\n", s_failures ? "FAILED" : "ALL PASS",
            s_failures);
     return s_failures ? 1 : 0;

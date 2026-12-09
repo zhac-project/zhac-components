@@ -13,7 +13,19 @@
 
 #include "ha_discovery.h"
 
-#define ESP_LOGW(tag, ...) ((void)(tag))
+// The reject log of handle_command (W6-T7b5 review C1), formatted so the test can read it back.
+static std::string g_log;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-security"
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
+template <class... A> static void log_sink(const char*, const char* fmt, A&&... a) {
+    char line[512];
+    std::snprintf(line, sizeof(line), fmt, a...);
+    g_log += line;
+    g_log += '\n';
+}
+#pragma GCC diagnostic pop
+#define ESP_LOGW(tag, ...) log_sink(tag, __VA_ARGS__)
 static const char* TAG = "ha_bridge";
 enum class Op : uint8_t { RepublishAll, Device, Removed, Command, RetractAll };
 static bool        s_enabled = false;
@@ -29,6 +41,18 @@ static bool post(Op op, uint64_t ieee = 0, const char* key = nullptr, const char
     return true;
 }
 static const char* mqtt_gw_get_root_topic() { return "zhac"; }
+// handle_command's neighbours: the queued message and the platform's set (refuses everything here).
+#include "ha_bridge.h"
+struct Msg {
+    Op       op;
+    uint64_t ieee;
+    char     key[ATTR_KEY_MAX];
+    char     value[2 * ATTR_STR_MAX + 8];
+    char*    big;
+};
+static bool refuse_set(uint64_t, const char*, const char*) { return false; }
+static HaBridgePlatform g_plat{};
+static const HaBridgePlatform* s_plat = nullptr;
 #include <cstdlib>
 [[maybe_unused]] static void* ext_alloc(size_t n) { return std::malloc(n); }
 [[maybe_unused]] static void heap_caps_free(void* p) { std::free(p); }
@@ -86,6 +110,34 @@ int main() {
                                                     g_value == "{\"state\":\"ON\"}");
     expect("  toggle in lower case too", rx(dev, " toggle\n") && g_posted == 1 && g_value == "{\"state\":\"toggle\"}");
     expect("  anything else but an object is ours but dropped", rx(dev, "21") && g_posted == 0);
+    // W6-T7b5 review C1: a rejected command on a secret key (a lock PIN, an admin code) logs "<hidden>", never the
+    // digits; another key's value is shown.
+    g_plat.set_attr = refuse_set;
+    s_plat = &g_plat;
+    bool all = true;
+    for (const char* key : {"pin_code", "action_code", "unlock_door", "unlock_door_with_timeout", "ephemeral_pin_code",
+                            "admin_code", "last_added_user_code"}) {
+        Msg m{};
+        m.op = Op::Command;
+        m.ieee = 0x00158D0007A1B2C3ULL;
+        std::snprintf(m.key, sizeof(m.key), "%s", key);
+        std::snprintf(m.value, sizeof(m.value), "\"482915\"");
+        g_log.clear();
+        handle_command(m);
+        const bool ok = g_log.find("<hidden>") != std::string::npos && g_log.find("482915") == std::string::npos;
+        if (!ok) std::printf("  %s: %s", key, g_log.c_str());
+        all = all && ok;
+    }
+    expect("a rejected command on a secret key logs <hidden>, never the PIN", all);
+    {
+        Msg m{};
+        m.op = Op::Command;
+        std::snprintf(m.key, sizeof(m.key), "%s", "power_on_behavior");
+        std::snprintf(m.value, sizeof(m.value), "\"482915\"");
+        g_log.clear();
+        handle_command(m);
+        expect("  another key's rejected value is shown", g_log.find("482915") != std::string::npos);
+    }
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail;
 }

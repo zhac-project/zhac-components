@@ -78,9 +78,15 @@ static_assert(sizeof(ZclAttribute) == 152);
 // Values that are secrets, not device state (review 2026-10-24 ZR-06): the
 // PIN typed on an alarm keypad, which fz_ias_ace_arm decodes as action_code,
 // and a door lock's user PIN as it is set (tz_lock_pin_code, "<user>:<pin>").
+// Round 2026-12-07 W6-T7b5 review C1, from an audit of embedded-zhc's keys:
+// Easyiot ZB-ZL01's unlock_door (the PIN), unlock_door_with_timeout and
+// ephemeral_pin_code (objects carrying a PIN), and the Tuya locks' admin_code
+// (Daewoo WKE502Z, Immax) and last_added_user_code (the code a user entered).
 // Such a value goes out once with its press (rules, Lua, the hub page, MQTT
 // without retain) and is never logged, kept in the shadow or saved.
-inline constexpr const char* kZclSecretKeys[] = {"action_code", "pin_code"};
+inline constexpr const char* kZclSecretKeys[] = {"action_code",  "pin_code",           "unlock_door",
+                                                 "unlock_door_with_timeout", "ephemeral_pin_code",
+                                                 "admin_code",   "last_added_user_code"};
 
 inline bool zcl_attr_key_is_secret(const char* key) {
     if (!key) return false;

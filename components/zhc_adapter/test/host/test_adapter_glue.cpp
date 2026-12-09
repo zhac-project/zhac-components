@@ -15,7 +15,18 @@
 #include "zhc_adapter.h"
 #include "zhc/runtime/dispatch.hpp"
 
-template <class... A> static void log_sink(const char*, A&&...) {}
+// Every log line the glue writes, formatted (the secret checks read it back).
+static std::string g_log;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-security"
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
+template <class... A> static void log_sink(const char*, const char* fmt, A&&... a) {
+    char line[512];
+    std::snprintf(line, sizeof(line), fmt, a...);
+    g_log += line;
+    g_log += '\n';
+}
+#pragma GCC diagnostic pop
 #define ESP_LOGW(tag, ...) log_sink(tag, __VA_ARGS__)
 #define ESP_LOGD(tag, ...) log_sink(tag, __VA_ARGS__)
 #define pdTRUE 1
@@ -581,6 +592,37 @@ static void state_only_write() {
     g_af_send = nullptr;
 }
 
+// W6-T7b5 review C1: a set on a secret key (a lock PIN, an admin code) logs "<hidden>" on the send line, never the
+// digits; any other key shows its value.
+static void secret_values_hidden() {
+    g_af_send = af_count;
+    zhc::TzDispatchResult r{};
+    r.ok = true;
+    r.cluster_id = 0x0101;
+    r.frame_size = 3;
+    std::uint8_t frame[64] = {0x01, 0x00, 0x01};
+    zhc::Value v{};
+    v.type = zhc::ValueType::StringRef;
+    bool all = true;
+    for (const char* key : {"pin_code", "action_code", "unlock_door", "unlock_door_with_timeout", "ephemeral_pin_code",
+                            "admin_code", "last_added_user_code"}) {
+        v.str = std::strcmp(key, "unlock_door_with_timeout") == 0 ? R"({"timeout":10,"pin_code":"482915"})"
+              : std::strcmp(key, "ephemeral_pin_code") == 0       ? R"({"userid":1,"valid_times":3,"pincode":"482915"})"
+                                                                  : "482915";
+        g_log.clear();
+        send_encoded(kPlug, key, v, 0x1234, 1, r, frame, true);
+        const bool ok = g_log.find("<hidden>") != std::string::npos && g_log.find("482915") == std::string::npos;
+        if (!ok) std::printf("  %s: %s", key, g_log.c_str());
+        all = all && ok;
+    }
+    expect("a secret key's value is <hidden> on the send log line, never the PIN", all);
+    v.str = "482915";
+    g_log.clear();
+    send_encoded(kPlug, "power_on_behavior", v, 0x1234, 1, r, frame, true);
+    expect("another key's value is shown", g_log.find("482915") != std::string::npos);
+    g_af_send = nullptr;
+}
+
 // C10 (W5-T2c review, Critical): every context the hub builds -- decode, replay, write, configure, announce, poll --
 // comes from hub_ctx, which carries the wall clock (SWV-ZF2 rain_delay and plans are refused without it) and the
 // kept state. The ctx_paths ctest checks that each RuntimeContext in zhc_adapter.cpp is filled by it.
@@ -601,6 +643,7 @@ int main() {
     reply_path();
     def_polls();
     state_only_write();
+    secret_values_hidden();
     hub_ctx_carries_the_clock();
     kept_meter_pairs();
     meter_pairs_read_again();

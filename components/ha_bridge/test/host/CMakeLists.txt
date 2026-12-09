@@ -31,7 +31,7 @@ set(HA_BRIDGE_CPP ${COMPONENTS_DIR}/ha_bridge/ha_bridge.cpp)
 set(RX_SLICE ${CMAKE_CURRENT_BINARY_DIR}/on_mqtt_rx.inc)
 add_custom_command(
     OUTPUT ${RX_SLICE}
-    COMMAND sh -c "sed -n '/^bool ha_bridge_on_mqtt_rx/,/^}/p' \"$0\" > \"$1\"" ${HA_BRIDGE_CPP} ${RX_SLICE}
+    COMMAND sh -c "sed -n -e '/^bool ha_bridge_on_mqtt_rx/,/^}/p' -e '/^void handle_command(/,/^}/p' \"$0\" > \"$1\"" ${HA_BRIDGE_CPP} ${RX_SLICE}
     DEPENDS ${HA_BRIDGE_CPP}
     VERBATIM)
 add_executable(ha_command_rx_host_test
