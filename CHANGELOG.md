@@ -7,6 +7,12 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 ## [Unreleased]
 
+### Changed
+
+- **`zhc_adapter` builds with `-Os`** (W6-S): the device library (~6000 definitions and their converters) is the
+  largest part of the hub image and the P4 app no longer fit its 0x600000 OTA slot. Only this component changes;
+  the rest of the firmware keeps `CONFIG_COMPILER_OPTIMIZATION_PERF`. P4 image 6,995,104 -> 6,836,416 B.
+
 ### Added
 
 - **Settings held for the device's next report, frames from another hub endpoint, pauses between frames** (SLS round

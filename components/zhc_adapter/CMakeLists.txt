@@ -167,4 +167,9 @@ idf_component_register(
 target_compile_options(${COMPONENT_LIB} PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wno-missing-field-initializers>
 )
+# Size, not speed: ~5000 device definitions and their converters make
+# this the largest component in the image (W6-S, 2026-12-09: P4 app
+# overflowed its 0x600000 OTA slot at -O2). The rest of the firmware keeps
+# CONFIG_COMPILER_OPTIMIZATION_PERF; the later -Os wins over IDF's -O2.
+target_compile_options(${COMPONENT_LIB} PRIVATE -Os)
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_20)
