@@ -242,7 +242,7 @@ bool base_handles_cluster(const zhc::PreparedDefinition* base,
         }
         return false;
     };
-    for (std::uint8_t i = 0; i < base->exposes_count; ++i) {
+    for (std::size_t i = 0; i < base->exposes_count; ++i) {   // 16-bit count (Danfoss Icon2: 276)
         if (is_key(base->exposes[i].name)) return true;
     }
     // The same map the adapter derives a datapoint definition's exposes from.
@@ -514,7 +514,7 @@ void rebuild(const FallbackSlot& s, BuiltDef& b,
     b.def.model                = b.model;
     b.def.vendor               = b.manufacturer;
     b.def.exposes              = b.exposes;
-    b.def.exposes_count        = static_cast<std::uint8_t>(b.n_exposes);
+    b.def.exposes_count        = static_cast<std::uint16_t>(b.n_exposes);
     b.def.from_zigbee          = b.fz;
     b.def.from_zigbee_count    = static_cast<std::uint8_t>(b.n_fz);
     b.def.to_zigbee            = b.tz;

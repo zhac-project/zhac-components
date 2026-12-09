@@ -85,6 +85,7 @@ target_include_directories(adapter_glue_host_test PRIVATE
     ${EZHC_INCLUDE}/..)   # definitions/_generic/_shared.hpp
 target_compile_options(adapter_glue_host_test PRIVATE -Wall -Wextra -Werror)
 add_test(NAME adapter_glue COMMAND adapter_glue_host_test)
+set_tests_properties(adapter_glue PROPERTIES TIMEOUT 60)   # an 8-bit loop over 300 exposes never ends
 # One set message (several keys, several frames) through the library's real dispatcher (src/tz_send.hpp, W6-T2).
 add_executable(tz_send_host_test
     test_tz_send.cpp
@@ -154,6 +155,7 @@ target_include_directories(fallback_supplement_host_test PRIVATE
     ${EZHC_INCLUDE}/..)   # definitions/_generic/_shared.hpp
 target_compile_options(fallback_supplement_host_test PRIVATE -Wall -Wextra -Werror)
 add_test(NAME fallback_supplement COMMAND fallback_supplement_host_test)
+set_tests_properties(fallback_supplement PROPERTIES TIMEOUT 60)
 
 # Every definition in the hub's merged registry (merge_registries, cut out of zhc_adapter.cpp) through the real exposes
 # writer and zhac_adapter_exposes_json (round 2026-12-07 C4): no list cut or dropped, and the largest ones. Links

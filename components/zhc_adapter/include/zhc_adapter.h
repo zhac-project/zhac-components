@@ -122,9 +122,11 @@ bool zhac_adapter_try_decode(uint64_t ieee,
 // 0x00 as a placeholder. The hook returns the TSN it put on the air (1..255),
 // or 0 when nothing was sent: a device's response echoes that number, and the
 // adapter matches it against the writes it holds for a sleeping device.
+// `profile_id`: the frame's APS profile, 0 = the radio's default (Home Automation 0x0104); a converter may name
+// another (Shelly Gen4 RPC: 0xC001, TzDispatchResult::profile_id; W6-H H3).
 typedef uint8_t (*zhac_af_send_fn_t)(uint16_t nwk_addr, uint8_t dst_ep,
                                       uint16_t cluster_id,
-                                      const uint8_t* zcl_data, size_t zcl_len);
+                                      const uint8_t* zcl_data, size_t zcl_len, uint16_t profile_id);
 
 void zhac_adapter_register_send(zhac_af_send_fn_t fn);
 
@@ -385,6 +387,10 @@ void zhac_adapter_set_local_exposes_fn(zhac_local_exposes_fn fn);
 // late-identity fill, rename, rejoin with a different interview
 // outcome — and when a device is removed from the pool so its slot
 // doesn't serve a stale def to the next joiner.
+// The device's Basic applicationVersion (0x0001, 0-255) as the interview read it: kept with the device's values in
+// flash and used to match its definition, as z2m's fingerprint applicationVersion (HOBEIAN ZG-101Z vs ZG-101ZD).
+// Anything else is ignored; a new value drops the device's cached definition.
+void zhac_adapter_set_app_version(uint64_t ieee, int app_version);
 void zhac_adapter_invalidate_def_cache(uint64_t ieee);
 
 // ── Declarative configure-step hooks (v2) ────────────────────────────

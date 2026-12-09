@@ -190,3 +190,22 @@ bool zigbee_parse_basic_identity(const uint8_t* data, uint8_t data_len,
     }
     return any;
 }
+
+int zigbee_parse_app_version(const uint8_t* data, uint8_t data_len) {
+    if (!data || data_len < 3) return -1;
+    uint8_t pos = (data[0] & 0x04) ? 5 : 3;
+    if (pos > data_len || data[pos - 1] != 0x01) return -1;   // Read Attributes Response only
+    while (pos + 3 <= data_len) {
+        const uint16_t attr = (uint16_t)data[pos] | ((uint16_t)data[pos + 1] << 8);
+        const uint8_t status = data[pos + 2];
+        pos += 3;
+        if (status != 0x00) continue;
+        if (pos >= data_len) break;
+        const uint8_t type = data[pos++];
+        const int val_sz = zcl_value_size(type, data + pos, (uint8_t)(data_len - pos));
+        if (val_sz < 0 || pos + val_sz > data_len) return -1;
+        if (attr == 0x0001 && type == 0x20 && val_sz == 1) return data[pos];
+        pos += (uint8_t)val_sz;
+    }
+    return -1;
+}

@@ -103,7 +103,7 @@ struct Expose {
     const char* category = nullptr;
     JsonArrayConst values;
     bool has_min = false, has_max = false, has_step = false;
-    long min = 0, max = 0, step = 0;
+    double min = 0, max = 0, step = 0;   // fractional too: -2.5..2.5 step 0.1 (the hub's value_decimals, W6-H H2)
     bool used = false;
 
     bool is(const char* t) const { return type && strcmp(type, t) == 0; }
@@ -124,9 +124,9 @@ Expose read_expose(JsonObjectConst o) {
     e.unit     = o["unit"] | (const char*)nullptr;
     e.category = o["category"] | (const char*)nullptr;
     e.values   = o["values"].as<JsonArrayConst>();
-    if (o["value_min"].is<long>())  { e.has_min = true;  e.min  = o["value_min"].as<long>(); }
-    if (o["value_max"].is<long>())  { e.has_max = true;  e.max  = o["value_max"].as<long>(); }
-    if (o["value_step"].is<long>()) { e.has_step = true; e.step = o["value_step"].as<long>(); }
+    if (o["value_min"].is<double>())  { e.has_min = true;  e.min  = o["value_min"].as<double>(); }
+    if (o["value_max"].is<double>())  { e.has_max = true;  e.max  = o["value_max"].as<double>(); }
+    if (o["value_step"].is<double>()) { e.has_step = true; e.step = o["value_step"].as<double>(); }
     return e;
 }
 

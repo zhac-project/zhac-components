@@ -19,7 +19,7 @@ bool holdable(std::uint16_t cluster, const std::uint8_t* zcl, std::size_t len) {
 
 bool Queue::hold(std::uint64_t ieee, const char* key, bool query, std::uint8_t ep,
                  std::uint16_t cluster, const std::uint8_t* bytes, std::size_t len,
-                 std::uint32_t now_ms, std::uint8_t sent_tsn) {
+                 std::uint32_t now_ms, std::uint8_t sent_tsn, std::uint16_t profile) {
     if (!key || len > kFrameMax) return false;
     if (!query && (!bytes || len == 0)) return false;
 
@@ -51,6 +51,7 @@ bool Queue::hold(std::uint64_t ieee, const char* key, bool query, std::uint8_t e
     slot->born_ms = now_ms;
     slot->last_ms = now_ms;                             // the first copy went out just now
     slot->sent_tsn[0] = sent_tsn;
+    slot->profile = profile;
     return true;
 }
 

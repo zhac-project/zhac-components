@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 #include "zhc_adapter_fallback.hpp"
 #include "zhc_adapter_internal.hpp"
@@ -70,7 +71,7 @@ static zhc::Expose ex(const char* name, zhc::ExposeType type = zhc::ExposeType::
 }
 
 static bool exposes(const zhc::PreparedDefinition* d, const char* name) {
-    for (std::uint8_t i = 0; d && i < d->exposes_count; i++)
+    for (std::size_t i = 0; d && i < d->exposes_count; i++)   // 16-bit count (W6-H H1)
         if (!std::strcmp(d->exposes[i].name, name)) return true;
     return false;
 }
@@ -168,6 +169,22 @@ static void exposes_only() {
     expect("exposes state_l1 / state_l2 + temperature: no state, no temperature", !exposes(s, "state") &&
            !exposes(s, "temperature"));
     expect("exposes state_l1 / state_l2 + temperature: no supplement at all", s == nullptr);
+}
+
+// W6-B2 H1: exposes_count is 16-bit (Danfoss Icon2: 276 rows). A base definition with 300 exposes, the covering
+// key at row 299: found (an 8-bit index would wrap at 256 and never end).
+static void three_hundred_exposes() {
+    static std::string names[300];
+    static zhc::Expose exs[300];
+    for (int k = 0; k < 300; ++k) {
+        names[k] = k == 299 ? "temperature" : "n" + std::to_string(k);
+        exs[k] = ex(names[k].c_str(), zhc::ExposeType::Numeric, zhc::Access::State);
+    }
+    zhc::PreparedDefinition d{};
+    d.model = "Icon2-like"; d.vendor = "test";
+    d.exposes = exs; d.exposes_count = 300;
+    const auto* s = supplement(d, 1, {0x0402});
+    expect("300 exposes, temperature at row 299: covered, no temperature supplement", !exposes(s, "temperature"));
 }
 
 // A Tuya datapoint-map definition without an expose table (review 2026-12-08 M-1): the keys its map yields are
@@ -277,6 +294,7 @@ static void refilled_after_reboot() {
 }
 
 int main() {
+    three_hundred_exposes();
     refilled_after_reboot();
     livolo_decoding_onoff();
     livolo_decoding_powercfg();

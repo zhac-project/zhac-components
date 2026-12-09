@@ -616,34 +616,38 @@ void merge_registries() {
 EXT_RAM_BSS_ATTR zhac_def_memo::Memo<const zhc::PreparedDefinition*> g_def_memo;
 SemaphoreHandle_t g_def_memo_mtx = xSemaphoreCreateMutex();
 
+// `app_version`: the device's Basic applicationVersion, -1 when not known (z2m fingerprints may name it: HOBEIAN
+// ZG-101Z is TS004F / _TZ3000_abrsvsou at 145, ZG-101ZD otherwise; W6-B2 H6).
 const zhc::PreparedDefinition* find_definition(const char* model_id,
-                                                 const char* manu_name) {
+                                                 const char* manu_name, int app_version = -1) {
     const bool memo = g_def_memo_mtx && g_merged_ready.load(std::memory_order_acquire);
     const zhc::PreparedDefinition* def = nullptr;
     if (memo) {
         xSemaphoreTake(g_def_memo_mtx, portMAX_DELAY);
-        const bool hit = g_def_memo.get(model_id, manu_name, &def);
+        const bool hit = g_def_memo.get(model_id, manu_name, &def, app_version);
         xSemaphoreGive(g_def_memo_mtx);
         if (hit) return def;
     }
     // The walk runs unlocked: one cold lookup must not stall the others' hits.
     std::span<const zhc::PreparedDefinition* const> view(
         g_merged, g_merged_count);
-    def = zhc::find_definition(model_id, manu_name, view);
+    def = zhc::find_definition(model_id, manu_name, view, {}, app_version);
     if (memo) {
         xSemaphoreTake(g_def_memo_mtx, portMAX_DELAY);
-        g_def_memo.put(model_id, manu_name, def);
+        g_def_memo.put(model_id, manu_name, def, app_version);
         xSemaphoreGive(g_def_memo_mtx);
     }
     return def;
 }
+
+int app_version_of(std::uint64_t ieee);   // the kept Basic applicationVersion (below), -1 for none
 
 // Registry first, cluster-based fallback second. `ieee == 0` → registry
 // only (used by callers that don't have a device record).
 const zhc::PreparedDefinition* resolve_definition(std::uint64_t ieee,
                                                     const char* model_id,
                                                     const char* manu_name) {
-    if (const auto* def = find_definition(model_id, manu_name)) return def;
+    if (const auto* def = find_definition(model_id, manu_name, ieee ? app_version_of(ieee) : -1)) return def;
     if (ieee == 0) return nullptr;
     return zhc_fallback::synth_definition(ieee, model_id, manu_name, nullptr);
 }
@@ -926,7 +930,7 @@ namespace {
 // Send-when-awake (defined with the send path below): hold a frame for a
 // device that sleeps between polls; note that a device just transmitted.
 void wake_hold(uint64_t ieee, const char* key, bool query, uint8_t ep,
-               uint16_t cluster, const uint8_t* bytes, size_t len, uint8_t sent_tsn);
+               uint16_t cluster, const uint8_t* bytes, size_t len, uint8_t sent_tsn, uint16_t profile);
 void wake_seen(uint64_t ieee, uint16_t nwk, const zhc::DispatchResult* result);
 void wake_write_rsp(uint64_t ieee, uint16_t cluster, uint8_t tsn, const uint8_t* rec, size_t n);
 // Meter polling (defined with the send path below): stop polling a device;
@@ -1177,7 +1181,8 @@ void attr_load_locked(std::uint16_t idx, std::uint64_t ieee) {
     if (!g_kept.needs_load(idx)) return;
     const int n = g_attr_load ? g_attr_load(ieee, g_attr_blob, sizeof(g_attr_blob)) : 0;
     g_kept.loaded(idx, n >= 0, g_attr_blob, n > 0 ? std::min(static_cast<std::size_t>(n), sizeof(g_attr_blob)) : 0);
-    if (n == 0) g_kept.note_missing(idx, wake_now_ms(), kAttrRereadMs);
+    // No meter pair kept (none at all, or only the applicationVersion record): read them again after the delay.
+    if (n >= 0 && !g_kept.has(idx)) g_kept.note_missing(idx, wake_now_ms(), kAttrRereadMs);
 }
 
 bool attr_get_bridge(std::uint16_t idx, std::uint8_t ep, std::uint16_t cluster, std::uint16_t attr,
@@ -1199,6 +1204,15 @@ void attr_save_bridge(std::uint16_t idx, std::uint8_t ep, std::uint16_t cluster,
     if (!l.ok) return;
     attr_load_locked(idx, a.ieee);
     g_kept.put(idx, ep, cluster, attr, value);
+}
+
+// The device's Basic applicationVersion, kept with its meter pairs (genBasic 0x0001 on endpoint 0, the same blob in
+// flash, so it outlives a restart), for definition matching (W6-B2 H6). -1 when the interview never read one.
+int app_version_of(std::uint64_t ieee) {
+    const std::uint16_t idx = resolve_device_index(ieee);
+    if (idx == kInvalidDeviceIndex) return -1;
+    std::uint32_t v = 0;
+    return attr_get_bridge(idx, 0, 0x0000, 0x0001, &v) && v <= 255 ? static_cast<int>(v) : -1;
 }
 
 // The endpoints that list a cluster, for the configure walker's meter rows (one per endpoint, its own pair).
@@ -1410,7 +1424,7 @@ extern "C" bool zhac_adapter_configure(uint64_t ieee, uint16_t nwk,
                       static_cast<unsigned long long>(ieee), tuya_ep);
             // A battery valve answering the bind may doze off before it polls
             // for this query; ask again when it next transmits.
-            wake_hold(ieee, "#query", true, tuya_ep, 0xEF00, nullptr, 0, 0);
+            wake_hold(ieee, "#query", true, tuya_ep, 0xEF00, nullptr, 0, 0, 0);
         }
     }
 
@@ -1505,6 +1519,15 @@ extern "C" void zhac_adapter_fallback_clear(uint64_t ieee) {
     clear_cached_defs_for(ieee);
     meter_forget(ieee);
     attr_forget(ieee);   // device removed (device_cmd): its meter pairs too
+}
+
+extern "C" void zhac_adapter_set_app_version(uint64_t ieee, int app_version) {
+    if (!ieee || app_version < 0 || app_version > 255) return;
+    const std::uint16_t idx = resolve_device_index(ieee);
+    if (idx == kInvalidDeviceIndex) return;
+    if (app_version_of(ieee) == app_version) return;
+    attr_save_bridge(idx, 0, 0x0000, 0x0001, static_cast<std::uint32_t>(app_version));
+    clear_cached_defs_for(ieee);   // the version may pick another definition
 }
 
 extern "C" void zhac_adapter_invalidate_def_cache(uint64_t ieee) {
@@ -1685,6 +1708,23 @@ extern "C" size_t zhac_adapter_build_exposes_json(uint64_t ieee,
         int w = snprintf(tmp, sizeof(tmp), "%d", static_cast<int>(n));
         if (w > 0) write(tmp);
     };
+    // A bound or step stored in units of 10^-d (Expose::value_decimals, W6-H H2) as z2m writes the number:
+    // -25 with 1 -> -2.5, 35995 -> 3599.5, 1 -> 0.1, 100 -> 10. Integer digits only, no float rounding.
+    auto write_scaled = [&](std::int32_t n, std::uint8_t d) {
+        if (d == 0 || d > 9) { write_int(n); return; }
+        const std::int64_t v = n;
+        const std::uint64_t m = static_cast<std::uint64_t>(v < 0 ? -v : v);
+        std::uint64_t p = 1;
+        for (std::uint8_t k = 0; k < d; ++k) p *= 10;
+        std::uint64_t frac = m % p;
+        unsigned digits = d;
+        while (frac && frac % 10 == 0) { frac /= 10; --digits; }
+        char tmp[32];
+        int w = frac ? snprintf(tmp, sizeof(tmp), "%s%llu.%0*llu", v < 0 ? "-" : "", static_cast<unsigned long long>(m / p),
+                                static_cast<int>(digits), static_cast<unsigned long long>(frac))
+                     : snprintf(tmp, sizeof(tmp), "%s%llu", v < 0 && m / p ? "-" : "", static_cast<unsigned long long>(m / p));
+        if (w > 0) write(tmp);
+    };
 
     auto category_str = [](zhc::ExposeCategory c) -> const char* {
         switch (c) {
@@ -1725,11 +1765,12 @@ extern "C" size_t zhac_adapter_build_exposes_json(uint64_t ieee,
         // slider scales correctly without per-def edits. Emitted as z2m's value_min/value_max.
         if (e.type == zhc::ExposeType::Numeric) {
             std::int32_t lo = e.value_min, hi = e.value_max, st = e.value_step;
-            if (hi <= lo) zhc::default_numeric_range(e.name, lo, hi, st);
+            std::uint8_t dec = e.value_decimals;   // the name table's defaults are whole numbers
+            if (hi <= lo) { zhc::default_numeric_range(e.name, lo, hi, st); dec = 0; }
             if (hi > lo) {
-                write(",\"value_min\":"); write_int(lo);
-                write(",\"value_max\":"); write_int(hi);
-                if (st > 0) { write(",\"value_step\":"); write_int(st); }
+                write(",\"value_min\":"); write_scaled(lo, dec);
+                write(",\"value_max\":"); write_scaled(hi, dec);
+                if (st > 0) { write(",\"value_step\":"); write_scaled(st, dec); }
             }
         }
         write("}");
@@ -1737,7 +1778,7 @@ extern "C" size_t zhac_adapter_build_exposes_json(uint64_t ieee,
     auto already_emitted_name = [&](const char* name,
                                      const zhc::PreparedDefinition* earlier) -> bool {
         if (!earlier || !earlier->exposes || !name) return false;
-        for (std::uint8_t i = 0; i < earlier->exposes_count; i++) {
+        for (std::size_t i = 0; i < earlier->exposes_count; i++) {
             const char* n = earlier->exposes[i].name;
             if (n && std::strcmp(n, name) == 0) return true;
         }
@@ -1746,7 +1787,7 @@ extern "C" size_t zhac_adapter_build_exposes_json(uint64_t ieee,
 
     write("[");
     if (have_primary) {
-        for (std::uint8_t i = 0; i < def->exposes_count; i++) {
+        for (std::size_t i = 0; i < def->exposes_count; i++) {
             emit_one(def->exposes[i]);
         }
     }
@@ -1760,7 +1801,7 @@ extern "C" size_t zhac_adapter_build_exposes_json(uint64_t ieee,
         // Drop names already emitted by the primary def (or its datapoint
         // map) so the UI doesn't show duplicate "state"/"battery"/etc. rows
         // when a DIY fork extends a registry-matched device.
-        for (std::uint8_t i = 0; i < supp->exposes_count; i++) {
+        for (std::size_t i = 0; i < supp->exposes_count; i++) {
             const auto& e = supp->exposes[i];
             if (already_emitted_name(e.name, def) || synthesized(e.name)) continue;
             emit_one(e);
@@ -2170,13 +2211,13 @@ std::uint32_t wake_now_ms() {
 // `sent_tsn`: the TSN the radio hook numbered the first copy with (0: it did not go out), so the device's
 // Write Attributes Response, which echoes it, finds this entry (Queue::on_write_rsp).
 void wake_hold(uint64_t ieee, const char* key, bool query, uint8_t ep,
-               uint16_t cluster, const uint8_t* bytes, size_t len, uint8_t sent_tsn) {
+               uint16_t cluster, const uint8_t* bytes, size_t len, uint8_t sent_tsn, uint16_t profile) {
     if (!g_is_sleepy || !g_wake_mtx || !g_wake_task) return;
     if (!query && !zhac_wake::holdable(cluster, bytes, len)) return;
     if (!g_is_sleepy(ieee)) return;
     bool held = false;
     if (xSemaphoreTake(g_wake_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
-        held = g_wake.hold(ieee, key, query, ep, cluster, bytes, len, wake_now_ms(), sent_tsn);
+        held = g_wake.hold(ieee, key, query, ep, cluster, bytes, len, wake_now_ms(), sent_tsn, profile);
         xSemaphoreGive(g_wake_mtx);
     }
     if (held) {
@@ -2567,7 +2608,7 @@ void wake_task(void*) {
                     sent = g_cfg_cmd && g_cfg_cmd(f.ieee, f.nwk, f.ep, f.cluster, 0x03, nullptr, 0, 0, 0, 0);
                 } else {
                     // The hook numbers the copy it sends; the queue keeps the number to match the answer to it.
-                    const uint8_t tsn = g_af_send ? g_af_send(f.nwk, f.ep, f.cluster, f.bytes, f.len) : 0;
+                    const uint8_t tsn = g_af_send ? g_af_send(f.nwk, f.ep, f.cluster, f.bytes, f.len, f.profile) : 0;
                     sent = tsn != 0;
                     if (sent && xSemaphoreTake(g_wake_mtx, portMAX_DELAY) == pdTRUE) {
                         g_wake.note_resend(f, tsn);
@@ -2629,12 +2670,13 @@ bool send_encoded(uint64_t ieee, const char* key, const zhc::Value& value, uint1
         return true;
     }
     if (!g_af_send) return false;
+    // The converter's APS profile, 0 = the radio's default (Home Automation); Shelly Gen4 RPC: 0xC001 (W6-H H3).
     const uint8_t sent_tsn = g_af_send(nwk, target_ep, r.cluster_id,
-                                       frame, r.frame_size);
+                                       frame, r.frame_size, r.profile_id);
     const bool sent = sent_tsn != 0;
     if (!main) return sent;
     // Also when the send failed: a device asleep is exactly when it does.
-    wake_hold(ieee, key, false, target_ep, r.cluster_id, frame, r.frame_size, sent_tsn);
+    wake_hold(ieee, key, false, target_ep, r.cluster_id, frame, r.frame_size, sent_tsn, r.profile_id);
     // The reads the converter asked for go to the endpoint the command went to. Only after a command that left: a
     // read of a state nothing changed tells nothing.
     if (sent) readback_request(ieee, nwk, target_ep, r.read_back);
@@ -2863,7 +2905,7 @@ extern "C" bool zhac_adapter_key_is_state(uint64_t ieee, const char* model_id,
                                           const char* manufacturer_name, const char* key) {
     const zhc::PreparedDefinition* def = resolve_definition(ieee, model_id, manufacturer_name);
     if (!def || !def->exposes || !key) return false;
-    for (std::uint8_t i = 0; i < def->exposes_count; ++i)
+    for (std::size_t i = 0; i < def->exposes_count; ++i)
         if (std::strcmp(def->exposes[i].name, key) == 0)
             return def->exposes[i].access != zhc::Access::Set;
     return false;

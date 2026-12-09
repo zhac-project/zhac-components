@@ -3,8 +3,9 @@
 //
 // The attribute values embedded-zhc keeps for each device across a restart (zhc::g_cluster_attr_store, its
 // attr_store.hpp): today a meter's multiplier / divisor pairs, which z2m keeps in its database and scales every
-// reading by. One table for every device, records keyed by device slot, endpoint, cluster and attribute, and the
-// blob a device's records are kept in flash as. Pure C++, no ESP-IDF, so it has a host test (test/host); the
+// reading by, and the hub's own record of the device's Basic applicationVersion (genBasic 0x0001, endpoint 0). One
+// table for every device, records keyed by device slot, endpoint, cluster and attribute, and the blob a device's
+// records are kept in flash as. Pure C++, no ESP-IDF, so it has a host test (test/host); the
 // adapter adds the lock, the read-once per boot and the flash.
 #pragma once
 
@@ -59,10 +60,12 @@ public:
         for (Rec& r : recs_[idx]) r = Rec{};
     }
 
+    // Whether the device has a meter pair kept: genBasic records (cluster 0: its applicationVersion, W6-B2 H6) are
+    // not pairs, so a meter that has only those is still read again for its pairs (take_reread).
     bool has(std::uint16_t idx) const {
         if (idx >= Slots) return false;
         for (const Rec& r : recs_[idx])
-            if (r.used) return true;
+            if (r.used && r.cluster != 0x0000) return true;
         return false;
     }
 
@@ -128,6 +131,8 @@ public:
              std::uint32_t* out) const {
         return idx < Slots && table_.get(idx, ep, cluster, attr, out);
     }
+    // A meter pair kept for the device (Table::has).
+    bool has(std::uint16_t idx) const { return idx < Slots && table_.has(idx); }
     // As Table::put; a change marks the device for the next write.
     int put(std::uint16_t idx, std::uint8_t ep, std::uint16_t cluster, std::uint16_t attr, std::uint32_t value) {
         if (idx >= Slots) return -1;

@@ -24,8 +24,15 @@ static const char* TAG = "zhc_send";
 // device's Write Attributes Response against it (zhac_af_send_fn_t).
 extern "C" uint8_t zhc_send_af(uint16_t nwk_addr, uint8_t dst_ep,
                                 uint16_t cluster_id,
-                                const uint8_t* zcl_data, size_t zcl_len) {
+                                const uint8_t* zcl_data, size_t zcl_len, uint16_t profile_id) {
     if (!zcl_data || zcl_len < 3 || zcl_len > 200) return 0;
+    // ZNP's AF_DATA_REQUEST takes the profile of the registered source endpoint: one with another APS profile
+    // (Shelly Gen4 RPC 0xC001) cannot be sent on this radio path; refused, said plainly.
+    if (profile_id != 0 && profile_id != 0x0104) {
+        ESP_LOGW(TAG, "cluster 0x%04x: APS profile 0x%04x not sent (the ZNP path has Home Automation only)",
+                 cluster_id, profile_id);
+        return 0;
+    }
 
     // Patch TSN into the ZCL header (byte 1). Encoder writes 0x00 as a
     // placeholder; we own the global sequence so responses correlate

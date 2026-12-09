@@ -37,6 +37,7 @@ struct Frame {
     bool          used;
     bool          query;       // Tuya dataQuery: resent once, no key to confirm it
     bool          due;         // marked by on_wake, collected by take_due
+    std::uint16_t profile;     // the APS profile it went with, 0 = the radio's default (Shelly RPC 0xC001; in padding)
     std::uint64_t ieee;
     std::uint16_t nwk;         // the address the device last spoke from
     char          key[kKeyMax + 1];
@@ -63,7 +64,7 @@ public:
     // library's placeholder TSN 0, not this number: the radio hook numbers its copy.
     bool hold(std::uint64_t ieee, const char* key, bool query, std::uint8_t ep,
               std::uint16_t cluster, const std::uint8_t* bytes, std::size_t len,
-              std::uint32_t now_ms, std::uint8_t sent_tsn = 0);
+              std::uint32_t now_ms, std::uint8_t sent_tsn = 0, std::uint16_t profile = 0);
 
     // A frame take_due handed out was sent with `tsn` (0: the send failed). The entry
     // keeps the last two TSNs sent, so a response to the copy before is still known.

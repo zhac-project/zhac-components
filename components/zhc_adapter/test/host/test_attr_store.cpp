@@ -155,7 +155,24 @@ static void test_kept_retry_and_reread() {
     assert(!k.take_reread(0xFFFFF000u + 100, &idx) && k.take_reread(0xFFFFF000u + 60000, &idx) && idx == 0);
 }
 
+// W6-B2 H6: the device's Basic applicationVersion is kept here too (genBasic 0x0001, endpoint 0), persisted with
+// the blob; it is not a meter pair, so a meter that has only it is still read again for its pairs.
+static void test_app_version_is_not_a_pair() {
+    Kept<4, 16> k;
+    std::uint16_t idx = 9;
+    k.loaded(1, true, nullptr, 0);
+    assert(k.put(1, 0, 0x0000, 0x0001, 145) == 1);
+    std::uint32_t v = 0;
+    assert(k.get(1, 0, 0x0000, 0x0001, &v) && v == 145);
+    k.note_missing(1, 0, 60000);
+    assert(k.take_reread(60000, &idx) && idx == 1);
+    std::uint8_t blob[64];
+    std::size_t len = 0;
+    assert(k.take_dirty(&idx, blob, sizeof blob, &len) && idx == 1 && len == kRecBytes);   // persisted
+}
+
 int main() {
+    test_app_version_is_not_a_pair();
     test_get_put();
     test_kept_retry_and_reread();
     test_kept_writes_once_per_device();

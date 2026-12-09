@@ -938,6 +938,16 @@ int main() {
         CHECK(strcmp(mo, "A?B??C\xC3\xA9") == 0, "control bytes become '?', UTF-8 stays");
         CHECK(strlen(mf) == 32 && strspn(mf, "x") == 32, "a cut never keeps half a character");
 
+        // W6-B2 H6: Basic applicationVersion (0x0001, uint8) out of the interview's read: HOBEIAN ZG-101Z answers
+        // 145 (z2m's fingerprint), so the hub can tell it from ZG-101ZD. A failed read or none: -1.
+        const uint8_t av[] = {0x18, 0x04, 0x01, 0x04, 0x00, 0x86,                      // 0x0004 unsupported
+                              0x01, 0x00, 0x00, 0x20, 145,                             // 0x0001 uint8 145
+                              0x05, 0x00, 0x00, 0x42, 0x06, 'T', 'S', '0', '0', '4', 'F'};
+        CHECK(zigbee_parse_app_version(av, sizeof(av)) == 145, "applicationVersion 145 read");
+        const uint8_t no_av[] = {0x18, 0x05, 0x01, 0x01, 0x00, 0x86, 0x05, 0x00, 0x00, 0x42, 0x01, 'X'};
+        CHECK(zigbee_parse_app_version(no_av, sizeof(no_av)) == -1, "  unsupported: -1");
+        CHECK(zigbee_parse_app_version(nullptr, 0) == -1, "  no frame: -1");
+
         const uint8_t bad[] = {0xFF, 0x80, 'Z', 0x00, 'Q'};
         uint8_t g[3 + 5 + sizeof(bad)] = {0x18, 0x02, 0x01, 0x05, 0x00, 0x00, 0x42, sizeof(bad)};
         memcpy(g + 8, bad, sizeof(bad));

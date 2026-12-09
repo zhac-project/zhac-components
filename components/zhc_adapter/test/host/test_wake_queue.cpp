@@ -370,6 +370,24 @@ static void test_holds_a_66_byte_schedule() {
     std::printf("wake_queue: Frame %zu bytes, queue %zu bytes\n", sizeof(Frame), sizeof(Queue));
 }
 
+// W6-B2 H3: a held frame keeps the APS profile it went with (Shelly Gen4 RPC 0xC001), for its resend; 0 = default.
+static void test_profile_kept() {
+    Queue q;
+    Frame f{};
+    const std::uint8_t w[7] = {0x14, 0x90, 0x14, 0x00, 0x02, 0x01, 0x00};
+    assert(q.hold(kTrv, "switch_type_sw1", false, 239, 0xFC01, w, sizeof(w), 1000, 0x11, 0xC001));
+    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 1000, 0x12));
+    const std::uint32_t t = 1000 + kMinGapMs + 1;
+    assert(q.on_wake(kTrv, 0x12EC, t, none) == 2);
+    std::uint16_t seen[2] = {};
+    for (int k = 0; k < 2; ++k) {
+        assert(q.take_due(t, f));
+        seen[k] = f.profile;
+    }
+    assert((seen[0] == 0xC001 && seen[1] == 0) || (seen[0] == 0 && seen[1] == 0xC001));
+    assert(sizeof(Frame) == 168);   // the field sits in padding: no RAM
+}
+
 int main() {
     test_holdable();
     test_report_of_the_key_confirms();
@@ -395,6 +413,7 @@ int main() {
     test_undivided_byte_in_manufacturer_code();
     test_reserved_frame_types_not_held();
     test_holds_a_66_byte_schedule();
+    test_profile_kept();
     std::printf("wake_queue host tests: ok\n");
     return 0;
 }

@@ -197,10 +197,11 @@ bool answers_read(const PreparedDefinition& def, std::uint16_t cluster_id) {
 // poll_callback) against stand-ins for the radio, the wake queue, the read-back queue and the configure context.
 #include <atomic>
 static zhac_af_send_fn_t g_af_send = nullptr;
-struct WakeHold { std::string key; std::size_t len; };
+struct WakeHold { std::string key; std::size_t len; std::uint16_t profile; };
 static std::vector<WakeHold> g_holds;
-static void wake_hold(uint64_t, const char* key, bool, uint8_t, uint16_t, const uint8_t*, size_t len, uint8_t) {
-    g_holds.push_back({key, len});
+static void wake_hold(uint64_t, const char* key, bool, uint8_t, uint16_t, const uint8_t*, size_t len, uint8_t,
+                      uint16_t profile) {
+    g_holds.push_back({key, len, profile});
 }
 static int g_readbacks = 0;
 static void readback_request(uint64_t, uint16_t, uint8_t, const zhc::TzReadBack&) { g_readbacks++; }
@@ -562,7 +563,12 @@ static void def_polls() {
 // C10: a write the converter took without a frame keeps the value in the device's state only (z2m's state-only
 // settings): nothing goes on air, nothing is held for a sleeper, nothing read back; a write with a frame goes out.
 static int g_af_calls = 0;
-static uint8_t af_count(uint16_t, uint8_t, uint16_t, const uint8_t*, size_t) { g_af_calls++; return 7; }
+static std::uint16_t g_af_profile = 0xFFFF;
+static uint8_t af_count(uint16_t, uint8_t, uint16_t, const uint8_t*, size_t, uint16_t profile) {
+    g_af_calls++;
+    g_af_profile = profile;
+    return 7;
+}
 static void state_only_write() {
     g_af_send = af_count;
     zhc::TzDispatchResult r{};
@@ -589,6 +595,17 @@ static void state_only_write() {
     expect("an extra frame goes out, is neither held nor read back",
            send_encoded(kPlug, "state", v, 0x1234, 1, r, frame, false) && g_af_calls == 2 && g_holds.size() == 1 &&
                g_readbacks == 1);
+    // W6-B2 H3: the converter's APS profile (Shelly Gen4 RPC: 0xC001 on endpoint 239) goes with every frame of the
+    // key, the held copy too; 0 = the radio's default (Home Automation).
+    expect("  the default profile is 0 (Home Automation)", g_af_profile == 0 && g_holds[0].profile == 0);
+    r.profile_id = 0xC001;
+    g_holds.clear();
+    expect("a converter's profile 0xC001: sent with it, held with it",
+           send_encoded(kPlug, "switch_type_sw1", v, 0x1234, 239, r, frame, true) && g_af_profile == 0xC001 &&
+               g_holds.size() == 1 && g_holds[0].profile == 0xC001);
+    g_af_profile = 0;
+    expect("  an extra frame of it too", send_encoded(kPlug, "switch_type_sw1", v, 0x1234, 239, r, frame, false) &&
+                                          g_af_profile == 0xC001);
     g_af_send = nullptr;
 }
 
@@ -838,6 +855,46 @@ int main() {
     const std::string all(big, zhac_adapter_build_exposes_json(kPlug, "FreePad", "x", big, sizeof(big)));
     expect("an enum of 300 values: every value listed",
            all.find("\"v0\"") != std::string::npos && all.find("\"v299\"]") != std::string::npos);
+
+    // W6-B2 H1: exposes_count is 16-bit (Danfoss Icon2: 276). 300 rows in the definition and 300 in a supplement (the
+    // name check walks the definition's): every row listed once, no hang (an 8-bit index never ends past 255).
+    static std::string row_names[300];
+    static zhc::Expose rows[300], supp_rows[300];
+    for (int k = 0; k < 300; ++k) {
+        row_names[k] = "n" + std::to_string(k);
+        rows[k] = {row_names[k].c_str(), zhc::ExposeType::Binary, zhc::Access::State, nullptr, nullptr, nullptr, 0};
+        supp_rows[k] = rows[k];
+    }
+    supp_rows[299].name = "extra";
+    zhc::PreparedDefinition wide{}, wide_supp{};
+    wide.exposes = rows;           wide.exposes_count = 300;
+    wide_supp.exposes = supp_rows; wide_supp.exposes_count = 300;
+    g_def  = &wide;
+    g_supp = &wide_supp;
+    static char wide_json[32768];
+    const std::string wl(wide_json, zhac_adapter_build_exposes_json(kPlug, "Icon2", "Danfoss", wide_json, sizeof(wide_json)));
+    std::size_t rows_listed = 0;
+    for (std::size_t at = wl.find("{\"name\""); at != std::string::npos; at = wl.find("{\"name\"", at + 1)) rows_listed++;
+    expect("300 exposes (+ a supplement of 300): all 300 listed once, the supplement's new row too",
+           rows_listed == 301 && wl.find("\"n299\"") != std::string::npos && wl.find("\"extra\"") != std::string::npos);
+
+    // W6-B2 H2: fractional bounds (value_decimals) are written as z2m writes them: SR-ZG9095B floor_sensor_calibration
+    // -2.5..2.5 step 0.1 (stored -25, 25, 1 with 1 decimal); SONOFF delayed_power_on_time 0.5..3599.5 step 0.5.
+    static zhc::Expose frac[2] = {
+        {"floor_sensor_calibration", zhc::ExposeType::Numeric, zhc::Access::StateSet, "°C", nullptr, nullptr, 0},
+        {"delayed_power_on_time", zhc::ExposeType::Numeric, zhc::Access::StateSet, "s", nullptr, nullptr, 0}};
+    frac[0].value_min = -25; frac[0].value_max = 25; frac[0].value_step = 1; frac[0].value_decimals = 1;
+    frac[1].value_min = 5; frac[1].value_max = 35995; frac[1].value_step = 5; frac[1].value_decimals = 1;
+    zhc::PreparedDefinition frac_def{};
+    frac_def.exposes = frac;
+    frac_def.exposes_count = 2;
+    g_def  = &frac_def;
+    g_supp = nullptr;
+    const std::string fl(json, zhac_adapter_build_exposes_json(kPlug, "SR-ZG9095B", "Sunricher", json, sizeof(json)));
+    expect("fractional bounds: -2.5..2.5 step 0.1",
+           fl.find("\"value_min\":-2.5,\"value_max\":2.5,\"value_step\":0.1") != std::string::npos);
+    expect("  0.5..3599.5 step 0.5",
+           fl.find("\"value_min\":0.5,\"value_max\":3599.5,\"value_step\":0.5") != std::string::npos);
 
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail;

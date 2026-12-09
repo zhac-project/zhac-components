@@ -101,7 +101,21 @@ static void test_null_args() {
     assert(m.get("x", "", &got) && got == &kValve);
 }
 
+// W6-B2 H6: the device's Basic applicationVersion is part of the key (z2m fingerprint applicationVersion: HOBEIAN
+// ZG-101Z is TS004F / _TZ3000_abrsvsou at version 145, ZG-101ZD otherwise); -1 = not known.
+static void test_app_version_in_key() {
+    Memo m;
+    static const int kZ = 1, kZD = 2;
+    const int* got = nullptr;
+    m.put("TS004F", "_TZ3000_abrsvsou", &kZ, 145);
+    m.put("TS004F", "_TZ3000_abrsvsou", &kZD);
+    assert(m.get("TS004F", "_TZ3000_abrsvsou", &got, 145) && got == &kZ);
+    assert(m.get("TS004F", "_TZ3000_abrsvsou", &got) && got == &kZD);
+    assert(!m.get("TS004F", "_TZ3000_abrsvsou", &got, 146));
+}
+
 int main() {
+    test_app_version_in_key();
     test_hit();
     test_miss_is_remembered_as_nullptr();
     test_full_memo_replaces_round_robin();

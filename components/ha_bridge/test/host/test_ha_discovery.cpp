@@ -5,6 +5,7 @@
 // topics it uses, and the payload conversions both directions.
 #include "ha_discovery.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -478,6 +479,23 @@ static void test_climate() {
     CHECK(!g_passive);
 }
 
+// W6-B2 H2: fractional bounds and steps as the hub's exposes now write them (value_decimals applied): a number
+// -2.5..2.5 step 0.1, a climate setpoint 5..45 step 0.5.
+static void test_fractional_bounds() {
+    const char* exposes = R"([
+        {"name":"local_temperature","type":"numeric","access":1,"unit":"°C"},
+        {"name":"current_heating_setpoint","type":"numeric","access":3,"unit":"°C","value_min":5,"value_max":45,"value_step":0.5},
+        {"name":"floor_sensor_calibration","type":"numeric","access":3,"unit":"°C","value_min":-2.5,"value_max":2.5,"value_step":0.1}
+    ])";
+    build("floor", "Sunricher", "SR-ZG9095B", exposes);
+    const Entity* c = get("zhac_00158d0007a1b2c3_climate");
+    CHECK(c && c->cfg["temp_step"].as<double>() == 0.5 && c->cfg["min_temp"].as<double>() == 5 &&
+          c->cfg["max_temp"].as<double>() == 45);
+    const Entity* n = get("zhac_00158d0007a1b2c3_floor_sensor_calibration");
+    CHECK(n && n->cfg["min"].as<double>() == -2.5 && n->cfg["max"].as<double>() == 2.5 &&
+          std::fabs(n->cfg["step"].as<double>() - 0.1) < 1e-6);   // JSON text "0.1": no exact binary 0.1
+}
+
 static void test_cover_lock_fan() {
     const char* cover = R"([
         {"name":"state","type":"enum","access":3,"values":["OPEN","CLOSE","STOP"]},
@@ -851,6 +869,7 @@ int main() {
     test_sensors_and_binary();
     test_channel_binary_classes();
     test_climate();
+    test_fractional_bounds();
     test_cover_lock_fan();
     test_light();
     test_plug_select_number_and_skips();
