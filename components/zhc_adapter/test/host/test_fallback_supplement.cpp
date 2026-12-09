@@ -25,8 +25,14 @@ bool zhc::tuya::fz_tuya_datapoints(std::span<const TuyaDpRecord>, const DecodedM
     return false;
 }
 
+// The pointers the adapter would drop (its def caches into a reset slot): the last test checks none was a supplement
+// still in use.
+static const void* g_watch = nullptr;
+static int g_watch_dropped = 0;
 namespace zhc_adapter_internal {
-void invalidate_cached_defs_in(const void*, const void*) {}
+void invalidate_cached_defs_in(const void* lo, const void* hi) {
+    if (g_watch && g_watch >= lo && g_watch < hi) g_watch_dropped++;
+}
 }
 
 static zhc::FzConverter fz(const char* cluster) {
@@ -293,6 +299,34 @@ static void refilled_after_reboot() {
     zhc_fallback::set_refill(nullptr);
 }
 
+// After a reboot every registry-matched device resolves its supplement once (refilled from its stored descriptors),
+// and most build nothing: a Tuya TS0601 has only genBasic, groups, scenes and 0xEF00, which the fallback maps none of.
+// 28 such devices on a 16-slot pool evicted the few devices whose supplement is real, and each of those, invalidated,
+// resolved again and evicted the next one (W6 HW 1: "pool full -- evicting" on every first genBasic report). A slot
+// whose build published nothing is recycled first; a real supplement stays.
+static void empty_builds_do_not_evict_a_supplement() {
+    static const zhc::Expose exs[] = {ex("temperature", zhc::ExposeType::Numeric, zhc::Access::State)};
+    zhc::PreparedDefinition d{};
+    d.model = "range-extender"; d.vendor = "test";
+    d.exposes = exs; d.exposes_count = 1;
+    const auto* real = supplement(d, 1, {0x0001, 0x0006});
+    const std::uint64_t real_ieee = g_ieee;
+    expect("pool: a real supplement", real && real->exposes_count > 0);
+    if (!real) return;
+    g_watch = real; g_watch_dropped = 0;
+    static const zhc::Expose tuya_exs[] = {ex("co2", zhc::ExposeType::Numeric, zhc::Access::State)};
+    zhc::PreparedDefinition tuya{};
+    tuya.model = "TS0601_smart_air_box"; tuya.vendor = "Tuya";
+    tuya.exposes = tuya_exs; tuya.exposes_count = 1;
+    int empty = 0;
+    for (int i = 0; i < 28; i++) empty += supplement(tuya, 1, {0x0000, 0x0004, 0x0005, 0xEF00}) == nullptr;
+    expect("pool: 28 Tuya devices build no supplement", empty == 28);
+    expect("pool: the real supplement is not evicted by them", zhc_fallback::owns(real_ieee, real) &&
+                                                                 zhc_fallback::has_data(real_ieee));
+    expect("pool: and the adapter's cached pointer to it is not dropped", g_watch_dropped == 0);
+    g_watch = nullptr;
+}
+
 int main() {
     three_hundred_exposes();
     refilled_after_reboot();
@@ -302,6 +336,7 @@ int main() {
     exposes_only();
     datapoint_map_keys();
     untouched_cluster_still_supplemented();
+    empty_builds_do_not_evict_a_supplement();
     if (g_fail) std::printf("%d FAILED\n", g_fail);
     return g_fail ? 1 : 0;
 }

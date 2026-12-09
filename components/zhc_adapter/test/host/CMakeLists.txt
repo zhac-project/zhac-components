@@ -155,10 +155,11 @@ add_test(NAME onoff_gangs COMMAND onoff_gangs_host_test)
 
 # The supplement a registry definition gets (src/zhc_adapter_fallback.cpp), built against stand-ins for the
 # ESP-IDF headers it includes (written below) and for the generic converters (in the test).
+# esp_timer: +1 ms per call, so the pool's LRU sees an order.
 set(ESP_STUBS ${CMAKE_CURRENT_BINARY_DIR}/esp_stubs)
 file(WRITE ${ESP_STUBS}/esp_attr.h "#pragma once\n#define EXT_RAM_BSS_ATTR\n")
 file(WRITE ${ESP_STUBS}/esp_log.h "#pragma once\ntemplate <class... A> inline void esp_log_sink(A&&...) {}\n#define ESP_LOGI(...) esp_log_sink(__VA_ARGS__)\n#define ESP_LOGW(...) esp_log_sink(__VA_ARGS__)\n#define ESP_LOGD(...) esp_log_sink(__VA_ARGS__)\n")
-file(WRITE ${ESP_STUBS}/esp_timer.h "#pragma once\n#include <cstdint>\ninline std::int64_t esp_timer_get_time() { return 0; }\n")
+file(WRITE ${ESP_STUBS}/esp_timer.h "#pragma once\n#include <cstdint>\ninline std::int64_t esp_timer_get_time() { static std::int64_t t = 0; return t += 1000; }\n")
 file(WRITE ${ESP_STUBS}/freertos/FreeRTOS.h "#pragma once\n#define portMAX_DELAY 0xFFFFFFFFu\n")
 file(WRITE ${ESP_STUBS}/freertos/semphr.h "#pragma once\nusing SemaphoreHandle_t = void*;\ninline SemaphoreHandle_t xSemaphoreCreateMutex() { return nullptr; }\ninline int xSemaphoreTake(SemaphoreHandle_t, unsigned) { return 1; }\ninline int xSemaphoreGive(SemaphoreHandle_t) { return 1; }\n")
 add_executable(fallback_supplement_host_test
