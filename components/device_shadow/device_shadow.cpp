@@ -964,7 +964,10 @@ static void occupancy_apply_locked(DeviceShadowEntry* e) {
     for (uint16_t j = 0; j < e->attr_count; j++) {
         if (zcl_attr_key_channel(e->attrs[j].key, KEY_OCCUPANCY) < 0) continue;
         ZclAttribute synthetic{};
-        zcl_attr_set_int(&synthetic, e->attrs[j].key, 0, VAL_BOOL);   // the key is in the cache: upsert keeps j's place
+        // The key is in the cache: upsert keeps j's place. Copied whole (both ATTR_KEY_MAX, NUL-terminated): through
+        // zcl_attr_set_int's strncpy the P4 build's -Wstringop-truncation fires once inlining changes (W6-H4).
+        zcl_attr_set_int(&synthetic, "", 0, VAL_BOOL);
+        std::memcpy(synthetic.key, e->attrs[j].key, sizeof(synthetic.key));
         synthetic.cluster = 0x0406;
         synthetic.attr_id = 0x0000;
         upsert_cache(e, &synthetic, 1);
