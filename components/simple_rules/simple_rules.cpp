@@ -407,9 +407,10 @@ bool simple_rules_match(const ParsedRule& rule, const Event& ev,
 
 // Momentary attributes are events, not state: every report counts. So is a
 // secret (a keypad's code, review ZR-06): the same PIN typed again fires
-// again, and no RuleEdge keeps it.
+// again, and no RuleEdge keeps it. Inovelli's notificationComplete too: z2m
+// publishes "" on the next tick, so each completion is a change there.
 static bool is_momentary(const char* key) {
-    static const char* const kMomentary[] = {"action", "click", "event", "scene"};
+    static const char* const kMomentary[] = {"action", "click", "event", "scene", "notificationComplete"};
     for (const char* k : kMomentary)
         if (strcmp(key, k) == 0) return true;
     return zcl_attr_key_is_secret(key);

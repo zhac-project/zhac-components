@@ -132,7 +132,7 @@ struct RuleAction {
 // `#attr` when the value differs from the last one. RAM only: seeded from the
 // device shadow whenever the rule is (re)loaded, so a reboot, an edit or a
 // rename never re-fires it. Unused for momentary attributes (action, click,
-// event, scene), the bare `ON <device>` wildcard and non-device triggers,
+// event, scene, notificationComplete), the bare `ON <device>` wildcard and non-device triggers,
 // which fire on every event.
 struct RuleEdge {
     bool    known;                 // a value was seen (reported or seeded)

@@ -10,7 +10,7 @@
 // edit, the reload after a rename), so neither a sensor heartbeat nor a
 // reboot re-runs a rule. The owner's Tuya contact sensor re-sends contact=1
 // every ~4 h and switched a socket on by itself each time. Momentary
-// attributes (action, click, event, scene) and every non-device trigger keep
+// attributes (action, click, event, scene, notificationComplete) and every non-device trigger keep
 // firing on each event. Status (runs, last run, last skip reason) and Run now
 // live in RAM beside the parsed rule, outside the rule objects the cloud diffs.
 //
@@ -223,6 +223,12 @@ int main() {
     CHECK(fires("m_action") == 2 && fires("m_click") == 2 && fires("m_event") == 2 &&
           fires("m_scene") == 2,
           "momentary: action / click / event / scene fire on each repeated report");
+    // Inovelli notificationComplete ("ALL_LEDS" after an LED notification): z2m publishes "" on the next tick, so
+    // every completion is a change there; the hub keeps the value, so the key is momentary (w6_t7b4 review I-1).
+    add("led_done", "ON cube#notificationComplete=\"ALL_LEDS\" DO script.run led_done ENDON");
+    report_str(kCube, "notificationComplete", "ALL_LEDS");
+    report_str(kCube, "notificationComplete", "ALL_LEDS");
+    CHECK(fires("led_done") == 2, "momentary: the same notificationComplete twice fires twice");
 
     // ── 6. A reload, a rename, an edit never fire a rule ──────────────────
     // The shadow holds door contact=1 and door2 contact=1 (report() cached them).
