@@ -13,8 +13,8 @@ bool holdable(std::uint16_t cluster, const std::uint8_t* zcl, std::size_t len) {
     if (len < hdr) return false;
     const std::uint8_t cmd = zcl[hdr - 1];
     if (cluster == 0xEF00 && cluster_specific) return cmd == 0x00 || cmd == 0x03 || cmd == 0x04;
-    if (!cluster_specific) return cmd == 0x02 || cmd == 0x03;   // Write Attributes, and Undivided (Aqara WT-A03E)
-    return false;
+    if ((zcl[0] & 0x03) == 0x00) return cmd == 0x02 || cmd == 0x03;   // global Write Attributes, Undivided (WT-A03E)
+    return false;   // cluster-specific, or a reserved frame type (wake03 review M1)
 }
 
 bool Queue::hold(std::uint64_t ieee, const char* key, bool query, std::uint8_t ep,

@@ -78,6 +78,16 @@ bool tz_ct(std::string_view key, const zhc::Value& in, const zhc::TzConverter&, 
     return frame(out, n, 0x0A, static_cast<std::uint8_t>(ct->type == zhc::ValueType::Uint ? ct->u : 0));
 }
 
+// A Slacky thermostat's 10-transition heat + cool schedule: one 66-byte Tuya setData (W6-B1); refused when the
+// buffer it is given cannot hold it, as the library's encoders do.
+bool tz_schedule(std::string_view, const zhc::Value&, const zhc::TzConverter&, const zhc::PreparedDefinition&,
+                 zhc::RuntimeContext&, std::span<std::uint8_t> out, std::size_t& n) {
+    if (out.size() < 66) return false;
+    for (std::size_t i = 0; i < 66; ++i) out[i] = static_cast<std::uint8_t>(i);
+    out[0] = 0x11; out[1] = 0x00; out[2] = 0x00;
+    n = 66;
+    return true;
+}
 constexpr zhc::TzConverter kGradient{"gradient", "manuSpecificPhilips2", 0xFC03, 0, &tz_gradient, nullptr};
 constexpr zhc::TzConverter kStyle{"gradient_style", "manuSpecificPhilips2", 0xFC03, 0, &tz_gradient, nullptr};
 constexpr zhc::TzConverter kEffect{"effect", "manuSpecificPhilips2", 0xFC03, 0, &tz_effect, nullptr};
@@ -87,18 +97,34 @@ constexpr zhc::TzConverter kLevel{"level", "genLevelCtrl", 0x0008, 0, &tz_plain,
 constexpr zhc::TzConverter kCtKey{"color_temp", "lightingColorCtrl", 0x0300, 0, &tz_ct, nullptr};
 constexpr zhc::TzConverter kCtBri{"brightness", "lightingColorCtrl", 0x0300, 0, &tz_ct, nullptr};
 constexpr zhc::TzConverter kPct{"brightness_percent", "genLevelCtrl", 0x0008, 0, &tz_plain, nullptr};
-const zhc::TzConverter* const kTz[] = {&kGradient, &kStyle, &kEffect, &kKept, &kState, &kLevel, &kCtKey, &kCtBri, &kPct};
+constexpr zhc::TzConverter kSchedule{"schedule", "manuSpecificTuya", 0xEF00, 0, &tz_schedule, nullptr};
+const zhc::TzConverter* const kTz[] = {&kGradient, &kStyle, &kEffect, &kKept, &kState, &kLevel, &kCtKey, &kCtBri, &kPct,
+                                       &kSchedule};
 // A generic light as the library's W6-T2 phase B writers: state takes brightness / brightness_percent and brightness
-// takes state, into one moveToLevelWithOnOff (0x04) on ON, an Off (0x00) on OFF; brightness alone is
-// moveToLevelWithOnOff. brightness_percent has no writer of its own (state's frame carries it).
+// takes state, into one moveToLevelWithOnOff (0x04) on genLevelCtrl on ON, an Off (0x00) on genOnOff on OFF;
+// brightness alone is moveToLevelWithOnOff. brightness_percent has no writer of its own (state's frame carries it).
+// The level in the frame is the one z2m's light_onoff_brightness sends: a percent mapped 0-100 -> 0-255, 255 -> 254,
+// 0 -> 1, and 1 -> 2 for a light that turns off at 1 (g_turns_off_at_1, z2m meta turnsOffAtBrightness1). A bool
+// state true is ON.
+bool g_turns_off_at_1 = false;
+std::uint8_t sent_level(const char* key, const zhc::Value& v) {
+    std::int32_t l = zhac_tz::on_level(key, v);
+    if (l == 1 && g_turns_off_at_1) l = 2;
+    return static_cast<std::uint8_t>(l);
+}
 bool tz_light(std::string_view key, const zhc::Value& in, const zhc::TzConverter&, const zhc::PreparedDefinition&,
               zhc::RuntimeContext& ctx, std::span<std::uint8_t> out, std::size_t& n) {
     const zhc::Value* st = key == "state" ? &in : zhc::tz_take(ctx, "state");
+    const char* lkey = key != "state" ? (key == "brightness" ? "brightness" : "brightness_percent") : "brightness";
     const zhc::Value* lvl = key != "state" ? &in : zhc::tz_take(ctx, "brightness");
-    if (!lvl) lvl = zhc::tz_take(ctx, "brightness_percent");
-    if (!st) return frame(out, n, 0x04, static_cast<std::uint8_t>(lvl->u));
-    const bool on = st->type == zhc::ValueType::StringRef && (st->str[1] | 0x20) == 'n';
-    if (lvl && on) return frame(out, n, 0x04, static_cast<std::uint8_t>(lvl->u));
+    if (!lvl && (lvl = zhc::tz_take(ctx, "brightness_percent"))) lkey = "brightness_percent";
+    const bool on = st && (st->type == zhc::ValueType::Bool ? st->b
+                                                            : st->type == zhc::ValueType::StringRef && (st->str[1] | 0x20) == 'n');
+    if (lvl && (!st || on)) {
+        ctx.tz_cluster_override = 0x0008;
+        return frame(out, n, 0x04, sent_level(lkey, *lvl));
+    }
+    ctx.tz_cluster_override = 0x0006;
     return frame(out, n, on ? 0x01 : 0x00);
 }
 constexpr zhc::TzConverter kLightState{"state", "genOnOff", 0x0006, 0, &tz_light, nullptr};
@@ -305,11 +331,33 @@ int main() {
                g_sent.size() == 1 && out[0].status == Status::Carried && out[0].level == 128);
         const Item other_ep[] = {{"brightness_l2", u(255)}, {"state_l1", s("ON")}};
         run(other_ep, 2, out);
-        expect("  a brightness for another endpoint: its own frame, the value as given",
-               g_sent.size() == 2 && out[0].status == Status::Sent && out[0].level == -1);
+        expect("  a brightness for another endpoint: its own frame, the level it sent",
+               g_sent.size() == 2 && out[0].status == Status::Sent && out[0].level == 254);
         const Item alone[] = {{"brightness", u(255)}};
         run(alone, 1, out);
-        expect("  brightness alone: no level", out[0].status == Status::Sent && out[0].level == -1);
+        expect("  brightness alone: the level its frame sent (z2m publishes 254 for 255)",
+               out[0].status == Status::Sent && out[0].level == 254);
+        // W6-B9 (W6-T2 minor): the level is read from the genLevelCtrl frame that went, not derived again from the
+        // value -- a light that turns off at 1 was sent 2 (z2m publishes 2), a bool state true + 255 was sent 254.
+        g_turns_off_at_1 = true;
+        const Item one[] = {{"brightness", u(1)}, {"state", s("ON")}};
+        run(one, 2, out);
+        const std::int32_t l1 = out[0].level;
+        const Item zero[] = {{"brightness", u(0)}, {"state", s("ON")}};
+        run(zero, 2, out);
+        const std::int32_t l0 = out[0].level;
+        const Item alone1[] = {{"brightness", u(1)}};
+        run(alone1, 1, out);
+        g_turns_off_at_1 = false;
+        expect("  turnsOffAtBrightness1: 1 and 0 with ON, and 1 alone, report the 2 that was sent",
+               l1 == 2 && l0 == 2 && out[0].level == 2);
+        zhc::Value on_true{};
+        on_true.type = zhc::ValueType::Bool;
+        on_true.b = true;
+        const Item bool_on[] = {{"state", on_true}, {"brightness", u(255)}};
+        run(bool_on, 2, out);
+        expect("  state true + brightness 255: one frame, the 254 it sent",
+               g_sent.size() == 1 && out[1].status == Status::Carried && out[1].level == 254);
         const Item off[] = {{"state", s("OFF")}, {"brightness", u(255)}};
         run(off, 2, out);
         expect("  OFF + brightness: Off only, the brightness void, no level",
@@ -327,6 +375,13 @@ int main() {
         g_main_fails = false;
         expect("main frame refused: the before-frame went, no after-frame",
                g_sent.size() == 2 && g_sent[0].cmd == 0x41 && g_sent[1].cmd == 0x40 && out[0].status == Status::Failed);
+    }
+    {   // W6-B1: a 66-byte frame (Slacky 10-transition heat + cool schedule) is encoded and sent whole.
+        const Item m[] = {{"schedule", s("x")}};
+        run(m, 1, out);
+        expect("a 66-byte schedule frame goes whole",
+               g_sent.size() == 1 && g_sent[0].size == 66 && g_sent[0].main && out[0].status == Status::Sent);
+        expect("  the frame buffer is the largest unfragmented ZCL frame (82 bytes)", zhac_tz::kFrameMax == 82);
     }
     {   // Too many keys: nothing sent.
         const std::vector<Item> m(zhac_tz::kMaxKeys + 1, Item{"level", u(1)});

@@ -287,8 +287,8 @@ static void test_write_rsp_tsn_zero_never_matches() {
 
 // Write Attributes Undivided (global 0x03; the library sends Aqara WT-A03E temperature_setpoint_hold_duration this
 // way, as z2m): held like a 0x02 write and answered by the same Write Attributes Response (0x04, ZCL 2.5.6.4).
-// zigbee-herdsman gives writeUndiv no `response` and so waits for nothing but a Default Response; the device's 0x04
-// still carries the request's TSN, and that is what the queue matches.
+// z2m sends writeUndiv with disable-default-response set, so zigbee-herdsman waits for no answer at all; a device
+// that answers anyway sends 0x04 with the request's TSN, and that is what the queue matches.
 static const std::uint8_t kUndiv[9] = {0x04, 0x5F, 0x11, 0x00, 0x03, 0x2E, 0x04, 0x21, 0x3C};
 
 static void test_write_undivided() {
@@ -307,6 +307,63 @@ static void test_write_undivided() {
     assert(!q.on_write_rsp(kTrv, 0xFCC0, 0x43));
     assert(q.on_write_rsp(kTrv, 0xFCC0, 0x42));                      // its Write Attributes Response clears it
     assert(q.pending(kTrv) == 0);
+}
+
+// wake03 review M4: the valve's real frame -- plain header, thermostat 0x0201, attribute 0x0024 uint16 60 -- is
+// held, resent when the valve wakes, and cleared by its Write Attributes Response.
+static void test_write_undivided_wt_a03e_frame() {
+    const std::uint8_t wt[8] = {0x10, 0x00, 0x03, 0x24, 0x00, 0x21, 0x3C, 0x00};
+    assert(holdable(0x0201, wt, sizeof(wt)));
+    Queue q;
+    Frame f{};
+    assert(q.hold(kTrv, "temperature_setpoint_hold_duration", false, 1, 0x0201, wt, sizeof(wt), 1000, 0x51));
+    const std::uint32_t t = 1000 + kMinGapMs + 1;
+    assert(q.on_wake(kTrv, 0x12EC, t, none) == 1 && q.take_due(t, f));
+    assert(f.len == sizeof(wt) && std::memcmp(f.bytes, wt, sizeof(wt)) == 0 && f.cluster == 0x0201 && f.ep == 1);
+    q.note_resend(f, 0x52);
+    assert(!q.on_write_rsp(kTrv, 0x0201, 0x53));
+    assert(q.on_write_rsp(kTrv, 0x0201, 0x52));
+    assert(q.pending(kTrv) == 0);
+}
+
+// wake03 review M2: a 0x03 in a manufacturer code byte is not the command (the command sits at byte 4).
+static void test_undivided_byte_in_manufacturer_code() {
+    const std::uint8_t read_mfg[7] = {0x04, 0x03, 0x11, 0x00, 0x00, 0x2E, 0x04};   // code 0x1103, Read Attributes
+    assert(!holdable(0xFCC0, read_mfg, sizeof(read_mfg)));
+    const std::uint8_t read_mfg2[7] = {0x04, 0x5F, 0x03, 0x00, 0x00, 0x2E, 0x04};  // code 0x035F
+    assert(!holdable(0xFCC0, read_mfg2, sizeof(read_mfg2)));
+    Queue q;
+    assert(q.hold(kTrv, "read", false, 1, 0xFCC0, read_mfg, sizeof(read_mfg), 1000, 0x61));
+    assert(!q.on_write_rsp(kTrv, 0xFCC0, 0x61));
+    assert(q.pending(kTrv) == 1);
+}
+
+// wake03 review M1: only frame type 0 is a global command; the reserved frame types 2 and 3 are not, whatever the
+// command byte (as on_write_rsp already judges them).
+static void test_reserved_frame_types_not_held() {
+    for (std::uint8_t ft = 2; ft <= 3; ++ft) {
+        const std::uint8_t w2[7] = {ft, 0x00, 0x02, 0x00, 0x40, 0x30, 0x01};
+        const std::uint8_t w3[7] = {ft, 0x00, 0x03, 0x00, 0x40, 0x30, 0x01};
+        assert(!holdable(0x0201, w2, sizeof(w2)) && !holdable(0x0201, w3, sizeof(w3)));
+    }
+}
+
+// Round 2026-12-07 W6-B1: a Slacky thermostat's 10-transition heat + cool schedule is one 66-byte Tuya setData
+// (z2m sends it whole, unfragmented). It is held and resent whole; the queue takes any frame up to the largest ZCL
+// frame one unfragmented APS frame carries (82 bytes).
+static void test_holds_a_66_byte_schedule() {
+    std::uint8_t sched[66] = {0x01, 0x00, 0x00, 0x00, 0x01, 0x65, 0x00, 0x00, 57};
+    for (std::size_t i = 9; i < sizeof(sched); ++i) sched[i] = static_cast<std::uint8_t>(i);
+    assert(holdable(0xEF00, sched, sizeof(sched)));
+    Queue q;
+    Frame f{};
+    assert(q.hold(kTrv, "schedule", false, 1, 0xEF00, sched, sizeof(sched), 1000, 0x21));
+    const std::uint32_t t = 1000 + kMinGapMs + 1;
+    assert(q.on_wake(kTrv, 0x12EC, t, none) == 1 && q.take_due(t, f));
+    assert(f.len == sizeof(sched) && std::memcmp(f.bytes, sched, sizeof(sched)) == 0);
+    std::uint8_t aps_max[82] = {0x00, 0x00, 0x02};
+    assert(kFrameMax == sizeof(aps_max) && q.hold(kTrv, "max", false, 1, 0x0201, aps_max, sizeof(aps_max), 1000));
+    std::printf("wake_queue: Frame %zu bytes, queue %zu bytes\n", sizeof(Frame), sizeof(Queue));
 }
 
 int main() {
@@ -330,6 +387,10 @@ int main() {
     test_write_rsp_resend_tsn_of_replaced_entry_is_ignored();
     test_write_rsp_tsn_zero_never_matches();
     test_write_undivided();
+    test_write_undivided_wt_a03e_frame();
+    test_undivided_byte_in_manufacturer_code();
+    test_reserved_frame_types_not_held();
+    test_holds_a_66_byte_schedule();
     std::printf("wake_queue host tests: ok\n");
     return 0;
 }

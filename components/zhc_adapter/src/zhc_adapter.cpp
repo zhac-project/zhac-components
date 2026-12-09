@@ -2159,6 +2159,7 @@ zhac_is_sleepy_fn_t g_is_sleepy = nullptr;
 EXT_RAM_BSS_ATTR zhac_wake::Queue g_wake;
 SemaphoreHandle_t g_wake_mtx  = nullptr;
 TaskHandle_t      g_wake_task = nullptr;
+static_assert(zhac_wake::kFrameMax >= zhac_tz::kFrameMax, "a main frame the adapter encodes is held whole");
 
 std::uint32_t wake_now_ms() {
     return static_cast<std::uint32_t>(esp_timer_get_time() / 1000);

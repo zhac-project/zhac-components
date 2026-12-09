@@ -25,7 +25,10 @@ namespace zhac_wake {
 
 constexpr std::size_t   kSlots    = 16;
 constexpr std::size_t   kKeyMax   = 47;                    // ATTR_KEY_MAX - 1: a z2m key, whole
-constexpr std::size_t   kFrameMax = 64;                    // the adapter's encode buffer
+// The adapter's encode buffer (zhac_tz::kFrameMax): the largest ZCL frame one unfragmented APS frame carries with
+// network security (127 - MAC 11 - NWK 8 - NWK security 18 - APS 8 = 82 bytes). A Slacky thermostat's 10-transition
+// heat + cool schedule is 66 (round 2026-12-07 W6-B1).
+constexpr std::size_t   kFrameMax = 82;
 constexpr std::uint32_t kMaxAgeMs = 60u * 60u * 1000u;     // an hour
 constexpr std::uint32_t kMinGapMs = 10u * 1000u;           // past the ~7.7 s indirect hold
 constexpr std::uint8_t  kMaxTries = 3;
@@ -48,8 +51,8 @@ struct Frame {
 };
 
 // Safe to send twice: Tuya setData (0x00 / 0x04) and dataQuery (0x03) on
-// 0xEF00, and ZCL global Write Attributes (0x02) and Write Attributes Undivided (0x03). Commands such as a toggle
-// or a scene recall are not held -- a second copy would act twice.
+// 0xEF00, and ZCL global (frame type 0) Write Attributes (0x02) and Write Attributes Undivided (0x03). Commands such
+// as a toggle or a scene recall are not held -- a second copy would act twice -- nor the reserved frame types 2 / 3.
 bool holdable(std::uint16_t cluster, const std::uint8_t* zcl, std::size_t len);
 
 class Queue {

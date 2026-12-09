@@ -34,7 +34,9 @@
 namespace zhac_tz {
 
 constexpr std::size_t kMaxKeys  = 16;   // keys one message may carry (ZHAC_SET_MAX_KEYS)
-constexpr std::size_t kFrameMax = 64;   // one encoded frame
+// One encoded frame: the largest ZCL frame one unfragmented APS frame carries with network security (82 bytes; a
+// Slacky 10-transition heat + cool schedule is 66, W6-B1). Two of them sit on the sender's stack (send_key).
+constexpr std::size_t kFrameMax = 82;
 
 // Ignored: taken by another key's command and of no effect of its own (z2m: brightness in an OFF message), nothing
 // sent, nothing to mirror. NoMemory: the message's work memory could not be had, nothing sent.
@@ -104,6 +106,16 @@ inline void z2m_order(const Item* items, std::size_t n, std::uint8_t* order) {
     }
 }
 
+// The level a genLevelCtrl moveToLevel (0x00) / moveToLevelWithOnOff (0x04) frame sends, -1 for any other frame.
+// z2m publishes that level as `brightness` (light_onoff_brightness: Number(brightness), after 255 -> 254, 0 -> 1 and
+// a turnsOffAtBrightness1 light's 1 -> 2), so the hub reads it from the frame rather than derive it again.
+inline std::int32_t frame_level(const zhc::TzDispatchResult& r, const std::uint8_t* f) {
+    if (r.cluster_id != 0x0008 || r.frame_size < 3 || (f[0] & 0x03) != 0x01) return -1;
+    const std::size_t cmd = (f[0] & 0x04) ? 4 : 2;
+    if (r.frame_size <= cmd + 1 || (f[cmd] != 0x00 && f[cmd] != 0x04)) return -1;
+    return f[cmd + 1];
+}
+
 // Is this a lightingColorCtrl moveToColorTemp (0x0A) frame?
 inline bool is_move_to_color_temp(const zhc::TzDispatchResult& r, const std::uint8_t* f) {
     if (r.cluster_id != 0x0300 || r.frame_size < 3 || (f[0] & 0x03) != 0x01) return false;
@@ -135,7 +147,8 @@ void send_message(const Item* items, std::size_t n, Outcome* out, Route&& route,
     // One key's frames: the main one and the extra ones its converter asks for, before it and -- only when the main
     // frame went, they act on it -- after it. `msg` / `msg_n`: its endpoint's keys for the converter (none for a
     // message of one).
-    struct Sent { Status status; std::uint32_t consumed; bool made_ct; const zhc::PreparedDefinition* def; };
+    struct Sent { Status status; std::uint32_t consumed; bool made_ct; const zhc::PreparedDefinition* def;
+                  std::int32_t level; };   // frame_level of the main frame that went, else -1
     auto send_key = [&](std::size_t i, std::string_view key, std::uint8_t ep0, const zhc::KeyValue* msg,
                         std::uint8_t msg_n) -> Sent {
         zhc::RuntimeContext ctx{};
@@ -147,7 +160,7 @@ void send_message(const Item* items, std::size_t n, Outcome* out, Route&& route,
         const zhc::PreparedDefinition* def = nullptr;
         ctx.tz_frame = 0;
         const zhc::TzDispatchResult r = dispatch(def, key, items[i].value, ctx, std::span<std::uint8_t>(main, sizeof(main)));
-        if (!r.ok || !def) return Sent{Status::Failed, 0, false, nullptr};
+        if (!r.ok || !def) return Sent{Status::Failed, 0, false, nullptr, -1};
         // A write z2m makes on a fixed endpoint goes there whatever the key named (the converter's endpoint).
         const std::uint8_t ep = r.endpoint ? r.endpoint : ep0;
         const std::uint8_t total = static_cast<std::uint8_t>(r.frames_before + r.frames_after);
@@ -162,7 +175,7 @@ void send_message(const Item* items, std::size_t n, Outcome* out, Route&& route,
         const bool ok = send(i, ep, r, main, true);
         if (!kept && ok) for (std::uint8_t f = r.frames_before + 1; f <= total; ++f) extra(f);
         return Sent{!ok ? Status::Failed : kept ? Status::Kept : Status::Sent, r.consumed,
-                    ok && !kept && is_move_to_color_temp(r, main), def};
+                    ok && !kept && is_move_to_color_temp(r, main), def, ok && !kept ? frame_level(r, main) : -1};
     };
 
     if (n == 1) {   // a message of one: no sibling list, no work memory
@@ -175,6 +188,7 @@ void send_message(const Item* items, std::size_t n, Outcome* out, Route&& route,
         const Sent r = send_key(0, std::string_view(key, k.size()), ep, nullptr, 0);
         out[0].status = r.status;
         if (r.made_ct && std::strncmp(key, "color_temp", 10) == 0) out[0].ct_mireds = ct(*r.def, items[0].value);
+        if (level_key(key)) out[0].level = r.level;
         return;
     }
 
@@ -252,6 +266,7 @@ void send_message(const Item* items, std::size_t n, Outcome* out, Route&& route,
                                 w->group_n[i]);
         out[i].status = r.status;
         if (r.status == Status::Failed && !r.def) continue;   // no converter: it carried nothing
+        if (level_key(w->keys[i])) out[i].level = r.level;
 
         // The siblings this frame carried: not sent on their own, and they share its fate.
         const std::size_t g = w->group[i];
@@ -269,13 +284,15 @@ void send_message(const Item* items, std::size_t n, Outcome* out, Route&& route,
             w->done[b] = true;
             out[b].status = r.status == Status::Sent ? Status::Carried : r.status;
             // State ON and a level in one frame (z2m light_onoff_brightness): the level is reported as the light got
-            // it, whichever key's converter made the frame (phase C, library review I1/I2).
+            // it, whichever key's converter made the frame (phase C, library review I1/I2): read from a genLevelCtrl
+            // frame (W6-B9), else (a Tuya datapoint dimmer) derived from the value.
             if (r.status != Status::Sent) continue;
+            if (level_key(w->keys[b]) && r.level >= 0) { out[b].level = r.level; continue; }
             const bool lb = level_key(w->keys[b]) && std::strcmp(w->keys[i], "state") == 0;
             const bool li = level_key(w->keys[i]) && std::strcmp(w->keys[b], "state") == 0;
             if (!lb && !li) continue;
             const std::size_t lv = lb ? b : i;
-            if (is_on(items[lb ? i : b].value)) out[lv].level = on_level(w->keys[lv], items[lv].value);
+            if (r.level < 0 && is_on(items[lb ? i : b].value)) out[lv].level = on_level(w->keys[lv], items[lv].value);
         }
         if (r.made_ct && ct_item < n) out[ct_item].ct_mireds = ct(*r.def, items[ct_item].value);
     }
