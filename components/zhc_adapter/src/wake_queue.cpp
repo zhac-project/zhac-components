@@ -19,13 +19,16 @@ bool holdable(std::uint16_t cluster, const std::uint8_t* zcl, std::size_t len) {
 
 bool Queue::hold(std::uint64_t ieee, const char* key, bool query, std::uint8_t ep,
                  std::uint16_t cluster, const std::uint8_t* bytes, std::size_t len,
-                 std::uint32_t now_ms, std::uint8_t sent_tsn, std::uint16_t profile) {
+                 std::uint32_t now_ms, std::uint8_t sent_tsn, std::uint16_t profile,
+                 std::uint8_t src_ep, std::uint8_t part, std::uint16_t gap_ms, std::uint32_t msg) {
     if (!key || len > kFrameMax) return false;
     if (!query && (!bytes || len == 0)) return false;
 
     Frame* slot = nullptr;
     for (auto& e : slots_) {
-        if (e.used && e.ieee == ieee && std::strncmp(e.key, key, kKeyMax) == 0) { slot = &e; break; }
+        if (!e.used || e.ieee != ieee || std::strncmp(e.key, key, kKeyMax) != 0) continue;
+        if (msg && e.msg != msg) { e = Frame{}; continue; }   // a frame of an older write of the key
+        if (e.part == part && !slot) slot = &e;
     }
     if (!slot) {
         for (auto& e : slots_) {
@@ -52,6 +55,11 @@ bool Queue::hold(std::uint64_t ieee, const char* key, bool query, std::uint8_t e
     slot->last_ms = now_ms;                             // the first copy went out just now
     slot->sent_tsn[0] = sent_tsn;
     slot->profile = profile;
+    slot->src_ep  = src_ep;
+    slot->part    = part;
+    slot->gap_ms  = gap_ms;
+    slot->msg     = msg;
+    slot->seq     = ++seq_;
     return true;
 }
 
@@ -59,7 +67,7 @@ void Queue::note_resend(const Frame& taken, std::uint8_t tsn) {
     if (tsn == 0) return;                               // the send failed: nothing is on the air
     for (auto& e : slots_) {
         // `tries` tells the entry take_due copied from one a newer hold replaced under the same key (tries 0).
-        if (!e.used || e.query || e.ieee != taken.ieee || e.tries != taken.tries ||
+        if (!e.used || e.query || e.ieee != taken.ieee || e.tries != taken.tries || e.part != taken.part ||
             std::strncmp(e.key, taken.key, kKeyMax) != 0) continue;
         e.sent_tsn[1] = e.sent_tsn[0];
         e.sent_tsn[0] = tsn;
@@ -86,15 +94,15 @@ bool Queue::on_write_rsp(std::uint64_t ieee, std::uint16_t cluster, std::uint8_t
 }
 
 bool Queue::take_due(std::uint32_t now_ms, Frame& out) {
-    for (auto& e : slots_) {
-        if (!e.used || !e.due) continue;
-        e.due     = false;
-        e.tries  += 1;
-        e.last_ms = now_ms;
-        out = e;
-        return true;
-    }
-    return false;
+    Frame* first = nullptr;   // the frames of one write go in the order they were sent (W6-H4)
+    for (auto& e : slots_)
+        if (e.used && e.due && (!first || e.seq - first->seq > 0x7FFFFFFFu)) first = &e;
+    if (!first) return false;
+    first->due     = false;
+    first->tries  += 1;
+    first->last_ms = now_ms;
+    out = *first;
+    return true;
 }
 
 std::size_t Queue::pending(std::uint64_t ieee) const {
@@ -103,6 +111,103 @@ std::size_t Queue::pending(std::uint64_t ieee) const {
         if (e.used && e.ieee == ieee) ++n;
     }
     return n;
+}
+
+// ── HeldQueue ──
+namespace {
+bool fits(const char* s, std::size_t max) { return s && std::strlen(s) <= max; }
+bool older(std::uint32_t a, std::uint32_t b) { return b - a < 0x80000000u && a != b; }   // a was taken before b
+}  // namespace
+
+bool HeldQueue::put(const Held& h, bool* pushed_out) {
+    if (pushed_out) *pushed_out = false;
+    if (!fits(h.qkey, kQueueKeyMax) || !fits(h.key, kKeyMax) || std::strlen(h.text) > kTextMax) return false;
+    Held* slot = nullptr;
+    for (auto& e : slots_)
+        if (e.used && e.ieee == h.ieee && std::strcmp(e.qkey, h.qkey) == 0) { slot = &e; break; }
+    std::uint32_t seq = 0;
+    if (slot) {
+        seq = slot->seq;   // z2m: {...queue, [key]: send} keeps the key's place
+    } else {
+        for (auto& e : slots_)
+            if (!e.used) { slot = &e; break; }
+        if (!slot) {
+            slot = &slots_[0];
+            for (auto& e : slots_)
+                if (older(e.seq, slot->seq)) slot = &e;
+            if (pushed_out) *pushed_out = true;
+        }
+        seq = ++seq_;
+    }
+    *slot = h;
+    slot->used = true;
+    slot->due  = false;
+    slot->seq  = seq;
+    return true;
+}
+
+std::size_t HeldQueue::flush(std::uint64_t ieee, std::uint16_t nwk) {
+    std::size_t n = 0;
+    for (auto& e : slots_) {
+        if (!e.used || e.ieee != ieee) continue;
+        e.due = true;
+        e.nwk = nwk;
+        ++n;
+    }
+    return n;
+}
+
+bool HeldQueue::take_due(Held& out) {
+    Held* first = nullptr;
+    for (auto& e : slots_)
+        if (e.used && e.due && (!first || older(e.seq, first->seq))) first = &e;
+    if (!first) return false;
+    out = *first;
+    *first = Held{};
+    return true;
+}
+
+std::size_t HeldQueue::pending(std::uint64_t ieee) const {
+    std::size_t n = 0;
+    for (const auto& e : slots_)
+        if (e.used && e.ieee == ieee) ++n;
+    return n;
+}
+
+// ── LaterQueue ──
+bool LaterQueue::push(const Later& l) {
+    if (l.len == 0 || l.len > kFrameMax) return false;
+    for (auto& e : slots_) {
+        if (e.used) continue;
+        e = l;
+        e.used = true;
+        e.seq  = ++seq_;
+        return true;
+    }
+    return false;
+}
+
+bool LaterQueue::take_due(std::uint32_t now_ms, Later& out) {
+    Later* first = nullptr;
+    for (auto& e : slots_) {
+        if (!e.used || static_cast<std::int32_t>(now_ms - e.due_ms) < 0) continue;
+        if (!first || older(e.seq, first->seq)) first = &e;
+    }
+    if (!first) return false;
+    out = *first;
+    *first = Later{};
+    return true;
+}
+
+std::uint32_t LaterQueue::wait_ms(std::uint32_t now_ms, std::uint32_t cap_ms) const {
+    std::uint32_t w = cap_ms;
+    for (const auto& e : slots_) {
+        if (!e.used) continue;
+        const auto left = static_cast<std::int32_t>(e.due_ms - now_ms);
+        const std::uint32_t l = left > 0 ? static_cast<std::uint32_t>(left) : 0;
+        if (l < w) w = l;
+    }
+    return w;
 }
 
 }  // namespace zhac_wake

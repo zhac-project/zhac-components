@@ -37,6 +37,7 @@ struct Frame {
     bool          used;
     bool          query;       // Tuya dataQuery: resent once, no key to confirm it
     bool          due;         // marked by on_wake, collected by take_due
+    std::uint8_t  src_ep;      // the hub's endpoint it went from, 0 = the radio's default (EER53000: 11; in padding)
     std::uint16_t profile;     // the APS profile it went with, 0 = the radio's default (Shelly RPC 0xC001; in padding)
     std::uint64_t ieee;
     std::uint16_t nwk;         // the address the device last spoke from
@@ -49,6 +50,13 @@ struct Frame {
     std::uint32_t last_ms;     // last (re)send
     std::uint8_t  tries;       // resends so far
     std::uint8_t  sent_tsn[2]; // TSNs the radio hook put on the air, newest first, 0 = none: a write's response echoes one
+    // One write of several frames (W6-H4): `part` = the frame's tz_frame index (0 the main one), `gap_ms` = the pause
+    // z2m makes before it (resent with the same pause after the frame before it), `msg` = the write it belongs to (a
+    // newer write of the key drops every frame of an older one), `seq` = hold order (due frames go in that order).
+    std::uint8_t  part;
+    std::uint16_t gap_ms;
+    std::uint32_t msg;
+    std::uint32_t seq;
 };
 
 // Safe to send twice: Tuya setData (0x00 / 0x04) and dataQuery (0x03) on
@@ -58,13 +66,15 @@ bool holdable(std::uint16_t cluster, const std::uint8_t* zcl, std::size_t len);
 
 class Queue {
 public:
-    // Keep a frame. Replaces the entry with the same (ieee, key), else takes a
+    // Keep a frame. Replaces the entry with the same (ieee, key, part), else takes a
     // free slot, else the oldest. False if it does not fit. `sent_tsn` is the TSN
     // the first copy went out with (0: nothing was sent). The held bytes carry the
     // library's placeholder TSN 0, not this number: the radio hook numbers its copy.
+    // A frame of write `msg` (non-zero) first drops the key's frames of any other write.
     bool hold(std::uint64_t ieee, const char* key, bool query, std::uint8_t ep,
               std::uint16_t cluster, const std::uint8_t* bytes, std::size_t len,
-              std::uint32_t now_ms, std::uint8_t sent_tsn = 0, std::uint16_t profile = 0);
+              std::uint32_t now_ms, std::uint8_t sent_tsn = 0, std::uint16_t profile = 0,
+              std::uint8_t src_ep = 0, std::uint8_t part = 0, std::uint16_t gap_ms = 0, std::uint32_t msg = 0);
 
     // A frame take_due handed out was sent with `tsn` (0: the send failed). The entry
     // keeps the last two TSNs sent, so a response to the copy before is still known.
@@ -100,13 +110,98 @@ public:
     // dropped. True if one was.
     bool on_write_rsp(std::uint64_t ieee, std::uint16_t cluster, std::uint8_t tsn);
 
-    // Copy one due frame into `out` and record its resend. False when none is due.
+    // Copy the due frame held first into `out` and record its resend. False when none is due.
     bool take_due(std::uint32_t now_ms, Frame& out);
 
     std::size_t pending(std::uint64_t ieee) const;
 
 private:
     Frame slots_[kSlots] = {};
+    std::uint32_t seq_ = 0;
+};
+
+// ── Settings z2m queues until the device reports (W6-H4) ──
+// Schneider EER53000 listens only for a few seconds after it reports, so z2m keeps each setting in a per-device queue
+// (wiserVactQueue: one entry per queue key, a newer one replacing the older in its place) and sends the queue, in
+// order, when the valve reports hvacThermostat; the frame is built then, from what z2m keeps at that moment. The
+// library's converter says so (TzDispatchResult::queue_key; the report: DispatchResult::flush_queue). Kept here: the
+// key and value of each setting, sent again through the library (ctx.tz_flush) by the adapter's wake task. In RAM
+// only, as z2m's (lost on a restart). Full: the oldest setting goes.
+constexpr std::size_t kHeldSlots   = 16;
+constexpr std::size_t kQueueKeyMax = 31;
+constexpr std::size_t kTextMax     = 47;   // a text value, whole
+
+struct Held {
+    bool          used;
+    bool          due;        // the device reported: send it now
+    std::uint8_t  ep;         // the endpoint the set named
+    std::uint8_t  kind;       // the value's kind, as the adapter's zhac_set_item_t has it; b / u / i / f / text below
+    std::uint64_t ieee;
+    std::uint16_t nwk;        // the address the device reported from
+    std::uint32_t seq;        // queue order: the order each queue key first came
+    char          qkey[kQueueKeyMax + 1];
+    char          key[kKeyMax + 1];
+    bool          b;
+    std::uint64_t u;
+    std::int64_t  i;
+    double        f;
+    char          text[kTextMax + 1];
+};
+
+class HeldQueue {
+public:
+    // Keep `h` (ieee, qkey, key, ep, kind and value filled). The entry with the same (ieee, qkey) takes the new key and
+    // value in its place; else a free slot; else the oldest goes (*pushed_out = true). False when qkey, key or text
+    // does not fit (nothing kept).
+    bool put(const Held& h, bool* pushed_out = nullptr);
+    // `ieee` reported from `nwk`: its settings are due. How many.
+    std::size_t flush(std::uint64_t ieee, std::uint16_t nwk);
+    // Take the due setting queued first, out of the queue. False when none is due.
+    bool take_due(Held& out);
+    std::size_t pending(std::uint64_t ieee) const;
+
+private:
+    Held slots_[kHeldSlots] = {};
+    std::uint32_t seq_ = 0;
+};
+
+// ── Frames that go after a pause (W6-H4) ──
+// z2m waits between two commands of one write (utils.sleep: Immax 07703L 500 ms between its two datapoints). The
+// adapter keeps such a frame (and every frame after it in the same write) here with its time and the wake task sends
+// it, so the caller -- the web server, MQTT, the rules, Lua -- never waits for it.
+constexpr std::size_t kLaterSlots = 8;
+
+struct Later {
+    bool          used;
+    bool          hold;       // held for a sleeper once sent (a resent setting is not: it goes once)
+    std::uint8_t  ep;
+    std::uint8_t  src_ep;
+    std::uint8_t  part;
+    std::uint16_t cluster;
+    std::uint16_t profile;
+    std::uint16_t gap_ms;
+    std::uint16_t nwk;
+    std::uint64_t ieee;
+    std::uint32_t due_ms;
+    std::uint32_t msg;
+    std::uint32_t seq;
+    char          key[kKeyMax + 1];
+    std::uint8_t  len;
+    std::uint8_t  bytes[kFrameMax];
+};
+
+class LaterQueue {
+public:
+    // Keep `l` (all but used / seq filled) until due_ms. False when full or the frame does not fit.
+    bool push(const Later& l);
+    // The frame whose time has come, kept first. False when none is due.
+    bool take_due(std::uint32_t now_ms, Later& out);
+    // How long until the next one is due, at most cap_ms (0: one is due now).
+    std::uint32_t wait_ms(std::uint32_t now_ms, std::uint32_t cap_ms) const;
+
+private:
+    Later slots_[kLaterSlots] = {};
+    std::uint32_t seq_ = 0;
 };
 
 }  // namespace zhac_wake

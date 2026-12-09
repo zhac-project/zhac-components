@@ -24,8 +24,15 @@ static const char* TAG = "zhc_send";
 // device's Write Attributes Response against it (zhac_af_send_fn_t).
 extern "C" uint8_t zhc_send_af(uint16_t nwk_addr, uint8_t dst_ep,
                                 uint16_t cluster_id,
-                                const uint8_t* zcl_data, size_t zcl_len, uint16_t profile_id) {
+                                const uint8_t* zcl_data, size_t zcl_len, uint16_t profile_id, uint8_t src_ep) {
     if (!zcl_data || zcl_len < 3 || zcl_len > 200) return 0;
+    // The ZNP path sends from endpoint 1 only (the dual-chip boards, no longer built): another source endpoint
+    // (Schneider EER53000: 11) is refused, said plainly (W6-H4).
+    if (src_ep > 1) {
+        ESP_LOGW(TAG, "cluster 0x%04x: source endpoint %u not sent (the ZNP path sends from endpoint 1)", cluster_id,
+                 src_ep);
+        return 0;
+    }
     // ZNP's AF_DATA_REQUEST takes the profile of the registered source endpoint: one with another APS profile
     // (Shelly Gen4 RPC 0xC001) cannot be sent on this radio path; refused, said plainly.
     if (profile_id != 0 && profile_id != 0x0104) {

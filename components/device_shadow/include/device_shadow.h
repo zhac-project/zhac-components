@@ -106,11 +106,12 @@ struct DeviceShadowEntry {
     NoOccupancySince no_occ;
     TimerHandle_t    no_occ_timer;
     volatile bool    no_occ_pending;    // set by timer cb if queue full (fallback)
-    // runtime-only: vibration reset (z2m option vibration_timeout), the
-    // definition's interval (device_shadow_set_vibration_default).
-    TimerHandle_t    vibration_timer;
-    volatile bool    vibration_pending; // set by timer cb if queue full (fallback)
-    uint16_t         vibration_default_s;
+    // runtime-only: a key's reset to false (z2m option vibration_timeout; legacy.fz.tuya_cover's running, W6-H4), the
+    // definition's interval (device_shadow_set_reset_default). One per device: `reset_key` (vibration or running).
+    TimerHandle_t    reset_timer;
+    volatile bool    reset_pending;     // set by timer cb if queue full (fallback)
+    uint16_t         reset_default_s;
+    const char*      reset_key;         // a static text; null = vibration
     // runtime-only: the light's default transition in tenths of a second
     // (device_shadow_set_transition_ds); 0xFFFF = none. The firmware's device
     // options store keeps it and re-applies it at boot.
@@ -313,6 +314,14 @@ uint16_t device_shadow_get_occupancy_timeout(uint64_t ieee);
 bool device_shadow_set_vibration_default(uint64_t ieee, uint16_t timeout_s);
 // The vibration reset in force for `ieee` (0 = none, or unknown device).
 uint16_t device_shadow_get_vibration_timeout(uint64_t ieee);
+
+// The same for another key the definition resets (W6-H4): "running" -- z2m's legacy.fz.tuya_cover publishes
+// running = false 3 s after the last running = true; a newer `running` report (true or false) stops or restarts the
+// count, as z2m's clearTimeout. "vibration" is device_shadow_set_vibration_default. One such key per device. False for
+// another key (or no memory).
+bool device_shadow_set_reset_default(uint64_t ieee, const char* key, uint16_t timeout_s);
+// The reset of `key` in force for `ieee` (0 = none, another key, or unknown device).
+uint16_t device_shadow_get_reset_timeout(uint64_t ieee, const char* key);
 
 // The rule both of the above apply: the user's value once chosen (0 = never),
 // else `default_s`. For callers that hold a config and know the default.

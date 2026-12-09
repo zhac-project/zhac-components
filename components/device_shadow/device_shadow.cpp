@@ -43,6 +43,7 @@ static constexpr UBaseType_t TASK_QUEUE_DEPTH = 16;
 // Canonical internal attribute names.
 static constexpr const char* KEY_OCCUPANCY = "occupancy";
 static constexpr const char* KEY_VIBRATION = "vibration";
+static constexpr const char* KEY_RUNNING   = "running";   // legacy Tuya covers (W6-H4)
 static constexpr const char* KEY_NO_OCC_SINCE = "no_occupancy_since";
 static constexpr const char* KEY_LAST_SEEN = "_last_seen";
 
@@ -219,7 +220,7 @@ struct FlashOrder {
 // on the SHARED FreeRTOS timer service task and must never block on s_mutex
 // (a stalled shadow lock would freeze every software timer in the firmware) —
 // they do a zero-timeout enqueue and task_shadow does the locked work.
-enum class ShadowMsgKind : uint8_t { DebounceFlush, OccupancyTimeout, NoOccupancySince, VibrationTimeout };
+enum class ShadowMsgKind : uint8_t { DebounceFlush, OccupancyTimeout, NoOccupancySince, ResetTimeout };
 struct ShadowTaskMsg { uint64_t ieee; ShadowMsgKind kind; };
 static QueueHandle_t s_task_queue;
 
@@ -880,23 +881,22 @@ static void no_occ_timer_cb(TimerHandle_t timer) {
     if (xQueueSend(s_task_queue, &msg, 0) != pdTRUE) e->no_occ_pending = true;
 }
 
-// Vibration reset ran out: same lock-free hop as the occupancy TTL.
-static void vibration_timer_cb(TimerHandle_t timer) {
+// A key's reset ran out (vibration, running): same lock-free hop as the occupancy TTL.
+static void reset_timer_cb(TimerHandle_t timer) {
     DeviceShadowEntry* e = static_cast<DeviceShadowEntry*>(pvTimerGetTimerID(timer));
-    ShadowTaskMsg msg{ e->ieee, ShadowMsgKind::VibrationTimeout };
-    if (xQueueSend(s_task_queue, &msg, 0) != pdTRUE) e->vibration_pending = true;
+    ShadowTaskMsg msg{ e->ieee, ShadowMsgKind::ResetTimeout };
+    if (xQueueSend(s_task_queue, &msg, 0) != pdTRUE) e->reset_pending = true;
 }
 
-// Synthetic vibration=0 once the definition's vibration_timeout runs out (z2m
-// publishes {vibration: false}). Runs on task_shadow; caller holds s_emit_mutex +
-// s_mutex and publishes after release. An armed timer means a newer vibration=1
-// re-armed it after this message was queued (as occupancy_apply_locked).
-static void vibration_apply_locked(DeviceShadowEntry* e) {
-    e->vibration_pending = false;
-    if (e->vibration_default_s == 0) return;
-    if (e->vibration_timer && xTimerIsTimerActive(e->vibration_timer)) return;
+// Synthetic <key>=0 once the definition's reset runs out (z2m publishes {vibration: false} / {running: false}). Runs
+// on task_shadow; caller holds s_emit_mutex + s_mutex and publishes after release. An armed timer means a newer
+// <key>=1 re-armed it after this message was queued (as occupancy_apply_locked).
+static void reset_apply_locked(DeviceShadowEntry* e) {
+    e->reset_pending = false;
+    if (e->reset_default_s == 0) return;
+    if (e->reset_timer && xTimerIsTimerActive(e->reset_timer)) return;
     ZclAttribute synthetic{};
-    zcl_attr_set_int(&synthetic, KEY_VIBRATION, 0, VAL_BOOL);
+    zcl_attr_set_int(&synthetic, e->reset_key ? e->reset_key : KEY_VIBRATION, 0, VAL_BOOL);
     synthetic.cluster = 0xFFFF;   // synthetic, no ZCL attribute behind it
     synthetic.attr_id = 0xFFFF;
     upsert_cache(e, &synthetic, 1);
@@ -1103,17 +1103,22 @@ static void apply_pipeline_and_stage(DeviceShadowEntry* e,
                    !in_report(e->attrs[j].key);
     if (occ_reported) no_occ_do_locked(e, e->no_occ.on_occupancy(occupied));
 
-    if (const uint16_t vib_s = e->vibration_default_s; vib_s > 0) {
+    if (const uint16_t reset_s = e->reset_default_s; reset_s > 0) {
+        const char* const rkey = e->reset_key ? e->reset_key : KEY_VIBRATION;
         for (uint8_t i = 0; i < n; i++) {
-            if (strncmp(filtered[i].key, KEY_VIBRATION, ATTR_KEY_MAX) == 0 && filtered[i].int_val == 1) {
-                const TickType_t period = pdMS_TO_TICKS((uint32_t)vib_s * 1000UL);
-                if (!e->vibration_timer) {
-                    e->vibration_timer = xTimerCreate("vib_ttl", period, pdFALSE,
-                                                      static_cast<void*>(e), vibration_timer_cb);
+            if (strncmp(filtered[i].key, rkey, ATTR_KEY_MAX) != 0) continue;
+            // running = false stops the count (z2m tuya_cover clears its timer on every movement report); a vibration
+            // sensor reports only vibration = true.
+            if (filtered[i].int_val == 0 && rkey == KEY_RUNNING && e->reset_timer) xTimerStop(e->reset_timer, 0);
+            if (filtered[i].int_val == 1) {
+                const TickType_t period = pdMS_TO_TICKS((uint32_t)reset_s * 1000UL);
+                if (!e->reset_timer) {
+                    e->reset_timer = xTimerCreate("reset_ttl", period, pdFALSE,
+                                                      static_cast<void*>(e), reset_timer_cb);
                 }
-                if (e->vibration_timer) {
-                    xTimerChangePeriod(e->vibration_timer, period, 0);
-                    xTimerReset(e->vibration_timer, 0);
+                if (e->reset_timer) {
+                    xTimerChangePeriod(e->reset_timer, period, 0);
+                    xTimerReset(e->reset_timer, 0);
                 }
                 break;
             }
@@ -1256,8 +1261,8 @@ static void task_shadow(void* arg) {
                     flush_pending_entry_locked(e);
                 } else if (msg.kind == ShadowMsgKind::NoOccupancySince) {
                     no_occ_fire_locked(e);
-                } else if (msg.kind == ShadowMsgKind::VibrationTimeout) {
-                    vibration_apply_locked(e);
+                } else if (msg.kind == ShadowMsgKind::ResetTimeout) {
+                    reset_apply_locked(e);
                 } else {
                     occupancy_apply_locked(e);
                 }
@@ -1285,7 +1290,7 @@ static void task_shadow(void* arg) {
             if (e->debounce_pending_flush)    flush_pending_entry_locked(e);
             if (e->occupancy_timeout_pending) occupancy_apply_locked(e);
             if (e->no_occ_pending)            no_occ_fire_locked(e);
-            if (e->vibration_pending)         vibration_apply_locked(e);
+            if (e->reset_pending)         reset_apply_locked(e);
 
             uint32_t now_s = (uint32_t)(xTaskGetTickCount() / configTICK_RATE_HZ);
             // The keys on flash, only their values moved: the longer wait.
@@ -1853,13 +1858,13 @@ void device_shadow_clear_attrs(uint64_t ieee) {
         if (e->occupancy_timer) { xTimerDelete(e->occupancy_timer, 0); e->occupancy_timer = nullptr; }
         if (e->debounce_timer)  { xTimerDelete(e->debounce_timer, 0);  e->debounce_timer  = nullptr; }
         if (e->no_occ_timer)    { xTimerDelete(e->no_occ_timer, 0);    e->no_occ_timer    = nullptr; }
-        if (e->vibration_timer) { xTimerDelete(e->vibration_timer, 0); e->vibration_timer = nullptr; }
+        if (e->reset_timer) { xTimerDelete(e->reset_timer, 0); e->reset_timer = nullptr; }
 
         e->throttle_last_ms = 0;
         e->debounce_pending_flush = false;
         e->occupancy_timeout_pending = false;
         e->no_occ_pending = false;
-        e->vibration_pending = false;
+        e->reset_pending = false;
         e->no_occ = NoOccupancySince{ e->no_occ.interval_s, false, false, false };  // keep the option
         e->nvs_dirty = false;
         e->nvs_force = false;
@@ -1946,7 +1951,7 @@ void device_shadow_remove(uint64_t ieee) {
         if (e->occupancy_timer) { xTimerDelete(e->occupancy_timer, 0); e->occupancy_timer = nullptr; }
         if (e->debounce_timer)  { xTimerDelete(e->debounce_timer, 0);  e->debounce_timer  = nullptr; }
         if (e->no_occ_timer)    { xTimerDelete(e->no_occ_timer, 0);    e->no_occ_timer    = nullptr; }
-        if (e->vibration_timer) { xTimerDelete(e->vibration_timer, 0); e->vibration_timer = nullptr; }
+        if (e->reset_timer) { xTimerDelete(e->reset_timer, 0); e->reset_timer = nullptr; }
         entry_free_bufs(e);   // before the swap moves another entry's buffers into this slot
 
         // Reclaim the slot via swap-with-last (same O(1) pattern as the
@@ -1968,7 +1973,7 @@ void device_shadow_remove(uint64_t ieee) {
             if (moved->debounce_timer)  vTimerSetTimerID(moved->debounce_timer,  static_cast<void*>(moved));
             if (moved->occupancy_timer) vTimerSetTimerID(moved->occupancy_timer, static_cast<void*>(moved));
             if (moved->no_occ_timer)    vTimerSetTimerID(moved->no_occ_timer,    static_cast<void*>(moved));
-            if (moved->vibration_timer) vTimerSetTimerID(moved->vibration_timer, static_cast<void*>(moved));
+            if (moved->reset_timer) vTimerSetTimerID(moved->reset_timer, static_cast<void*>(moved));
         }
         memset(&s_shadow[last], 0, sizeof(DeviceShadowEntry));  // wipe the vacated tail slot
         s_count--;
@@ -2067,22 +2072,36 @@ bool device_shadow_set_occupancy_default(uint64_t ieee, uint16_t timeout_s) {
     return e != nullptr;
 }
 
-bool device_shadow_set_vibration_default(uint64_t ieee, uint16_t timeout_s) {
-    if (!s_mutex) return false;
+bool device_shadow_set_reset_default(uint64_t ieee, const char* key, uint16_t timeout_s) {
+    const char* k = key && strcmp(key, KEY_VIBRATION) == 0 ? KEY_VIBRATION
+                  : key && strcmp(key, KEY_RUNNING) == 0   ? KEY_RUNNING
+                                                           : nullptr;
+    if (!s_mutex || !k) return false;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     DeviceShadowEntry* e = find_or_create_entry(ieee);
-    if (e) e->vibration_default_s = timeout_s;
+    if (e) {
+        e->reset_default_s = timeout_s;
+        e->reset_key = k;
+    }
     xSemaphoreGive(s_mutex);
     return e != nullptr;
 }
 
-uint16_t device_shadow_get_vibration_timeout(uint64_t ieee) {
-    if (!s_mutex) return 0;
+uint16_t device_shadow_get_reset_timeout(uint64_t ieee, const char* key) {
+    if (!s_mutex || !key) return 0;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     const DeviceShadowEntry* e = find_entry(ieee);
-    const uint16_t s = e ? e->vibration_default_s : 0;
+    const uint16_t s = e && strcmp(e->reset_key ? e->reset_key : KEY_VIBRATION, key) == 0 ? e->reset_default_s : 0;
     xSemaphoreGive(s_mutex);
     return s;
+}
+
+bool device_shadow_set_vibration_default(uint64_t ieee, uint16_t timeout_s) {
+    return device_shadow_set_reset_default(ieee, KEY_VIBRATION, timeout_s);
+}
+
+uint16_t device_shadow_get_vibration_timeout(uint64_t ieee) {
+    return device_shadow_get_reset_timeout(ieee, KEY_VIBRATION);
 }
 
 uint16_t device_shadow_get_occupancy_timeout(uint64_t ieee) {

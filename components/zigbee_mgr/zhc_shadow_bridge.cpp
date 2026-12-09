@@ -212,6 +212,12 @@ extern "C" void zhc_shadow_update_cb(uint64_t ieee,
         device_shadow_set_vibration_default(
             ieee, zhac_adapter_vibration_timeout_default(id.model, id.manuf));
     }
+    // And a legacy Tuya curtain motor's `running`, false 3 s after its last movement report (z2m
+    // legacy.fz.tuya_cover; W6-H4). Only a definition that has one sets it: a vibration sensor keeps its own.
+    if (std::strcmp(attr.key, "running") == 0) {
+        if (const uint16_t s = zhac_adapter_running_reset_default(id.model, id.manuf))
+            device_shadow_set_reset_default(ieee, "running", s);
+    }
     if (s_report.count != 0 && (s_report.ieee != ieee || s_report.count == kReportMax)) hand_over_report();
     s_report.ieee = ieee;
     s_report.attrs[s_report.count++] = attr;

@@ -140,9 +140,11 @@ inline bool is_move_to_color_temp(const zhc::TzDispatchResult& r, const std::uin
 //            std::span<std::uint8_t>) -> zhc::TzDispatchResult
 //            def null: try the definition, then its supplement, and set def to the one that took the key; else
 //            that definition only (an extra frame comes from the main frame's converter)
-//   send(std::size_t i, std::uint8_t ep, const zhc::TzDispatchResult&, std::uint8_t* frame, bool main) -> bool
-//            main: the key's main frame (frame_size 0 = kept, nothing on air; wake hold, read-back); else an extra
-//            frame, best effort
+//   send(std::size_t i, std::uint8_t ep, const zhc::TzDispatchResult&, std::uint8_t* frame, std::uint8_t f,
+//        std::uint32_t after_ms) -> bool
+//            f: the frame's tz_frame index, 0 = the key's main frame (frame_size 0 = kept, nothing on air; a queue_key
+//            = held for the device's next report; read-back), else an extra frame, best effort. after_ms: send it that
+//            long from now -- the gaps (r.gap_ms) of this frame and every frame of the key before it; 0 = now
 //   ct(const zhc::PreparedDefinition&, const zhc::Value&) -> std::int32_t   mireds a colour-temperature value sends
 //   queue(std::size_t i, const zhac_rpc::Frames&) -> Status   an RPC key's frames for the RPC worker: Queued, Busy
 //            (its queue full) or Failed; returns at once, the device's answers are the worker's to wait for
@@ -208,15 +210,20 @@ void send_message(const Item* items, std::size_t n, Outcome* out, Route&& route,
             return Sent{ok ? queue(i, static_cast<const zhac_rpc::Frames&>(*fr)) : Status::Failed, r.consumed, false,
                         def, -1};
         }
-        // Other converters' extra frames are best effort (a Hue identify stop, a Tuya mode switch).
+        // Other converters' extra frames are best effort (a Hue identify stop, a Tuya mode switch). A frame after a
+        // pause goes that long after the one before it, and so every frame after it (W6-H4: Immax 07703L).
+        std::uint32_t after = 0;
         auto extra = [&](std::uint8_t f) {
             std::uint8_t frame[kFrameMax] = {};
             ctx.tz_frame = f;
             const zhc::TzDispatchResult e = dispatch(def, key, items[i].value, ctx, std::span<std::uint8_t>(frame, sizeof(frame)));
-            if (e.ok && e.frame_size) (void)send(i, ep, e, frame, false);
+            if (!e.ok || !e.frame_size) return;
+            after += e.gap_ms;
+            (void)send(i, ep, e, frame, f, after);
         };
         if (!kept) for (std::uint8_t f = 1; f <= r.frames_before; ++f) extra(f);
-        const bool ok = send(i, ep, r, main, true);
+        if (!kept) after += r.gap_ms;
+        const bool ok = send(i, ep, r, main, std::uint8_t{0}, after);
         if (!kept && ok) for (std::uint8_t f = r.frames_before + 1; f <= total; ++f) extra(f);
         return Sent{!ok ? Status::Failed : kept ? Status::Kept : Status::Sent, r.consumed,
                     ok && !kept && is_move_to_color_temp(r, main), def, ok && !kept ? frame_level(r, main) : -1};

@@ -930,7 +930,8 @@ namespace {
 // Send-when-awake (defined with the send path below): hold a frame for a
 // device that sleeps between polls; note that a device just transmitted.
 void wake_hold(uint64_t ieee, const char* key, bool query, uint8_t ep,
-               uint16_t cluster, const uint8_t* bytes, size_t len, uint8_t sent_tsn, uint16_t profile);
+               uint16_t cluster, const uint8_t* bytes, size_t len, uint8_t sent_tsn, uint16_t profile,
+               uint8_t src_ep = 0, uint8_t part = 0, uint16_t gap_ms = 0, uint32_t msg = 0);
 void wake_seen(uint64_t ieee, uint16_t nwk, const zhc::DispatchResult* result);
 void wake_write_rsp(uint64_t ieee, uint16_t cluster, uint8_t tsn, const uint8_t* rec, size_t n);
 void write_rsp_heard(uint64_t ieee, uint16_t cluster_id, const uint8_t* zcl, size_t zcl_len);
@@ -1502,6 +1503,15 @@ extern "C" uint16_t zhac_adapter_vibration_timeout_default(const char* model_id,
     if (!model_id || !model_id[0]) return 0;
     const zhc::PreparedDefinition* def = find_definition(model_id, manufacturer_name);
     return def ? def->vibration_timeout : 0;
+}
+
+extern "C" uint16_t zhac_adapter_running_reset_default(const char* model_id, const char* manufacturer_name) {
+    if (!model_id || !model_id[0]) return 0;
+    const zhc::PreparedDefinition* def = find_definition(model_id, manufacturer_name);
+    std::uint16_t s = 0;
+    for (std::uint8_t i = 0; def && i < def->from_zigbee_count; ++i)
+        if (def->from_zigbee[i] && def->from_zigbee[i]->running_reset_s > s) s = def->from_zigbee[i]->running_reset_s;
+    return s;
 }
 
 extern "C" void zhac_adapter_register_endpoint(uint64_t ieee,
@@ -2204,6 +2214,10 @@ zhac_af_send_fn_t g_af_send = nullptr;
 zhac_is_sleepy_fn_t g_is_sleepy = nullptr;
 EXT_RAM_BSS_ATTR zhac_wake::Queue g_wake;
 static_assert(zhac_wake::kFrameMax >= zhac_tz::kFrameMax, "a main frame the adapter encodes is held whole");
+// W6-H4: the settings a definition holds for the device's next report (EER53000), and the frames that go after a pause
+// (Immax 07703L). Both under g_wake_mtx, sent by the wake task.
+EXT_RAM_BSS_ATTR zhac_wake::HeldQueue  g_held;
+EXT_RAM_BSS_ATTR zhac_wake::LaterQueue g_later;
 SemaphoreHandle_t g_wake_mtx  = nullptr;
 TaskHandle_t      g_wake_task = nullptr;
 
@@ -2213,14 +2227,18 @@ std::uint32_t wake_now_ms() {
 
 // `sent_tsn`: the TSN the radio hook numbered the first copy with (0: it did not go out), so the device's
 // Write Attributes Response, which echoes it, finds this entry (Queue::on_write_rsp).
+// `part` / `gap_ms` / `msg`: the frame's index in its write, the pause before it, the write (W6-H4: every frame of a
+// write is held, and resent in order with its pause).
 void wake_hold(uint64_t ieee, const char* key, bool query, uint8_t ep,
-               uint16_t cluster, const uint8_t* bytes, size_t len, uint8_t sent_tsn, uint16_t profile) {
+               uint16_t cluster, const uint8_t* bytes, size_t len, uint8_t sent_tsn, uint16_t profile,
+               uint8_t src_ep, uint8_t part, uint16_t gap_ms, uint32_t msg) {
     if (!g_is_sleepy || !g_wake_mtx || !g_wake_task) return;
     if (!query && !zhac_wake::holdable(cluster, bytes, len)) return;
     if (!g_is_sleepy(ieee)) return;
     bool held = false;
     if (xSemaphoreTake(g_wake_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
-        held = g_wake.hold(ieee, key, query, ep, cluster, bytes, len, wake_now_ms(), sent_tsn, profile);
+        held = g_wake.hold(ieee, key, query, ep, cluster, bytes, len, wake_now_ms(), sent_tsn, profile, src_ep, part,
+                           gap_ms, msg);
         xSemaphoreGive(g_wake_mtx);
     }
     if (held) {
@@ -2235,8 +2253,72 @@ void wake_seen(uint64_t ieee, uint16_t nwk, const zhc::DispatchResult* result) {
     const std::size_t due = g_wake.on_wake(ieee, nwk, wake_now_ms(), [result](const char* k) {
         return result && result->merged.find(k) != nullptr;
     });
+    // The definition says the device listens now (EER53000's thermostat report): its held settings go (W6-H4).
+    const std::size_t held = result && result->flush_queue ? g_held.flush(ieee, nwk) : 0;
     xSemaphoreGive(g_wake_mtx);
-    if (due) xTaskNotifyGive(g_wake_task);
+    if (due || held) xTaskNotifyGive(g_wake_task);
+}
+
+// A setting the definition holds for the device's next report (TzDispatchResult::queue_key): kept with its key and
+// value, the same queue key replacing the older one in its place. False when it cannot be kept.
+bool held_put(uint64_t ieee, const char* qkey, const char* key, uint8_t ep, const zhc::Value& v) {
+    if (!g_wake_mtx || !g_wake_task || !qkey || !key) return false;
+    zhac_wake::Held h{};
+    h.ieee = ieee;
+    h.ep = ep;
+    if (std::strlen(qkey) > zhac_wake::kQueueKeyMax || std::strlen(key) > zhac_wake::kKeyMax) return false;
+    std::strcpy(h.qkey, qkey);
+    std::strcpy(h.key, key);
+    switch (v.type) {
+        case zhc::ValueType::Bool:  h.kind = ZHAC_VAL_BOOL;  h.b = v.b; break;
+        case zhc::ValueType::Uint:  h.kind = ZHAC_VAL_UINT;  h.u = v.u; break;
+        case zhc::ValueType::Int:   h.kind = ZHAC_VAL_INT;   h.i = v.i; break;
+        case zhc::ValueType::Float: h.kind = ZHAC_VAL_FLOAT; h.f = v.f; break;
+        case zhc::ValueType::StringRef:
+            if (!v.str || std::strlen(v.str) > zhac_wake::kTextMax) return false;
+            h.kind = ZHAC_VAL_STR;
+            std::strcpy(h.text, v.str);
+            break;
+        default: return false;
+    }
+    bool kept = false, pushed_out = false;
+    if (xSemaphoreTake(g_wake_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+        kept = g_held.put(h, &pushed_out);
+        xSemaphoreGive(g_wake_mtx);
+    }
+    if (pushed_out) ESP_LOGW(TAG, "[queue] %u settings wait already -- the oldest dropped", unsigned(zhac_wake::kHeldSlots));
+    return kept;
+}
+
+// A frame that goes after a pause (TzDispatchResult::gap_ms): kept with its time for the wake task. False when the
+// queue is full (the caller sends it at once).
+bool later_push(const zhac_wake::Later& l) {
+    if (!g_wake_mtx || !g_wake_task) return false;
+    bool kept = false;
+    if (xSemaphoreTake(g_wake_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+        kept = g_later.push(l);
+        xSemaphoreGive(g_wake_mtx);
+    }
+    if (kept) xTaskNotifyGive(g_wake_task);   // the wake task re-plans its sleep for the new due time
+    return kept;
+}
+
+// The frames whose pause ran out (wake task), sent and, for a sleeper, held as any frame of their write.
+void later_drain() {
+    zhac_wake::Later l{};
+    for (;;) {
+        bool got = false;
+        if (xSemaphoreTake(g_wake_mtx, portMAX_DELAY) == pdTRUE) {
+            got = g_later.take_due(wake_now_ms(), l);
+            xSemaphoreGive(g_wake_mtx);
+        }
+        if (!got) return;
+        const uint8_t tsn = g_af_send ? g_af_send(l.nwk, l.ep, l.cluster, l.bytes, l.len, l.profile, l.src_ep) : 0;
+        if (l.hold) wake_hold(l.ieee, l.key, false, l.ep, l.cluster, l.bytes, l.len, tsn, l.profile, l.src_ep, l.part,
+                              l.gap_ms, l.msg);
+        ESP_LOGI(TAG, "[zhc-send] 0x%016llx %s: frame %u after its pause%s", static_cast<unsigned long long>(l.ieee),
+                 l.key, static_cast<unsigned>(l.part), tsn ? "" : " -- send failed");
+    }
 }
 
 // A global Write Attributes Response from the device (decode_frame): the held write sent with this TSN is
@@ -2594,6 +2676,8 @@ void meter_tick() {
     ping_quiet_device(now);
 }
 
+void held_drain();   // with the send path below (W6-H4)
+
 void wake_task(void*) {
     for (;;) {
         // Frames for a device that just woke come by notify; the meter tick
@@ -2607,12 +2691,15 @@ void wake_task(void*) {
         std::uint32_t wait_ms = zhac_meter::kTickMs;
         if (g_wake_mtx && xSemaphoreTake(g_wake_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
             wait_ms = g_readback.wait_ms(wake_now_ms(), wait_ms);
+            wait_ms = g_later.wait_ms(wake_now_ms(), wait_ms);   // a frame after its pause (W6-H4)
             xSemaphoreGive(g_wake_mtx);
         }
         TickType_t wait_ticks = pdMS_TO_TICKS(wait_ms);
         if (wait_ms && !wait_ticks) wait_ticks = 1;
         ulTaskNotifyTake(pdTRUE, wait_ticks);
         if (g_wake_mtx) {
+            // The settings a device's report asked for, first: the valve listens only a few seconds (W6-H4).
+            held_drain();
             zhac_wake::Frame f{};
             for (;;) {
                 bool got = false;
@@ -2625,8 +2712,13 @@ void wake_task(void*) {
                 if (f.query) {
                     sent = g_cfg_cmd && g_cfg_cmd(f.ieee, f.nwk, f.ep, f.cluster, 0x03, nullptr, 0, 0, 0, 0);
                 } else {
+                    // A frame of a write that waits after the one before it waits again (W6-H4: Immax 07703L).
+                    // ponytail: the pause is kept whatever was resent before it in this round; a frame whose
+                    // predecessor already left the queue waits for nothing.
+                    if (f.gap_ms) vTaskDelay(pdMS_TO_TICKS(f.gap_ms));
                     // The hook numbers the copy it sends; the queue keeps the number to match the answer to it.
-                    const uint8_t tsn = g_af_send ? g_af_send(f.nwk, f.ep, f.cluster, f.bytes, f.len, f.profile) : 0;
+                    const uint8_t tsn =
+                        g_af_send ? g_af_send(f.nwk, f.ep, f.cluster, f.bytes, f.len, f.profile, f.src_ep) : 0;
                     sent = tsn != 0;
                     if (sent && xSemaphoreTake(g_wake_mtx, portMAX_DELAY) == pdTRUE) {
                         g_wake.note_resend(f, tsn);
@@ -2637,6 +2729,7 @@ void wake_task(void*) {
                          static_cast<unsigned long long>(f.ieee), f.key,
                          static_cast<unsigned>(f.tries), sent ? "" : " -- send failed");
             }
+            later_drain();
             readback_drain();
         }
         meter_tick();
@@ -2644,15 +2737,28 @@ void wake_task(void*) {
     }
 }
 
-// An encoded write on its way: numbered (a Tuya command), logged, sent; the key's main frame is also held for a
-// device that sleeps and read back when the converter asked (an extra frame -- a Hue identify stop, a Tuya RGB-mode
-// switch -- is best effort). A main frame of 0 bytes (the converter took the value and wrote none) is done here:
-// z2m keeps such a setting in the device's state only and sends nothing (MakeDIY MD-GATE sensor_mode, TRV-ZBT
-// linkage ON, TP-WGZBA temporary-mode values while it is off); the message's outcome says kept, and device_cmd keeps
-// the value as a confirmed state change (round 2026-12-07 C10, state-only writes). The write path's context has no
-// configure hooks, so a converter cannot send frames of its own here.
+// A number for each write (one key's frames): the wake queue drops the frames of an older write of the key. Never 0.
+std::uint32_t next_write_id() {
+    static std::atomic<std::uint32_t> s_id{0};
+    std::uint32_t v = 0;
+    while (!v) v = s_id.fetch_add(1) + 1;
+    return v;
+}
+
+// An encoded write on its way: numbered (a Tuya command), logged, sent; every frame of the key is also held for a
+// device that sleeps (in order, with its pause; W6-H4), and read back after the main frame when the converter asked.
+// A main frame of 0 bytes (the converter took the value and wrote none) is done here: z2m keeps such a setting in the
+// device's state only and sends nothing (MakeDIY MD-GATE sensor_mode, TRV-ZBT linkage ON, TP-WGZBA temporary-mode
+// values while it is off); the message's outcome says kept, and device_cmd keeps the value as a confirmed state
+// change (round 2026-12-07 C10, state-only writes). One the definition holds for the device's next report
+// (r.queue_key: Schneider EER53000) is kept for it here, its outcome kept too (z2m publishes the state at once).
+// `part`: the frame's tz_frame index (0 = main); `after_ms`: send it that long from now (z2m's pauses, tz_send.hpp),
+// by the wake task; `msg`: the write the frame belongs to; `flush`: a held setting going out now -- sent once, not
+// held again. The write path's context has no configure hooks, so a converter cannot send frames of its own here.
 bool send_encoded(uint64_t ieee, const char* key, const zhc::Value& value, uint16_t nwk, uint8_t target_ep,
-                  const zhc::TzDispatchResult& r, std::uint8_t* frame, bool main) {
+                  const zhc::TzDispatchResult& r, std::uint8_t* frame, std::uint8_t part, std::uint32_t after_ms,
+                  std::uint32_t msg, bool flush) {
+    const bool main = part == 0;
     // A Tuya dataRequest / sendData carries its own 2-byte sequence after the
     // ZCL header. The library writes a constant 1; z2m and ZHA number every
     // command, and a Tuya MCU may take a repeated number for a repeated
@@ -2679,23 +2785,57 @@ bool send_encoded(uint64_t ieee, const char* key, const zhc::Value& value, uint1
         default: std::snprintf(shown, sizeof(shown), "(type %u)", static_cast<unsigned>(value.type)); break;
     }
     if (zcl_attr_key_is_secret(key)) std::snprintf(shown, sizeof(shown), "<hidden>");   // a lock PIN (ZR-06)
-    ESP_LOGI(TAG, "[zhc-send] 0x%016llx %s=%s -> ep=%u cl=0x%04x len=%u%s",
+    ESP_LOGI(TAG, "[zhc-send] 0x%016llx %s=%s -> ep=%u cl=0x%04x len=%u%s%s",
              static_cast<unsigned long long>(ieee), key, shown, target_ep, r.cluster_id,
-             static_cast<unsigned>(r.frame_size), main ? "" : " (extra frame)");
+             static_cast<unsigned>(r.frame_size), main ? "" : " (extra frame)", flush ? " (held, on its report)" : "");
 
     if (r.frame_size == 0) {
+        if (r.queue_key && main && !flush) {
+            if (!held_put(ieee, r.queue_key, key, target_ep, value)) {
+                ESP_LOGW(TAG, "[queue] 0x%016llx %s: not kept for its next report", static_cast<unsigned long long>(ieee),
+                         key);
+                return false;
+            }
+            ESP_LOGI(TAG, "[queue] 0x%016llx %s kept -- sent when the device next reports",
+                     static_cast<unsigned long long>(ieee), key);
+            return true;
+        }
         ESP_LOGI(TAG, "[zhc-send] 0x%016llx %s kept in its state, no frame", static_cast<unsigned long long>(ieee), key);
         return true;
     }
     if (!g_af_send) return false;
-    // The converter's APS profile, 0 = the radio's default (Home Automation; W6-H H3). A converter with a profile of
-    // its own (an RPC) never comes here: its frames go to the RPC task (rpc_push).
-    const uint8_t sent_tsn = g_af_send(nwk, target_ep, r.cluster_id,
-                                       frame, r.frame_size, r.profile_id);
+    // After a pause: the wake task sends it (and holds it for a sleeper), the caller does not wait (W6-H4).
+    // ponytail: such a frame counts as sent; a main frame after a pause gets no read-back (no converter has one).
+    if (after_ms) {
+        zhac_wake::Later l{};
+        l.hold = !flush;
+        l.ep = target_ep;
+        l.src_ep = r.src_endpoint;
+        l.part = part;
+        l.cluster = r.cluster_id;
+        l.profile = r.profile_id;
+        l.gap_ms = r.gap_ms;
+        l.nwk = nwk;
+        l.ieee = ieee;
+        l.due_ms = wake_now_ms() + after_ms;
+        l.msg = msg;
+        std::strncpy(l.key, key, zhac_wake::kKeyMax);
+        l.len = static_cast<std::uint8_t>(r.frame_size);
+        if (r.frame_size <= zhac_wake::kFrameMax) std::memcpy(l.bytes, frame, r.frame_size);
+        if (r.frame_size <= zhac_wake::kFrameMax && later_push(l)) return true;
+        ESP_LOGW(TAG, "[zhc-send] 0x%016llx %s: no room to wait %u ms -- sent now", static_cast<unsigned long long>(ieee),
+                 key, static_cast<unsigned>(after_ms));
+    }
+    // The converter's APS profile, 0 = the radio's default (Home Automation; W6-H H3), and the hub's endpoint it goes
+    // from, 0 = the radio's default (W6-H4: EER53000 11). A converter with a profile of its own (an RPC) never comes
+    // here: its frames go to the RPC task (rpc_push).
+    const uint8_t sent_tsn = g_af_send(nwk, target_ep, r.cluster_id, frame, r.frame_size, r.profile_id, r.src_endpoint);
     const bool sent = sent_tsn != 0;
+    // Also when the send failed: a device asleep is exactly when it does. A held setting sent on its report is not.
+    if (!flush)
+        wake_hold(ieee, key, false, target_ep, r.cluster_id, frame, r.frame_size, sent_tsn, r.profile_id,
+                  r.src_endpoint, part, r.gap_ms, msg);
     if (!main) return sent;
-    // Also when the send failed: a device asleep is exactly when it does.
-    wake_hold(ieee, key, false, target_ep, r.cluster_id, frame, r.frame_size, sent_tsn, r.profile_id);
     // The reads the converter asked for go to the endpoint the command went to. Only after a command that left: a
     // read of a state nothing changed tells nothing.
     if (sent) readback_request(ieee, nwk, target_ep, r.read_back);
@@ -2770,7 +2910,7 @@ void rpc_settle() {
 void rpc_run(const zhac_rpc::Job& j) {
     const std::uint8_t went = zhac_rpc::run(j, [](const zhac_rpc::Job& job, std::uint8_t k) -> std::uint8_t {
         return g_af_send ? g_af_send(job.nwk, job.frames.ep, job.frames.cluster, job.frames.bytes[k], job.frames.len[k],
-                                     job.frames.profile)
+                                     job.frames.profile, 0)
                          : 0;
     });
     const bool ok = went == j.frames.n;
@@ -2800,6 +2940,129 @@ void rpc_task(void*) {
     for (;;) {
         g_rpc.pop(g_rpc_job);
         rpc_run(g_rpc_job);
+    }
+}
+}  // namespace
+
+namespace {
+// One message through the definition (zhac_adapter_send_message), or (flush) a setting the definition held for the
+// device's report going out now: the converter builds its frame from what it keeps (ctx.tz_flush), from the
+// definition alone (a converter that has nothing to send then is not a missing one), sent once (W6-H4).
+void send_items(uint64_t ieee, const zhc::PreparedDefinition* def, const char* model_id, const char* manu_name,
+                uint16_t nwk_addr, uint8_t dst_ep, const zhac_set_item_t* items, size_t n, uint16_t transition_ds,
+                zhac_set_outcome_t* out, bool flush) {
+    if (!g_af_send) {
+        ESP_LOGW(TAG, "[zhc-send] 0x%016llx radio hook not registered",
+                 static_cast<unsigned long long>(ieee));
+        return;
+    }
+
+    // The message's keys and outcomes off the caller's stack (~450 B on 32-bit; the callers are the web server's,
+    // MQTT's, the rule engine's and Lua's tasks), freed on return.
+    static_assert(ZHAC_SET_MAX_KEYS == zhac_tz::kMaxKeys, "one message limit");
+    static_assert(ZHAC_SET_IGNORED == static_cast<int>(zhac_tz::Status::Ignored) &&
+                  ZHAC_SET_NO_MEMORY == static_cast<int>(zhac_tz::Status::NoMemory) &&
+                  ZHAC_SET_CARRIED == static_cast<int>(zhac_tz::Status::Carried) &&
+                  ZHAC_SET_QUEUED == static_cast<int>(zhac_tz::Status::Queued) &&
+                  ZHAC_SET_BUSY == static_cast<int>(zhac_tz::Status::Busy), "the C outcome is tz_send's");
+    struct Msg { zhac_tz::Item in[ZHAC_SET_MAX_KEYS]; zhac_tz::Outcome res[ZHAC_SET_MAX_KEYS]; };
+    const std::unique_ptr<Msg> msg(new (std::nothrow) Msg{});
+    if (!msg) {
+        for (size_t i = 0; i < n; ++i) out[i].status = ZHAC_SET_NO_MEMORY;
+        return;
+    }
+    zhac_tz::Item* const in = msg->in;
+    zhac_tz::Outcome* const res = msg->res;
+    for (size_t i = 0; i < n; ++i) {
+        if (items[i].kind == ZHAC_VAL_FLOAT && items[i].f != items[i].f) return;   // NaN never reaches a converter
+        in[i] = zhac_tz::Item{items[i].key, value_of(items[i])};
+    }
+    const std::uint16_t idx = resolve_device_index(ieee);
+    std::uint32_t msg_id = 0;
+    zhac_tz::send_message(in, n, res,
+        // Multi-endpoint routing: `<key>_<label>` for a whole endpoint_map label (R4_5 too) goes to that endpoint as
+        // `<key>`; any other key to the def's default_endpoint (z2m's `endpoint:{default:N}`), else to the caller's
+        // dst_ep (onoff_gangs.hpp, host-tested). The converters are told (ctx.tz_endpoint), for keys z2m routes by
+        // endpoint. A write z2m makes on a fixed endpoint (the converter's TzConverter::endpoint: a wall switch's
+        // operation_mode_right, a legacy switch's genBasic write) goes there whatever the key named.
+        [&](std::string_view& key) { return zhac_gangs::route_endpoint(key, *def, dst_ep); },
+        // What the command asks for, and what the platform kept of the device's state (a light's fade reads its
+        // brightness and on/off state through it, as the decode path reads a setting): the wall clock too, a
+        // time-dependent write needs it. Writes that merge with another value z2m keeps in meta.state read it here
+        // too: Niko 552-721X2 led_state_<l> / led_sync_mode_<l> (the other channel's bit), Lumi led-night schedule
+        // ends, WT-A03E presets.
+        [&](zhc::RuntimeContext& ctx) {
+            hub_ctx(ctx, idx, nwk_addr);
+            ctx.transition_ds = transition_ds;
+            ctx.tz_flush = flush;
+            msg_id = next_write_id();   // one per key: its frames are one write (wake queue, W6-H4)
+        },
+        // The definition's converters, else (main frame only) the supplementary fallback's: DIY forks that add
+        // writable clusters beyond what the registry def knows. An extra frame comes from the def that made the main.
+        [&](const zhc::PreparedDefinition*& used, std::string_view key, const zhc::Value& v, zhc::RuntimeContext& ctx,
+            std::span<std::uint8_t> frame) {
+            if (used) return zhc::dispatch_to_zigbee(*used, key, v, ctx, frame);
+            auto r = zhc::dispatch_to_zigbee(*def, key, v, ctx, frame);
+            if (r.ok) { used = def; return r; }
+            if (flush) {
+                ESP_LOGI(TAG, "[queue] 0x%016llx key='%.*s': nothing to send", static_cast<unsigned long long>(ieee),
+                         static_cast<int>(key.size()), key.data());
+                return r;
+            }
+            if (const auto* supp = resolve_supplement(ieee, model_id, manu_name, def)) {
+                r = zhc::dispatch_to_zigbee(*supp, key, v, ctx, frame);
+                if (r.ok) used = supp;
+            }
+            if (!r.ok) ESP_LOGW(TAG, "[zhc-send] 0x%016llx key='%.*s' no converter, or the value does not encode "
+                                     "into one frame (%u bytes at most)",
+                                static_cast<unsigned long long>(ieee), static_cast<int>(key.size()), key.data(),
+                                static_cast<unsigned>(zhac_tz::kFrameMax));
+            return r;
+        },
+        [&](std::size_t i, std::uint8_t ep, const zhc::TzDispatchResult& r, std::uint8_t* frame, std::uint8_t part,
+            std::uint32_t after_ms) {
+            return send_encoded(ieee, in[i].key, in[i].value, nwk_addr, ep, r, frame, part, after_ms, msg_id, flush);
+        },
+        // kTzColorTemp and its variants, and Tuya's led_control: the same conversion made the frame.
+        [](const zhc::PreparedDefinition& d, const zhc::Value& v) { return zhc::generic::color_temp_to_send(d, v); },
+        // An RPC key's frames: to the RPC task, the caller does not wait for the device.
+        [&](std::size_t i, const zhac_rpc::Frames& f) { return rpc_push(ieee, nwk_addr, items[i], f); });
+    for (size_t i = 0; i < n; ++i) out[i] = zhac_set_outcome_t{static_cast<uint8_t>(res[i].status), res[i].ct_mireds, res[i].level};
+}
+
+// The held settings whose device reported (wake task): each through the library again, in the order they were held.
+void held_drain() {
+    zhac_wake::Held h{};
+    for (;;) {
+        bool got = false;
+        if (xSemaphoreTake(g_wake_mtx, portMAX_DELAY) == pdTRUE) {
+            got = g_held.take_due(h);
+            xSemaphoreGive(g_wake_mtx);
+        }
+        if (!got) return;
+        const auto id = static_cast<unsigned long long>(h.ieee);
+        // The definition the report was just decoded with.
+        const SlotSnapshot snap = snapshot_slot(h.ieee);
+        const zhc::PreparedDefinition* def = snap.present && snap.cached_def && snap.cached_def != kMissSentinel &&
+                                                     zhc_fallback::owns(h.ieee, snap.cached_def)
+                                                 ? snap.cached_def
+                                                 : nullptr;
+        if (!def) {
+            ESP_LOGW(TAG, "[queue] 0x%016llx %s: no definition -- dropped", id, h.key);
+            continue;
+        }
+        zhac_set_item_t it{};
+        it.key = h.key;
+        it.kind = h.kind;
+        it.b = h.b;
+        it.u = h.u;
+        it.i = h.i;
+        it.f = h.f;
+        it.s = h.kind == ZHAC_VAL_STR ? h.text : nullptr;
+        zhac_set_outcome_t o{};
+        send_items(h.ieee, def, nullptr, nullptr, h.nwk, h.ep, &it, 1, ZHAC_TRANSITION_UNSET, &o, true);
+        ESP_LOGI(TAG, "[queue] 0x%016llx %s: sent on its report%s", id, h.key,
+                 o.status == ZHAC_SET_SENT ? "" : " -- nothing went");
     }
 }
 }  // namespace
@@ -2835,74 +3098,7 @@ extern "C" void zhac_adapter_send_message(uint64_t ieee, const char* model_id, c
                  static_cast<unsigned long long>(ieee), model_id);
         return;
     }
-    if (!g_af_send) {
-        ESP_LOGW(TAG, "[zhc-send] 0x%016llx radio hook not registered",
-                 static_cast<unsigned long long>(ieee));
-        return;
-    }
-
-    // The message's keys and outcomes off the caller's stack (~450 B on 32-bit; the callers are the web server's,
-    // MQTT's, the rule engine's and Lua's tasks), freed on return.
-    static_assert(ZHAC_SET_MAX_KEYS == zhac_tz::kMaxKeys, "one message limit");
-    static_assert(ZHAC_SET_IGNORED == static_cast<int>(zhac_tz::Status::Ignored) &&
-                  ZHAC_SET_NO_MEMORY == static_cast<int>(zhac_tz::Status::NoMemory) &&
-                  ZHAC_SET_CARRIED == static_cast<int>(zhac_tz::Status::Carried) &&
-                  ZHAC_SET_QUEUED == static_cast<int>(zhac_tz::Status::Queued) &&
-                  ZHAC_SET_BUSY == static_cast<int>(zhac_tz::Status::Busy), "the C outcome is tz_send's");
-    struct Msg { zhac_tz::Item in[ZHAC_SET_MAX_KEYS]; zhac_tz::Outcome res[ZHAC_SET_MAX_KEYS]; };
-    const std::unique_ptr<Msg> msg(new (std::nothrow) Msg{});
-    if (!msg) {
-        for (size_t i = 0; i < n; ++i) out[i].status = ZHAC_SET_NO_MEMORY;
-        return;
-    }
-    zhac_tz::Item* const in = msg->in;
-    zhac_tz::Outcome* const res = msg->res;
-    for (size_t i = 0; i < n; ++i) {
-        if (items[i].kind == ZHAC_VAL_FLOAT && items[i].f != items[i].f) return;   // NaN never reaches a converter
-        in[i] = zhac_tz::Item{items[i].key, value_of(items[i])};
-    }
-    const std::uint16_t idx = resolve_device_index(ieee);
-    zhac_tz::send_message(in, n, res,
-        // Multi-endpoint routing: `<key>_<label>` for a whole endpoint_map label (R4_5 too) goes to that endpoint as
-        // `<key>`; any other key to the def's default_endpoint (z2m's `endpoint:{default:N}`), else to the caller's
-        // dst_ep (onoff_gangs.hpp, host-tested). The converters are told (ctx.tz_endpoint), for keys z2m routes by
-        // endpoint. A write z2m makes on a fixed endpoint (the converter's TzConverter::endpoint: a wall switch's
-        // operation_mode_right, a legacy switch's genBasic write) goes there whatever the key named.
-        [&](std::string_view& key) { return zhac_gangs::route_endpoint(key, *def, dst_ep); },
-        // What the command asks for, and what the platform kept of the device's state (a light's fade reads its
-        // brightness and on/off state through it, as the decode path reads a setting): the wall clock too, a
-        // time-dependent write needs it. Writes that merge with another value z2m keeps in meta.state read it here
-        // too: Niko 552-721X2 led_state_<l> / led_sync_mode_<l> (the other channel's bit), Lumi led-night schedule
-        // ends, WT-A03E presets.
-        [&](zhc::RuntimeContext& ctx) {
-            hub_ctx(ctx, idx, nwk_addr);
-            ctx.transition_ds = transition_ds;
-        },
-        // The definition's converters, else (main frame only) the supplementary fallback's: DIY forks that add
-        // writable clusters beyond what the registry def knows. An extra frame comes from the def that made the main.
-        [&](const zhc::PreparedDefinition*& used, std::string_view key, const zhc::Value& v, zhc::RuntimeContext& ctx,
-            std::span<std::uint8_t> frame) {
-            if (used) return zhc::dispatch_to_zigbee(*used, key, v, ctx, frame);
-            auto r = zhc::dispatch_to_zigbee(*def, key, v, ctx, frame);
-            if (r.ok) { used = def; return r; }
-            if (const auto* supp = resolve_supplement(ieee, model_id, manu_name, def)) {
-                r = zhc::dispatch_to_zigbee(*supp, key, v, ctx, frame);
-                if (r.ok) used = supp;
-            }
-            if (!r.ok) ESP_LOGW(TAG, "[zhc-send] 0x%016llx key='%.*s' no converter, or the value does not encode "
-                                     "into one frame (%u bytes at most)",
-                                static_cast<unsigned long long>(ieee), static_cast<int>(key.size()), key.data(),
-                                static_cast<unsigned>(zhac_tz::kFrameMax));
-            return r;
-        },
-        [&](std::size_t i, std::uint8_t ep, const zhc::TzDispatchResult& r, std::uint8_t* frame, bool main) {
-            return send_encoded(ieee, in[i].key, in[i].value, nwk_addr, ep, r, frame, main);
-        },
-        // kTzColorTemp and its variants, and Tuya's led_control: the same conversion made the frame.
-        [](const zhc::PreparedDefinition& d, const zhc::Value& v) { return zhc::generic::color_temp_to_send(d, v); },
-        // An RPC key's frames: to the RPC task, the caller does not wait for the device.
-        [&](std::size_t i, const zhac_rpc::Frames& f) { return rpc_push(ieee, nwk_addr, items[i], f); });
-    for (size_t i = 0; i < n; ++i) out[i] = zhac_set_outcome_t{static_cast<uint8_t>(res[i].status), res[i].ct_mireds, res[i].level};
+    send_items(ieee, def, model_id, manu_name, nwk_addr, dst_ep, items, n, transition_ds, out, false);
 }
 
 extern "C" void zhac_adapter_register_send(zhac_af_send_fn_t fn) {

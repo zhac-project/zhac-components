@@ -63,6 +63,10 @@ uint16_t zhac_adapter_occupancy_timeout_default(const char* model_id,
 uint16_t zhac_adapter_vibration_timeout_default(const char* model_id,
                                                 const char* manufacturer_name);
 
+// The matched definition's `running` reset in seconds (z2m legacy.fz.tuya_cover: `running` false 3 s after the last
+// movement report, unless a newer one comes), or 0 when the device isn't matched or its def has none (W6-H4).
+uint16_t zhac_adapter_running_reset_default(const char* model_id, const char* manufacturer_name);
+
 // Record the input/output cluster list parsed from a device's
 // Simple_Desc_rsp. Called once per endpoint during the interview.
 // Enables cluster-aware fallback exposes for devices that have no
@@ -124,9 +128,12 @@ bool zhac_adapter_try_decode(uint64_t ieee,
 // adapter matches it against the writes it holds for a sleeping device.
 // `profile_id`: the frame's APS profile, 0 = the radio's default (Home Automation 0x0104); a converter may name
 // another (Shelly Gen4 RPC: 0xC001, TzDispatchResult::profile_id; W6-H H3).
+// `src_ep`: the hub's endpoint the frame goes from, 0 = the radio's default (1); a converter may name another
+// (Schneider EER53000: 11, TzDispatchResult::src_endpoint; W6-H4). A radio that cannot send from it refuses (0).
 typedef uint8_t (*zhac_af_send_fn_t)(uint16_t nwk_addr, uint8_t dst_ep,
                                       uint16_t cluster_id,
-                                      const uint8_t* zcl_data, size_t zcl_len, uint16_t profile_id);
+                                      const uint8_t* zcl_data, size_t zcl_len, uint16_t profile_id,
+                                      uint8_t src_ep);
 
 // Registering the hook also starts the adapter's RPC task (TaskZhcRpc): the frames of a converter with its own
 // profile wait for the device's answer there, never on the caller's task (W6-B fix round 3, ZHAC_SET_QUEUED).
