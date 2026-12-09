@@ -99,6 +99,28 @@ add_test(NAME tz_send COMMAND tz_send_host_test)
 # next three lines, so no path misses the wall clock (W5-T2c review: the write path had none).
 add_test(NAME ctx_paths COMMAND sh -c "awk '/zhc::RuntimeContext ctx\\{\\};/ { n++; want = NR + 3 } want && NR <= want && /(hub_ctx|configure_ctx)\\(ctx,/ { ok++; want = 0 } END { print ok \"/\" n \" contexts filled by hub_ctx\"; exit !(n > 0 && ok == n) }' \"$0\"" ${ZHC_ADAPTER_CPP})
 
+# Inovelli VZM36 `<key>_2` through the hub's route and tz_send against the library's real definition (W6-B8): only
+# that definition and what it links, not the registry.
+add_executable(vzm36_route_host_test
+    test_vzm36_route.cpp
+    ${EZHC_ROOT}/definitions/inovelli/generated/Ino_VZM36.cpp
+    ${EZHC_ROOT}/definitions/inovelli/_shared.cpp
+    ${EZHC_ROOT}/definitions/inovelli/_effects.cpp
+    ${EZHC_ROOT}/definitions/_generic/_shared.cpp
+    ${EZHC_ROOT}/src/runtime/dispatch.cpp
+    ${EZHC_ROOT}/src/runtime/definition_runtime.cpp
+    ${EZHC_ROOT}/src/zcl/header.cpp
+    ${EZHC_ROOT}/src/zcl/foundation.cpp
+    ${EZHC_ROOT}/src/zcl/decoder.cpp
+    ${EZHC_ROOT}/src/zcl/tuya_dp.cpp)
+target_include_directories(vzm36_route_host_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../src
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../zap_common/include
+    ${EZHC_INCLUDE}
+    ${EZHC_ROOT})
+target_compile_options(vzm36_route_host_test PRIVATE -Wall -Wextra)
+add_test(NAME vzm36_route COMMAND vzm36_route_host_test)
+
 # The genTime attributes as herdsman computes them (time_attrs.hpp, C9).
 add_executable(time_attrs_host_test test_time_attrs.cpp)
 target_include_directories(time_attrs_host_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../src ${EZHC_INCLUDE})
