@@ -70,14 +70,33 @@ add_custom_command(
     COMMAND sh -c "sed -n -e '/^struct PsramJson /,/^};/p' -e '/^void publish_attrs(.*) {$/,/^}/p' \"$0\" > \"$1\"" ${HA_BRIDGE_CPP} ${PA_SLICE}
     DEPENDS ${HA_BRIDGE_CPP}
     VERBATIM)
-add_executable(ha_publish_attrs_host_test test_publish_attrs.cpp ${PA_SLICE})
+add_executable(ha_publish_attrs_host_test test_publish_attrs.cpp ${PA_SLICE} ${COMPONENTS_DIR}/ha_bridge/ha_discovery.cpp)
 target_include_directories(ha_publish_attrs_host_test PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR}
+    ${COMPONENTS_DIR}/ha_bridge/include
     ${COMPONENTS_DIR}/arduinojson/src
     ${COMPONENTS_DIR}/zap_common/include
 )
 target_compile_options(ha_publish_attrs_host_test PRIVATE -Wall -Wextra -Werror)
 add_test(NAME ha_publish_attrs COMMAND ha_publish_attrs_host_test)
+
+# publish_value() and the retained-secret clean-up, cut out of ha_bridge.cpp like the slices above, against a fake
+# MQTT client and the real ha_discovery.cpp: what the bridge actually publishes (SLS W6-B6 / B7 fix round 1, m-2).
+set(PV_SLICE ${CMAKE_CURRENT_BINARY_DIR}/publish_value.inc)
+add_custom_command(
+    OUTPUT ${PV_SLICE}
+    COMMAND sh -c "sed -n -e '/^void clear_secret_topic(/,/^}/p' -e '/^void clear_secret_state(/,/^}/p' -e '/^void publish_value(/,/^}/p' \"$0\" > \"$1\"" ${HA_BRIDGE_CPP} ${PV_SLICE}
+    DEPENDS ${HA_BRIDGE_CPP}
+    VERBATIM)
+add_executable(ha_publish_value_host_test test_publish_value.cpp ${PV_SLICE} ${COMPONENTS_DIR}/ha_bridge/ha_discovery.cpp)
+target_include_directories(ha_publish_value_host_test PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${COMPONENTS_DIR}/ha_bridge/include
+    ${COMPONENTS_DIR}/arduinojson/src
+    ${COMPONENTS_DIR}/zap_common/include
+)
+target_compile_options(ha_publish_value_host_test PRIVATE -Wall -Wextra -Werror)
+add_test(NAME ha_publish_value COMMAND ha_publish_value_host_test)
 
 # The configs a device's earlier pass published and a later one no longer produces (task C8): publish_device, the
 # per-device lists it keeps in NVS and removal, cut out of ha_bridge.cpp like the slices above and run against the

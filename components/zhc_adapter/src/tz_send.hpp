@@ -50,8 +50,9 @@ struct Item {
 struct Outcome {
     Status       status = Status::Failed;
     std::int32_t ct_mireds = -1;   // a moveToColorTemp went out for this key: the mireds the light holds now
-    std::int32_t level = -1;       // a brightness / brightness_percent sent in one frame with state ON: the level z2m
-                                   // publishes as `brightness` (on_level); -1: mirror the value
+    std::int32_t level = -1;       // a brightness / brightness_percent that went (its own frame or carried): the level
+                                   // z2m publishes as `brightness` -- read from the genLevelCtrl frame (frame_level),
+                                   // else derived for state ON (on_level, a Tuya dimmer); -1: mirror the value
 };
 
 // "off" in any case, as z2m compares message.state.toLowerCase().

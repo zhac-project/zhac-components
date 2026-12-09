@@ -190,8 +190,9 @@ zhac_set_item_t item_of(const char* key, const DevCmdValue* v) {
     return it;
 }
 
-// A brightness / brightness_percent that went in one frame with state ON: the level the light was sent, as z2m
-// publishes it (light_onoff_brightness: `brightness`, 0 -> 1, 255 -> 254, a percent mapped), under `brightness` with
+// A brightness / brightness_percent whose level the adapter reported (the genLevelCtrl frame that went, alone or with
+// state; a Tuya dimmer's with state ON): the level the light was sent, as z2m publishes it (light_onoff_brightness:
+// `brightness`, 0 -> 1, 255 -> 254, a percent mapped, 1 -> 2 for turnsOffAtBrightness1), under `brightness` with
 // the key's endpoint suffix -- never the percent, never the value as asked.
 void mirror_level(uint64_t ieee, const char* key, int32_t level) {
     const char* sfx = std::strncmp(key, "brightness_percent", 18) == 0 ? key + 18 : key + 10;

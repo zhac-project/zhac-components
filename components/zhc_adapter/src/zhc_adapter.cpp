@@ -2738,8 +2738,10 @@ extern "C" void zhac_adapter_send_message(uint64_t ieee, const char* model_id, c
                 r = zhc::dispatch_to_zigbee(*supp, key, v, ctx, frame);
                 if (r.ok) used = supp;
             }
-            if (!r.ok) ESP_LOGW(TAG, "[zhc-send] 0x%016llx key='%.*s' no converter / encode failed",
-                                static_cast<unsigned long long>(ieee), static_cast<int>(key.size()), key.data());
+            if (!r.ok) ESP_LOGW(TAG, "[zhc-send] 0x%016llx key='%.*s' no converter, or the value does not encode "
+                                     "into one frame (%u bytes at most)",
+                                static_cast<unsigned long long>(ieee), static_cast<int>(key.size()), key.data(),
+                                static_cast<unsigned>(zhac_tz::kFrameMax));
             return r;
         },
         [&](std::size_t i, std::uint8_t ep, const zhc::TzDispatchResult& r, std::uint8_t* frame, bool main) {

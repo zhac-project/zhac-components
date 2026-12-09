@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "ArduinoJson.h"
+#include "ha_discovery.h"   // ha::state_cleared_after
 #include "zcl_attribute.h"
 
 #define MALLOC_CAP_8BIT   (1u << 2)
@@ -106,6 +107,11 @@ int main() {
 
     run("{\"temperature\":21.5,\"state\":\"ON\"}", -1);
     expect("a small device still publishes", g_pub.size() == 2 && g_pub[0].second == "21.5");
+
+    // SLS W6-B fix round 1 (I-1): a republish (MQTT reconnect, rejoin, rename, discovery on) never replays the kept
+    // notificationComplete: the broker holds the "" that followed it, and the value again would be a new HA event.
+    run("{\"notificationComplete\":\"ALL_LEDS\",\"battery\":80}", -1);
+    expect("a republish leaves out notificationComplete", g_pub.size() == 1 && g_pub[0].first == "battery");
 
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail ? 1 : 0;

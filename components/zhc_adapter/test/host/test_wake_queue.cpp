@@ -335,7 +335,11 @@ static void test_undivided_byte_in_manufacturer_code() {
     Queue q;
     assert(q.hold(kTrv, "read", false, 1, 0xFCC0, read_mfg, sizeof(read_mfg), 1000, 0x61));
     assert(!q.on_write_rsp(kTrv, 0xFCC0, 0x61));
-    assert(q.pending(kTrv) == 1);
+    // Fix round 1 (review m-1): 0x03 at byte 2, where a header that ignored the manufacturer bit would read the
+    // command, is not taken for a Write Attributes Undivided either.
+    assert(q.hold(kTrv, "read2", false, 1, 0xFCC0, read_mfg2, sizeof(read_mfg2), 1000, 0x62));
+    assert(!q.on_write_rsp(kTrv, 0xFCC0, 0x62));
+    assert(q.pending(kTrv) == 2);
 }
 
 // wake03 review M1: only frame type 0 is a global command; the reserved frame types 2 and 3 are not, whatever the
