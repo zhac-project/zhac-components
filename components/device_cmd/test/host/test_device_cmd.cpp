@@ -406,6 +406,15 @@ int main() {
                   std::strcmp(device_cmd_result_str(DEVCMD_NOT_KEPT), "failed") != 0,
               "kept value the shadow could not store -> DEVCMD_NOT_KEPT");
         g_keep_result = true;
+        // W6-B7 (secret-keys review N1): a secret a converter kept without a frame never reaches the shadow, not even
+        // its long-text table (where it would sit in PSRAM and push out another device's long text).
+        const std::string pin(200, '7');
+        arm(); g_kept = true; v = device_cmd_str(pin.c_str());
+        CHECK(device_cmd_set_attr(IEEE, 0, "pin_code", &v) == DEVCMD_OK && g_text_puts == 0 && g_shadow.kept == 0,
+              "kept secret text -> OK, nothing in the shadow or its long-text table");
+        arm(); g_kept = true; v = device_cmd_str("1234");
+        CHECK(device_cmd_set_attr(IEEE, 0, "pin_code_l1", &v) == DEVCMD_OK && g_text_puts == 0 && g_shadow.kept == 0,
+              "  an endpoint's secret (pin_code_l1) too");
         arm(); v = device_cmd_int(1);
         CHECK(device_cmd_set_attr(IEEE, 0, "linkage", &v) == DEVCMD_OK && g_shadow.kept == 0 && g_shadow.writes == 1,
               "a write with a frame stays optimistic");

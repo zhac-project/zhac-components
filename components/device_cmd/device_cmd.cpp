@@ -118,6 +118,9 @@ thread_local uint8_t t_hop = 0;
 // one through the long-text table). device_shadow_keep: past the pipeline, nothing when the value is already held.
 // False when the shadow could not keep it (its table full, or the long-text table): the set reports DEVCMD_NOT_KEPT.
 bool keep_value(uint64_t ieee, const char* key, const DevCmdValue* v) {
+    // A secret is never kept nor echoed (device_shadow_keep's rule), and must not reach the long-text table on the
+    // way there either (secret-keys review N1).
+    if (zcl_attr_key_is_secret(key)) return true;
     ZclAttribute a{};
     switch (v->kind) {
         case DEVCMD_BOOL:  zcl_attr_set_int(&a, key, v->b ? 1 : 0, VAL_BOOL); break;

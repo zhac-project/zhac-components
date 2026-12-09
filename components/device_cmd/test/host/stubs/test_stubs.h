@@ -29,6 +29,7 @@ struct StubStore {
     int leave_events = 0; uint64_t leave_event_ieee = 0;
 };
 extern bool g_keep_result;   // what device_shadow_keep answers (true by default; false = table full)
+extern int g_text_puts;   // device_shadow_text_put calls since stub_reset
 extern bool g_kept;   // every key of the adapter's message comes back kept (state-only) when true
 extern int g_status[4];   // >= 0: the adapter's outcome (zhac_set_status_t) for key i of a message
 extern int32_t g_level[4];  // the adapter's outcome level for key i (the level z2m publishes), -1 none

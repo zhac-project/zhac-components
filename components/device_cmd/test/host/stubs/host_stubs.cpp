@@ -53,7 +53,9 @@ bool g_kept = false;
 bool g_keep_result = true;   // device_shadow_keep: false = the shadow table is full
 int g_status[4] = {-1, -1, -1, -1};
 int32_t g_level[4] = {-1, -1, -1, -1};
+int g_text_puts = 0;   // device_shadow_text_put calls since stub_reset
 bool device_shadow_text_put(uint64_t, const char*, const char* text, size_t len, char* slot, bool) {
+    g_text_puts++;
     if (len >= ZHAC_TEXT_MAX) return false;
     if (len < ATTR_STR_MAX) { std::memcpy(slot, text, len); slot[len] = '\0'; }
     else std::snprintf(slot, ATTR_STR_MAX, "%c%08x", kZclLongMark, 0xabcdef01u);
@@ -68,6 +70,7 @@ bool device_shadow_keep(uint64_t ieee, const ZclAttribute* a) {
 }
 void stub_reset() {
     g_kept = false;
+    g_text_puts = 0;
     g_keep_result = true;
     for (int& st : g_status) st = -1;
     for (int32_t& l : g_level) l = -1;
