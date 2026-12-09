@@ -172,4 +172,11 @@ target_compile_options(${COMPONENT_LIB} PRIVATE
 # overflowed its 0x600000 OTA slot at -O2). The rest of the firmware keeps
 # CONFIG_COMPILER_OPTIMIZATION_PERF; the later -Os wins over IDF's -O2.
 target_compile_options(${COMPONENT_LIB} PRIVATE -Os)
+# embedded-zhc packs its flash table structs (ZHC_PACKED_TABLE): some members sit at unaligned offsets. Without this
+# GCC reads them with single misaligned lw / lhu / flw (the P4 splits those in hardware; other RISC-V cores may trap,
+# e.g. Espressif's CPU-863 erratum). -mstrict-align makes it assemble them from aligned loads (W6-S fix 1). Only this
+# component reads those structs (every other one goes through zhc_adapter.h).
+if(CONFIG_IDF_TARGET_ARCH_RISCV)
+    target_compile_options(${COMPONENT_LIB} PRIVATE -mstrict-align)
+endif()
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_20)
