@@ -138,6 +138,18 @@ int main() {
         handle_command(m);
         expect("  another key's rejected value is shown", g_log.find("482915") != std::string::npos);
     }
+    // Fix round 2 (I1): a whole-object set (<root>/devices/<IEEE>/set) is queued with no key; refused, its object is
+    // never logged, whatever it holds.
+    for (const char* obj : {R"({"unlock_door":"482915"})",
+                            R"({"pin_code":{"user":1,"user_type":"unrestricted","user_enabled":true,"pin_code":482915}})"}) {
+        Msg m{};
+        m.op = Op::Command;
+        std::snprintf(m.value, sizeof(m.value), "%s", obj);
+        g_log.clear();
+        handle_command(m);
+        expect("a rejected whole-object set logs <message>, never its values",
+               g_log.find("<message>") != std::string::npos && g_log.find("482915") == std::string::npos);
+    }
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail;
 }

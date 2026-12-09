@@ -171,9 +171,14 @@ int main() {
         for (const char* k : kSecret) CHECK(zcl_attr_key_is_secret(k), k);
         static const char* const kNot[] = {"user", "user_type", "user_enabled", "action_user", "ephemeral_clear_pin_code",
                                            "ephemeral_clear_all_pin_code", "master_pin_mode", "learned_ir_code",
-                                           "ir_code_to_send", "rf_code", "error_code", "action", "unlock_door_x", ""};
+                                           "ir_code_to_send", "rf_code", "error_code", "action", "pin_codes",
+                                           "action_codex", "pin_code_", ""};
         for (const char* k : kNot) CHECK(!zcl_attr_key_is_secret(k), k);
         CHECK(!zcl_attr_key_is_secret(nullptr), "secret: null key is none");
+        // Fix round 2 (M1): a secret on one endpoint, `<secret>_<label>` (z2m's endpoint suffix), is a secret too.
+        static const char* const kSuffixed[] = {"action_code_l1", "pin_code_2", "admin_code_left", "unlock_door_top",
+                                                "last_added_user_code_l12"};
+        for (const char* k : kSuffixed) CHECK(zcl_attr_key_is_secret(k), k);
     }
 
     printf("\n%s — %d failure(s)\n", s_failures ? "FAILED" : "ALL PASS",

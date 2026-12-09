@@ -623,6 +623,32 @@ static void secret_values_hidden() {
     g_af_send = nullptr;
 }
 
+// Fix round 2 (review M3): the decode line of a frame that carries a secret (a Daewoo lock's admin_code, a keypad's
+// action_code on endpoint l1) shows <hidden>, never the code; its other keys show their values.
+static void secret_decode_hidden() {
+    zhc::PreparedDefinition def{};
+    def.vendor = "Daewoo";
+    def.model  = "WKE502Z";
+    zhc::DispatchResult res{};
+    res.any_matched = true;
+    zhc::Value code{};
+    code.type = zhc::ValueType::StringRef;
+    code.str  = "482915";
+    zhc::Value bat{};
+    bat.type = zhc::ValueType::Uint;
+    bat.u    = 87;
+    res.merged.put("admin_code", code);
+    res.merged.put("action_code_l1", code);
+    res.merged.put("battery", bat);
+    const std::uint8_t zcl[3] = {0x09, 0x01, 0x02};
+    g_log.clear();
+    log_payload(kPlug, def, res, 0xEF00, nullptr, zcl, sizeof(zcl));
+    expect("decode line: a secret key is <hidden>, never the code",
+           g_log.find("admin_code=<hidden>") != std::string::npos &&
+               g_log.find("action_code_l1=<hidden>") != std::string::npos && g_log.find("482915") == std::string::npos &&
+               g_log.find("battery=87") != std::string::npos);
+}
+
 // C10 (W5-T2c review, Critical): every context the hub builds -- decode, replay, write, configure, announce, poll --
 // comes from hub_ctx, which carries the wall clock (SWV-ZF2 rain_delay and plans are refused without it) and the
 // kept state. The ctx_paths ctest checks that each RuntimeContext in zhc_adapter.cpp is filled by it.
@@ -644,6 +670,7 @@ int main() {
     def_polls();
     state_only_write();
     secret_values_hidden();
+    secret_decode_hidden();
     hub_ctx_carries_the_clock();
     kept_meter_pairs();
     meter_pairs_read_again();

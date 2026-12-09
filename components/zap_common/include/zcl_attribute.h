@@ -88,10 +88,14 @@ inline constexpr const char* kZclSecretKeys[] = {"action_code",  "pin_code",    
                                                  "unlock_door_with_timeout", "ephemeral_pin_code",
                                                  "admin_code",   "last_added_user_code"};
 
+// The key itself, or the key on one endpoint (`<secret>_<label>`, z2m's endpoint suffix: action_code_l1, pin_code_2):
+// any non-empty label, so a definition's own endpoint names are covered too (fix round 2, M1).
 inline bool zcl_attr_key_is_secret(const char* key) {
     if (!key) return false;
-    for (const char* k : kZclSecretKeys)
-        if (std::strncmp(key, k, ATTR_KEY_MAX) == 0) return true;
+    for (const char* k : kZclSecretKeys) {
+        const std::size_t n = std::strlen(k);
+        if (std::strncmp(key, k, n) == 0 && (key[n] == '\0' || (key[n] == '_' && key[n + 1] != '\0'))) return true;
+    }
     return false;
 }
 

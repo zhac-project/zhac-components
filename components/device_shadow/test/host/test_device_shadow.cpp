@@ -1380,6 +1380,70 @@ int main() {
               "and its blob is written again without it");
     }
 
+    // ── G22b fix round 2: a written secret is never echoed; older blobs lose every secret ──
+    // Review secret-keys I2: a SENT pin_code (numeric on the generic lock) or admin_code (Daewoo, text) reached
+    // MQTT, Home Assistant and every hub page through SHADOW_OPTIMISTIC; z2m publishes no state for a written PIN.
+    {
+        printf("\nG22b secret writes: no optimistic or kept echo; suffixed secrets; older blobs\n");
+        nvs_stub_reset();
+        const uint64_t W = 0x0FB2ULL;
+        ZapDevice wd{};
+        wd.ieee_addr = W;
+        ZclAttribute seed{};
+        zcl_attr_set_int(&seed, "battery", 90, VAL_INT);
+        device_shadow_process(&wd, &seed, 1);   // the entry exists
+        int opt = 0, zcl_n = 0;
+        auto noop = [](const Event&){};
+        EventSubHandle oh = event_bus_subscribe(EventType::SHADOW_OPTIMISTIC, noop, [&](const Event& e){
+            const auto* p = reinterpret_cast<const ZclAttrEvent*>(e.data);
+            if (strstr(p->key, "code") || strstr(p->key, "unlock")) opt++;
+            return false;
+        });
+        EventSubHandle zh = event_bus_subscribe(EventType::ZCL_ATTR, noop, [&](const Event& e){
+            const auto* p = reinterpret_cast<const ZclAttrEvent*>(e.data);
+            if (strstr(p->key, "code") || strstr(p->key, "unlock")) zcl_n++;
+            return false;
+        });
+        device_shadow_update_optimistic(W, "pin_code", VAL_INT, 482915);
+        device_shadow_update_optimistic(W, "pin_code_l2", VAL_INT, 482915);
+        device_shadow_update_optimistic_text(W, "admin_code", "482915", true);
+        device_shadow_update_optimistic_str(W, "unlock_door", "482915");
+        CHECK(opt == 0, "a written secret (pin_code, pin_code_l2, admin_code, unlock_door) is not echoed");
+        ZclAttribute kept{};
+        zcl_attr_set_str(&kept, "admin_code", "482915");
+        CHECK(device_shadow_keep(W, &kept) && zcl_n == 0, "a kept secret write is done, and not published either");
+        ShadowAttr o{};
+        CHECK(!device_shadow_get_attr(W, "pin_code", &o) && !device_shadow_get_attr(W, "admin_code", &o) &&
+              !device_shadow_get_attr(W, "unlock_door", &o), "nor kept");
+        device_shadow_update_optimistic(W, "battery", VAL_INT, 80);
+        CHECK(device_shadow_get_attr(W, "battery", &o) && o.int_val == 80, "another key's optimistic write still lands");
+        // A report of a suffixed secret (a keypad on endpoint l1) goes out, and is not kept.
+        ZclAttribute rep{};
+        zcl_attr_set_str(&rep, "action_code_l1", "4711");
+        device_shadow_process(&wd, &rep, 1);
+        device_shadow_flush_now();
+        CHECK(zcl_n == 1 && !device_shadow_get_attr(W, "action_code_l1", &o) && !read_attr_blob(W, "action_code_l1", &o),
+              "a suffixed secret report is published, not kept, not saved");
+        event_bus_unsubscribe(oh);
+        event_bus_unsubscribe(zh);
+
+        // A blob older firmware saved with the new secrets (Daewoo admin_code, last_added_user_code).
+        const uint64_t D = 0x0FB3ULL;
+        ShadowAttr da[3] = { make_attr("battery", VAL_INT, 77, 0), make_attr("admin_code", VAL_STR, 0, 0),
+                             make_attr("last_added_user_code", VAL_STR, 0, 0) };
+        strcpy(da[1].str_val, "482915");
+        strcpy(da[2].str_val, "1234");
+        seed_attr_blob(D, da, 3, false);
+        ZapDevice dd{};
+        dd.ieee_addr = D;
+        device_shadow_restore_from_pool(&dd, 1);
+        CHECK(device_shadow_get_attr(D, "battery", &o) && !device_shadow_get_attr(D, "admin_code", &o) &&
+              !device_shadow_get_attr(D, "last_added_user_code", &o), "an older blob's lock codes are not restored");
+        device_shadow_flush_now();
+        CHECK(read_attr_blob(D, "battery", &o) && !read_attr_blob(D, "admin_code", &o) &&
+              !read_attr_blob(D, "last_added_user_code", &o), "and its blob is written again without them");
+    }
+
     // ── G23 persist_soon: the next sweep writes the device, without the sweep's wait ──
     // A value-only change waits up to NVS_VALUE_INTERVAL_S (30 min) for the sweep. The alarm panel seeds a door or a
     // leak sensor from flash at boot, so a power cut in that time restored an "open" that had closed (review F1).

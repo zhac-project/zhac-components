@@ -1613,7 +1613,9 @@ void device_shadow_process_ieee(uint64_t ieee, const ZclAttribute* attrs, uint8_
 void device_shadow_update_optimistic(uint64_t ieee, const char* key,
                                      uint8_t val_type, int32_t int_val)
 {
-    if (!key) return;
+    // A written secret (a lock PIN, an admin code) is never echoed as state: z2m publishes none for it, and the
+    // event reaches MQTT, Home Assistant and every hub page (secret-keys review I2).
+    if (!key || zcl_attr_key_is_secret(key)) return;
     // Update the cache AND publish a SHADOW_OPTIMISTIC event so the value
     // reaches the HAP forwarder → S3 gateway → local webui + cloud. A no-report
     // device (Tuya LED driver) sends no attribute report after a command, so
@@ -1641,6 +1643,7 @@ void device_shadow_update_optimistic(uint64_t ieee, const char* key,
 
 bool device_shadow_keep(uint64_t ieee, const ZclAttribute* a) {
     if (!a || !s_mutex) return false;
+    if (zcl_attr_key_is_secret(a->key)) return true;   // done: a secret is never kept nor echoed (review I2)
     xSemaphoreTake(s_emit_mutex, portMAX_DELAY);
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     // As a report (device_shadow_process_ieee): a device with no entry yet gets one; the value persists like a
@@ -1679,7 +1682,7 @@ bool device_shadow_keep(uint64_t ieee, const ZclAttribute* a) {
 static void optimistic_str(uint64_t ieee, const char* key, const char* str_val, bool only_reported_text,
                            bool create)
 {
-    if (!key || !str_val) return;
+    if (!key || !str_val || zcl_attr_key_is_secret(key)) return;   // never echoed, as the number above
     ZclAttribute a{};
     zcl_attr_set_str(&a, key, "");
     // A long text (a schedule as JSON text) goes to the long-text table first, its marker into the slot.

@@ -467,8 +467,9 @@ void handle_command(const Msg& m) {
     if (!s_plat || !s_plat->set_attr) return;
     const char* v = m.big ? m.big : m.value;
     if (!s_plat->set_attr(m.ieee, m.key, v)) {
-        ESP_LOGW(TAG, "0x%016llx %s <- %s: rejected", (unsigned long long)m.ieee, m.key,
-                 zcl_attr_key_is_secret(m.key) ? "<hidden>" : v);   // a lock PIN (ZR-06)
+        // A whole-object set (<root>/devices/<IEEE>/set, no key) may hold a lock PIN anywhere in it: never logged.
+        ESP_LOGW(TAG, "0x%016llx %s <- %s: rejected", (unsigned long long)m.ieee, m.key[0] ? m.key : "(message)",
+                 !m.key[0] ? "<message>" : zcl_attr_key_is_secret(m.key) ? "<hidden>" : v);   // a lock PIN (ZR-06)
     }
 }
 
