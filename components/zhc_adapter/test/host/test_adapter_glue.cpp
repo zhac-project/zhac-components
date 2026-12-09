@@ -196,12 +196,27 @@ bool answers_read(const PreparedDefinition& def, std::uint16_t cluster_id) {
 // C10 (round 2026-12-07): the send path's tail (send_encoded) and a definition's polls (poll_rows_of, run_poll_row,
 // poll_callback) against stand-ins for the radio, the wake queue, the read-back queue and the configure context.
 #include <atomic>
+#include "wake_queue.hpp"   // zhac_wake::Later (W6-H4)
 static zhac_af_send_fn_t g_af_send = nullptr;
-struct WakeHold { std::string key; std::size_t len; std::uint16_t profile; };
+struct WakeHold { std::string key; std::size_t len; std::uint16_t profile; std::uint8_t src_ep, part; std::uint16_t gap;
+                  std::uint32_t msg; };
 static std::vector<WakeHold> g_holds;
 static void wake_hold(uint64_t, const char* key, bool, uint8_t, uint16_t, const uint8_t*, size_t len, uint8_t,
-                      uint16_t profile) {
-    g_holds.push_back({key, len, profile});
+                      uint16_t profile, uint8_t src_ep = 0, uint8_t part = 0, uint16_t gap_ms = 0, uint32_t msg = 0) {
+    g_holds.push_back({key, len, profile, src_ep, part, gap_ms, msg});
+}
+// W6-H4: a setting held for the device's next report, and a frame after its pause (the wake task's queues).
+struct HeldPut { std::string qkey, key; std::uint8_t ep; };
+static std::vector<HeldPut> g_held_puts;
+static bool held_put(uint64_t, const char* qkey, const char* key, uint8_t ep, const zhc::Value&) {
+    g_held_puts.push_back({qkey, key, ep});
+    return true;
+}
+static std::vector<zhac_wake::Later> g_laters;
+static bool g_later_room = true;
+static bool later_push(const zhac_wake::Later& l) {
+    if (g_later_room) g_laters.push_back(l);
+    return g_later_room;
 }
 static int g_readbacks = 0;
 static void readback_request(uint64_t, uint16_t, uint8_t, const zhc::TzReadBack&) { g_readbacks++; }
@@ -579,9 +594,11 @@ static void def_polls() {
 // settings): nothing goes on air, nothing is held for a sleeper, nothing read back; a write with a frame goes out.
 static int g_af_calls = 0;
 static std::uint16_t g_af_profile = 0xFFFF;
-static uint8_t af_count(uint16_t, uint8_t, uint16_t, const uint8_t*, size_t, uint16_t profile) {
+static std::uint8_t g_af_src = 0xFF;
+static uint8_t af_count(uint16_t, uint8_t, uint16_t, const uint8_t*, size_t, uint16_t profile, uint8_t src_ep) {
     g_af_calls++;
     g_af_profile = profile;
+    g_af_src = src_ep;
     return 7;
 }
 static void state_only_write() {
@@ -597,22 +614,60 @@ static void state_only_write() {
     g_holds.clear();
     g_readbacks = 0;
     expect("a write with no frame: done, nothing sent, held or read back",
-           send_encoded(kPlug, "sensor_mode", v, 0x1234, 1, r, frame, true) && g_af_calls == 0 && g_holds.empty() &&
+           send_encoded(kPlug, "sensor_mode", v, 0x1234, 1, r, frame, 0, 0, 1, false) && g_af_calls == 0 && g_holds.empty() &&
                g_readbacks == 0);
     r.frame_size = 3;
     frame[0] = 0x01;
     frame[2] = 0x01;
     expect("a write with a frame goes out, is held for a sleeper and read back",
-           send_encoded(kPlug, "state", v, 0x1234, 1, r, frame, true) && g_af_calls == 1 && g_holds.size() == 1 &&
+           send_encoded(kPlug, "state", v, 0x1234, 1, r, frame, 0, 0, 1, false) && g_af_calls == 1 && g_holds.size() == 1 &&
                g_holds[0].len == 3 && g_readbacks == 1);
-    // W6-T2: an extra frame (a Hue identify stop, a Tuya RGB-mode switch) goes out, best effort: not held for a
-    // sleeper, nothing read back after it.
-    expect("an extra frame goes out, is neither held nor read back",
-           send_encoded(kPlug, "state", v, 0x1234, 1, r, frame, false) && g_af_calls == 2 && g_holds.size() == 1 &&
-               g_readbacks == 1);
+    // W6-T2: an extra frame (a Hue identify stop, a Tuya RGB-mode switch) goes out, best effort, nothing read back
+    // after it; W6-H4: held for a sleeper as frame 1 of the same write, so a resend sends the whole write.
+    expect("an extra frame goes out, is held as part 1 of its write, not read back",
+           send_encoded(kPlug, "state", v, 0x1234, 1, r, frame, 1, 0, 1, false) && g_af_calls == 2 &&
+               g_holds.size() == 2 && g_holds[1].part == 1 && g_holds[1].msg == 1 && g_readbacks == 1);
     // W6-B2 H3: the converter's APS profile (Shelly Gen4 RPC: 0xC001 on endpoint 239) goes with every frame of the
     // key; 0 = the radio's default (Home Automation).
     expect("  the default profile is 0 (Home Automation)", g_af_profile == 0 && g_holds[0].profile == 0);
+
+    // W6-H4: the converter's source endpoint (EER53000: 11) goes to the radio and with the held copy.
+    r.src_endpoint = 11;
+    expect("the source endpoint goes with the frame and its held copy",
+           send_encoded(kPlug, "keypad_lockout", v, 0x1234, 11, r, frame, 0, 0, 2, false) && g_af_src == 11 &&
+               g_holds.back().src_ep == 11);
+    r.src_endpoint = 0;
+    // A setting held for the device's next report: kept with its queue key, nothing on air, nothing read back.
+    zhc::TzDispatchResult q{};
+    q.ok = true;
+    q.cluster_id = 0x0201;
+    q.queue_key = "setpoint";
+    q.read_back.count = 1;
+    const int calls = g_af_calls;
+    const std::size_t holds = g_holds.size();
+    const int reads = g_readbacks;
+    g_held_puts.clear();
+    expect("a queued setting is kept for the report: nothing sent, held or read back",
+           send_encoded(kPlug, "zone_mode", v, 0x1234, 11, q, frame, 0, 0, 3, false) && g_af_calls == calls &&
+               g_holds.size() == holds && g_readbacks == reads && g_held_puts.size() == 1 &&
+               g_held_puts[0].qkey == "setpoint" && g_held_puts[0].key == "zone_mode" && g_held_puts[0].ep == 11);
+    // On the report the setting goes once: sent, not held for a resend.
+    expect("a held setting sent on its report is not held again",
+           send_encoded(kPlug, "zone_mode", v, 0x1234, 11, r, frame, 0, 0, 4, true) && g_af_calls == calls + 1 &&
+               g_holds.size() == holds && g_held_puts.size() == 1);
+    // After a pause (Immax 07703L): the wake task's, nothing on air now.
+    g_laters.clear();
+    g_now = 5000;
+    r.gap_ms = 500;
+    expect("a frame after its pause waits for the wake task, with its time, part and source",
+           send_encoded(kPlug, "system_mode", v, 0x1234, 1, r, frame, 1, 500, 5, false) && g_af_calls == calls + 1 &&
+               g_laters.size() == 1 && g_laters[0].due_ms == 5500 && g_laters[0].part == 1 &&
+               g_laters[0].gap_ms == 500 && g_laters[0].msg == 5 && g_laters[0].hold && g_laters[0].len == 3);
+    g_later_room = false;
+    expect("no room to wait: sent at once",
+           send_encoded(kPlug, "system_mode", v, 0x1234, 1, r, frame, 1, 500, 5, false) && g_af_calls == calls + 2);
+    g_later_room = true;
+    r.gap_ms = 0;
     g_af_send = nullptr;
 }
 
@@ -629,7 +684,7 @@ enum class Device { Answers, RefusesSecond, Silent };
 static Device g_device = Device::Answers;
 static std::vector<std::vector<std::uint8_t>> g_rpc_frames;   // what went on air, in order
 static std::vector<std::thread> g_radio_task;                  // the device's answers, as the radio task hands them over
-static uint8_t rpc_radio(uint16_t, uint8_t ep, uint16_t cluster, const uint8_t* f, size_t n, uint16_t profile) {
+static uint8_t rpc_radio(uint16_t, uint8_t ep, uint16_t cluster, const uint8_t* f, size_t n, uint16_t profile, uint8_t) {
     static std::uint8_t tsn = 0x60;
     const std::uint8_t t = ++tsn;
     g_rpc_frames.emplace_back(f, f + n);
@@ -755,7 +810,7 @@ static void secret_values_hidden() {
               : std::strcmp(key, "ephemeral_pin_code") == 0       ? R"({"userid":1,"valid_times":3,"pincode":"482915"})"
                                                                   : "482915";
         g_log.clear();
-        send_encoded(kPlug, key, v, 0x1234, 1, r, frame, true);
+        send_encoded(kPlug, key, v, 0x1234, 1, r, frame, 0, 0, 1, false);
         const bool ok = g_log.find("<hidden>") != std::string::npos && g_log.find("482915") == std::string::npos;
         if (!ok) std::printf("  %s: %s", key, g_log.c_str());
         all = all && ok;
@@ -763,7 +818,7 @@ static void secret_values_hidden() {
     expect("a secret key's value is <hidden> on the send log line, never the PIN", all);
     v.str = "482915";
     g_log.clear();
-    send_encoded(kPlug, "power_on_behavior", v, 0x1234, 1, r, frame, true);
+    send_encoded(kPlug, "power_on_behavior", v, 0x1234, 1, r, frame, 0, 0, 1, false);
     expect("another key's value is shown", g_log.find("482915") != std::string::npos);
     g_af_send = nullptr;
 }

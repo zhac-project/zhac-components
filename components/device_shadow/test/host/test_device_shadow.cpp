@@ -1528,6 +1528,37 @@ int main() {
         CHECK(device_shadow_get_vibration_timeout(V) == 0, "a hard remove forgets it");
     }
 
+    // ── G25b running reset: legacy Tuya covers (z2m legacy.fz.tuya_cover, 3 s; W6-H4) ──
+    {
+        printf("\nG25b running reset\n");
+        const uint64_t C = 0x00158D000A0B0C28ULL;
+        CHECK(!device_shadow_set_reset_default(C, "position", 3), "only vibration / running reset");
+        CHECK(device_shadow_set_reset_default(C, "running", 3), "set_reset_default(running) creates the entry");
+        CHECK(device_shadow_get_reset_timeout(C, "running") == 3 && device_shadow_get_vibration_timeout(C) == 0,
+              "the running reset read back; no vibration reset");
+        ZapDevice cd{};
+        cd.ieee_addr = C;
+        ZclAttribute ca[2]{};
+        zcl_attr_set_int(&ca[0], "running", 1, VAL_BOOL);
+        zcl_attr_set_int(&ca[1], "position", 40, VAL_INT);
+        const int arms0 = g_stub_change_period_calls;
+        const int stops0 = g_stub_stop_calls;
+        device_shadow_process(&cd, ca, 2);
+        CHECK(g_stub_change_period_calls == arms0 + 1 && g_stub_last_period == pdMS_TO_TICKS(3000),
+              "running=1 arms the reset (3 s)");
+        device_shadow_process(&cd, ca, 2);
+        CHECK(g_stub_change_period_calls == arms0 + 2, "every running=1 restarts it");
+        zcl_attr_set_int(&ca[0], "running", 0, VAL_BOOL);
+        device_shadow_process(&cd, ca, 2);
+        CHECK(g_stub_change_period_calls == arms0 + 2 && g_stub_stop_calls == stops0 + 1,
+              "running=0 (arrived) stops it, as z2m's clearTimeout");
+        zcl_attr_set_int(&ca[0], "vibration", 1, VAL_BOOL);
+        device_shadow_process(&cd, ca, 1);
+        CHECK(g_stub_change_period_calls == arms0 + 2, "its vibration arms nothing");
+        device_shadow_remove(C);
+        CHECK(device_shadow_get_reset_timeout(C, "running") == 0, "a hard remove forgets it");
+    }
+
     // ── G26 long_keys_and_strings (z2m parity): a 47-character key, a 90-byte text ──
     {
         printf("\nG26 long_keys_and_strings\n");

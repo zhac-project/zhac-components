@@ -760,6 +760,19 @@ int main() {
         report(kPlainIeee, "vibration", 1 /*Bool*/, 0, 0, 0.0f, true, nullptr);
         CHECK(device_shadow_get_vibration_timeout(kPlainIeee) == 0, "a def without the option gets none");
 
+        // W6-H4: a legacy Tuya curtain motor's running report carries its def's 3 s reset (the stub: TS0601).
+        const uint64_t kCoverIeee = 0x2222000000000017ULL;
+        ZapDevice* cover = pool_add();
+        cover->ieee_addr = kCoverIeee;
+        cover->nwk_addr  = 0x2017;
+        std::snprintf(cover->model_id, sizeof(cover->model_id), "%s", "TS0601");
+        report(kCoverIeee, "running", 1 /*Bool*/, 0, 0, 0.0f, true, nullptr);
+        CHECK(device_shadow_get_reset_timeout(kCoverIeee, "running") == 3,
+              "a running report passes the def's 3 s running reset to the shadow");
+        report(kPlainIeee, "running", 1 /*Bool*/, 0, 0, 0.0f, true, nullptr);
+        CHECK(device_shadow_get_reset_timeout(kPlainIeee, "running") == 0 && device_shadow_get_vibration_timeout(kVibIeee) == 90,
+              "a def without one gets none, and another device's vibration reset stays");
+
         // z2m's per-channel occupancy (TERNCY-PP01's occupancy_left / _right; zcl_attr_key_channel) carries the
         // default too; a setting that only starts with occupancy does not (task C7 fix round 1).
         const uint64_t kSidesIeee = 0x2222000000000021ULL;

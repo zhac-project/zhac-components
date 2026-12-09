@@ -97,6 +97,10 @@ uint16_t zhac_adapter_occupancy_timeout_default(const char* model_id, const char
 uint16_t zhac_adapter_vibration_timeout_default(const char* model_id, const char*) {
     return (model_id && std::strcmp(model_id, "lumi.vibration.aq1") == 0) ? 90 : 0;
 }
+// And a legacy Tuya curtain motor's running reset (z2m legacy.fz.tuya_cover, 3 s; W6-H4): TS0601 here.
+uint16_t zhac_adapter_running_reset_default(const char* model_id, const char*) {
+    return (model_id && std::strcmp(model_id, "TS0601") == 0) ? 3 : 0;
+}
 
 bool zhac_adapter_try_decode(uint64_t, const char*, const char*, uint16_t,
                              uint16_t, uint8_t, uint8_t, const uint8_t*,

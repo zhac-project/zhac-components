@@ -385,7 +385,117 @@ static void test_profile_kept() {
         seen[k] = f.profile;
     }
     assert((seen[0] == 0xC001 && seen[1] == 0) || (seen[0] == 0 && seen[1] == 0xC001));
-    assert(sizeof(Frame) == 168);   // the field sits in padding: no RAM
+    assert(sizeof(Frame) == 184);   // W6-H4: part / gap / write / order (16 B a slot, 16 slots in PSRAM)
+}
+
+// W6-H4: every frame of a write is held, the frames go again in the order they went, each with its pause; a newer
+// write of the key replaces all of an older one's frames; the source endpoint is kept.
+static void test_write_of_several_frames() {
+    Queue q;
+    const std::uint8_t dp1[7] = {0x01, 0x00, 0x00, 0x00, 0x01, 1, 0x01};
+    const std::uint8_t dp4[7] = {0x01, 0x00, 0x00, 0x00, 0x02, 4, 0x04};
+    assert(q.hold(kTrv, "system_mode", false, 1, 0xEF00, dp1, sizeof(dp1), 1000, 0x11, 0, 0, 0, 0, 7));
+    assert(q.hold(kTrv, "system_mode", false, 1, 0xEF00, dp4, sizeof(dp4), 1000, 0x12, 0, 11, 1, 500, 7));
+    assert(q.pending(kTrv) == 2);
+    const std::uint32_t t = 1000 + kMinGapMs + 1;
+    assert(q.on_wake(kTrv, 0x12EC, t, none) == 2);
+    Frame f{};
+    assert(q.take_due(t, f) && f.part == 0 && f.gap_ms == 0 && f.bytes[5] == 1);
+    assert(q.take_due(t, f) && f.part == 1 && f.gap_ms == 500 && f.bytes[5] == 4 && f.src_ep == 11);
+    assert(!q.take_due(t, f));
+    // A newer write of the key with one frame: the older write's two frames go.
+    assert(q.hold(kTrv, "system_mode", false, 1, 0xEF00, dp1, sizeof(dp1), 2000, 0x13, 0, 0, 0, 0, 8));
+    assert(q.pending(kTrv) == 1);
+    // A report of the key confirms every frame of its write.
+    assert(q.hold(kTrv, "system_mode", false, 1, 0xEF00, dp4, sizeof(dp4), 2000, 0x14, 0, 0, 1, 500, 8));
+    assert(q.on_wake(kTrv, 0x12EC, 2000 + kMinGapMs + 1, [](const char* k) { return std::strcmp(k, "system_mode") == 0; }) == 0);
+    assert(q.pending(kTrv) == 0);
+    // The answer to a resent frame is matched by its part: frame 1's TSN.
+    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 3000, 0x21, 0, 0, 0, 0, 9));
+    assert(q.hold(kTrv, "mode", false, 1, 0x0201, kWrite, sizeof(kWrite), 3000, 0x22, 0, 0, 1, 0, 9));
+    assert(q.on_wake(kTrv, 0x12EC, 3000 + kMinGapMs + 1, none) == 2);
+    assert(q.take_due(3000 + kMinGapMs + 1, f) && f.part == 0);
+    q.note_resend(f, 0x31);
+    assert(q.take_due(3000 + kMinGapMs + 1, f) && f.part == 1);
+    q.note_resend(f, 0x32);
+    assert(q.on_write_rsp(kTrv, 0x0201, 0x32) && q.pending(kTrv) == 1);   // part 1 answered
+    assert(q.on_write_rsp(kTrv, 0x0201, 0x31) && q.pending(kTrv) == 0);   // part 0 answered
+}
+
+// W6-H4: z2m's per-device queue (wiserVactQueue): one entry per queue key, a newer one in the older one's place,
+// sent in order when the device reports; other devices' entries stay.
+static Held held(std::uint64_t ieee, const char* qkey, const char* key, std::uint64_t u) {
+    Held h{};
+    h.ieee = ieee;
+    std::strcpy(h.qkey, qkey);
+    std::strcpy(h.key, key);
+    h.kind = 1;
+    h.u = u;
+    h.ep = 11;
+    return h;
+}
+static void test_held_queue() {
+    HeldQueue q;
+    assert(q.put(held(kTrv, "keypad_lockout", "keypad_lockout", 1)));
+    assert(q.put(held(kTrv, "setpoint", "occupied_heating_setpoint", 22)));
+    assert(q.put(held(kTrv, "open_window_detection", "open_window_detection", 1)));
+    assert(q.put(held(kTrv, "setpoint", "zone_mode", 3)));   // replaces the setpoint entry in its place
+    assert(q.put(held(kOther, "setpoint", "occupied_heating_setpoint", 18)));
+    assert(q.pending(kTrv) == 3 && q.pending(kOther) == 1);
+    Held h{};
+    assert(!q.take_due(h));                    // nothing until the device reports
+    assert(q.flush(kTrv, 0x4242) == 3);
+    assert(q.take_due(h) && std::strcmp(h.key, "keypad_lockout") == 0 && h.nwk == 0x4242 && h.ep == 11);
+    assert(q.take_due(h) && std::strcmp(h.key, "zone_mode") == 0 && h.u == 3);
+    assert(q.take_due(h) && std::strcmp(h.key, "open_window_detection") == 0);
+    assert(!q.take_due(h) && q.pending(kTrv) == 0 && q.pending(kOther) == 1);
+    // Too long: refused, nothing kept. Text kept whole.
+    Held t = held(kTrv, "calibrate_valve", "calibrate_valve", 0);
+    std::strcpy(t.text, "calibrate");
+    assert(q.put(t));
+    Held big = held(kTrv, "x", "x", 0);
+    std::memset(big.qkey, 'q', kQueueKeyMax + 1);
+    big.qkey[kQueueKeyMax + 1] = '\0';
+    assert(!q.put(big));
+    // Full: the oldest goes.
+    HeldQueue f;
+    char k[8];
+    for (unsigned i = 0; i < kHeldSlots; ++i) {
+        std::snprintf(k, sizeof k, "k%u", i);
+        bool out = true;
+        assert(f.put(held(kTrv, k, k, i), &out) && !out);
+    }
+    bool out = false;
+    assert(f.put(held(kTrv, "late", "late", 99), &out) && out);
+    assert(f.flush(kTrv, 1) == kHeldSlots);
+    assert(f.take_due(h) && std::strcmp(h.key, "k1") == 0);   // k0 went
+}
+
+// W6-H4: a frame after its pause (Immax 07703L 500 ms): due at its time, in the order kept; the wait is the nearest.
+static void test_later_queue() {
+    LaterQueue q;
+    Later l{};
+    l.len = 7;
+    l.due_ms = 1500;
+    std::strcpy(l.key, "system_mode");
+    assert(q.push(l));
+    l.due_ms = 1500;
+    l.part = 2;
+    assert(q.push(l));
+    assert(q.wait_ms(1000, 10000) == 500 && q.wait_ms(2000, 10000) == 0);
+    Later o{};
+    assert(!q.take_due(1499, o));
+    assert(q.take_due(1500, o) && o.part == 0);
+    assert(q.take_due(1500, o) && o.part == 2);
+    assert(!q.take_due(5000, o) && q.wait_ms(5000, 10000) == 10000);
+    l.len = 0;
+    assert(!q.push(l));                       // no frame
+    l.len = 7;
+    for (std::size_t i = 0; i < kLaterSlots; ++i) assert(q.push(l));
+    assert(!q.push(l));                       // full: the caller sends it at once
+    l.due_ms = 0xFFFFFF00u;                   // the clock wraps
+    LaterQueue w;
+    assert(w.push(l) && w.wait_ms(0xFFFFFE00u, 10000) == 256 && w.take_due(0x10u, o));
 }
 
 int main() {
@@ -414,6 +524,9 @@ int main() {
     test_reserved_frame_types_not_held();
     test_holds_a_66_byte_schedule();
     test_profile_kept();
+    test_write_of_several_frames();
+    test_held_queue();
+    test_later_queue();
     std::printf("wake_queue host tests: ok\n");
     return 0;
 }

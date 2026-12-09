@@ -112,9 +112,19 @@ constexpr zhc::TzConverter kCtKey{"color_temp", "lightingColorCtrl", 0x0300, 0, 
 constexpr zhc::TzConverter kCtBri{"brightness", "lightingColorCtrl", 0x0300, 0, &tz_ct, nullptr};
 constexpr zhc::TzConverter kPct{"brightness_percent", "genLevelCtrl", 0x0008, 0, &tz_plain, nullptr};
 constexpr zhc::TzConverter kSchedule{"schedule", "manuSpecificTuya", 0xEF00, 0, &tz_schedule, nullptr};
-constexpr zhc::TzConverter kRpc{"switch_type", "shellyRpc", 0xFC01, 0, &tz_rpc, nullptr, 239, 0xC001};
+constexpr zhc::TzConverter kRpc{"switch_type", "shellyRpc", 0xFC01, 0, &tz_rpc, nullptr, 239, 0, 0xC001};
+// Four frames with z2m's pauses between them (W6-H4): one before (no pause), the main one 200 ms after it, then 500 ms,
+// then none.
+bool tz_gap(std::string_view, const zhc::Value&, const zhc::TzConverter&, const zhc::PreparedDefinition&,
+            zhc::RuntimeContext& ctx, std::span<std::uint8_t> out, std::size_t& n) {
+    static constexpr std::uint16_t kGap[] = {200, 0, 500, 0};
+    if (ctx.tz_frame == 0) { ctx.tz_frames_before = 1; ctx.tz_frames_after = 2; }
+    ctx.tz_gap_ms = kGap[ctx.tz_frame];
+    return frame(out, n, static_cast<std::uint8_t>(0xB0 + ctx.tz_frame));
+}
+constexpr zhc::TzConverter kGap{"gap", "manuSpecificTuya", 0xEF00, 0, &tz_gap, nullptr};
 const zhc::TzConverter* const kTz[] = {&kGradient, &kStyle, &kEffect, &kKept, &kState, &kLevel, &kCtKey, &kCtBri, &kPct,
-                                       &kSchedule, &kRpc};
+                                       &kSchedule, &kRpc, &kGap};
 // A generic light as the library's W6-T2 phase B writers: state takes brightness / brightness_percent and brightness
 // takes state, into one moveToLevelWithOnOff (0x04) on genLevelCtrl on ON, an Off (0x00) on genOnOff on OFF;
 // brightness alone is moveToLevelWithOnOff. brightness_percent has no writer of its own (state's frame carries it).
@@ -162,7 +172,8 @@ zhc::PreparedDefinition make_light() {
 const zhc::PreparedDefinition kLight = make_light();
 const zhc::PreparedDefinition* g_def = &kDef;   // the definition run() dispatches to
 
-struct Sent { std::size_t i; std::uint8_t ep; std::uint16_t cluster; std::uint8_t cmd; std::size_t size; bool main; std::uint8_t a; };
+struct Sent { std::size_t i; std::uint8_t ep; std::uint16_t cluster; std::uint8_t cmd; std::size_t size; bool main; std::uint8_t a;
+              std::uint8_t fi; std::uint32_t after; };
 std::vector<Sent> g_sent;
 std::vector<std::uint16_t> g_profiles;
 bool g_send_ok = true;
@@ -192,9 +203,11 @@ void run(const Item* items, std::size_t n, Outcome* out) {
             if (r.ok && !def) def = &d;
             return r;
         },
-        [](std::size_t i, std::uint8_t ep, const zhc::TzDispatchResult& r, std::uint8_t* f, bool main) {
+        [](std::size_t i, std::uint8_t ep, const zhc::TzDispatchResult& r, std::uint8_t* f, std::uint8_t fi,
+           std::uint32_t after) {
+            const bool main = fi == 0;
             g_sent.push_back({i, ep, r.cluster_id, r.frame_size ? f[2] : std::uint8_t{0}, r.frame_size, main,
-                              r.frame_size > 3 ? f[3] : std::uint8_t{0}});
+                              r.frame_size > 3 ? f[3] : std::uint8_t{0}, fi, after});
             g_profiles.push_back(r.profile_id);
             return g_send_ok && !(main && g_main_fails) && static_cast<int>(g_sent.size()) - 1 != g_fail_at;
         },
@@ -210,6 +223,22 @@ void run(const Item* items, std::size_t n, Outcome* out) {
 
 int main() {
     Outcome out[zhac_tz::kMaxKeys + 1];
+
+    {   // W6-H4: z2m's pauses inside one write. Each frame goes the sum of its own and the earlier frames' pauses from
+        // now (the adapter sends a later one from its wake task); the frames keep their order and index.
+        const Item m[] = {{"gap", u(1)}};
+        run(m, 1, out);
+        expect("pauses: four frames in order, before / main / after / after",
+               g_sent.size() == 4 && g_sent[0].fi == 1 && g_sent[1].fi == 0 && g_sent[2].fi == 2 && g_sent[3].fi == 3 &&
+                   g_sent[0].cmd == 0xB1 && g_sent[1].cmd == 0xB0 && g_sent[2].cmd == 0xB2 && g_sent[3].cmd == 0xB3);
+        expect("pauses: 0, 200, 700, 700 ms from now",
+               g_sent.size() == 4 && g_sent[0].after == 0 && g_sent[1].after == 200 && g_sent[2].after == 700 &&
+                   g_sent[3].after == 700);
+        expect("pauses: the key is sent", out[0].status == Status::Sent);
+        const Item one[] = {{"state", u(1)}};
+        run(one, 1, out);
+        expect("no pause: now", g_sent.size() == 1 && g_sent[0].after == 0 && g_sent[0].fi == 0);
+    }
 
     {   // Two keys, one converter call: gradient carries gradient_style.
         const Item m[] = {{"gradient", u(3)}, {"gradient_style", u(2)}};

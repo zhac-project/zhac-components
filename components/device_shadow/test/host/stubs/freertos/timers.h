@@ -42,7 +42,8 @@ static inline BaseType_t xTimerChangePeriod(TimerHandle_t, TickType_t period, Ti
     return pdPASS;
 }
 static inline BaseType_t xTimerDelete(TimerHandle_t, TickType_t) { return pdPASS; }
-static inline BaseType_t xTimerStop(TimerHandle_t, TickType_t) { return pdPASS; }
+inline int g_stub_stop_calls = 0;   // W6-H4: running = false stops the reset
+static inline BaseType_t xTimerStop(TimerHandle_t, TickType_t) { g_stub_stop_calls++; return pdPASS; }
 static inline BaseType_t xTimerIsTimerActive(TimerHandle_t) { return pdFALSE; }
 static inline void*      pvTimerGetTimerID(TimerHandle_t) { return g_stub_last_timer_id; }
 static inline void       vTimerSetTimerID(TimerHandle_t, void*) {}

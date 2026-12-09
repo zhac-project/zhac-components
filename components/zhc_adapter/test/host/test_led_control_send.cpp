@@ -37,7 +37,8 @@ int main() {
                 if (r.ok) used = &def;
                 return r;
             },
-            [&](std::size_t i, std::uint8_t, const zhc::TzDispatchResult& r, std::uint8_t* f, bool main) {
+            [&](std::size_t i, std::uint8_t, const zhc::TzDispatchResult& r, std::uint8_t* f, std::uint8_t fi, std::uint32_t) {
+                const bool main = fi == 0;
                 sent.push_back({i, r.cluster_id, std::vector<std::uint8_t>(f, f + r.frame_size), main});
                 return true;
             },

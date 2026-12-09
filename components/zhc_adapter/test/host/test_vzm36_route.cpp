@@ -42,7 +42,7 @@ zhac_tz::Status set(const char* key, const char* word) {
             if (r.ok && !used) used = &def;
             return r;
         },
-        [](std::size_t, std::uint8_t ep, const zhc::TzDispatchResult& r, std::uint8_t* f, bool) {
+        [](std::size_t, std::uint8_t ep, const zhc::TzDispatchResult& r, std::uint8_t* f, std::uint8_t, std::uint32_t) {
             g_sent.push_back({ep, r.cluster_id, std::vector<std::uint8_t>(f, f + r.frame_size)});
             return true;
         },

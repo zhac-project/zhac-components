@@ -45,7 +45,7 @@ void run(const zhc::PreparedDefinition& def, const Item* m, std::size_t n, Outco
             if (r.ok) used = &def;
             return r;
         },
-        [](std::size_t i, std::uint8_t, const zhc::TzDispatchResult& r, std::uint8_t* f, bool) {
+        [](std::size_t i, std::uint8_t, const zhc::TzDispatchResult& r, std::uint8_t* f, std::uint8_t, std::uint32_t) {
             g_sent.push_back({i, r.cluster_id, std::vector<std::uint8_t>(f, f + r.frame_size)});
             return true;
         },
