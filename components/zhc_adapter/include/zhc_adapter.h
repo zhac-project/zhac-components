@@ -128,6 +128,8 @@ typedef uint8_t (*zhac_af_send_fn_t)(uint16_t nwk_addr, uint8_t dst_ep,
                                       uint16_t cluster_id,
                                       const uint8_t* zcl_data, size_t zcl_len, uint16_t profile_id);
 
+// Registering the hook also starts the adapter's RPC task (TaskZhcRpc): the frames of a converter with its own
+// profile wait for the device's answer there, never on the caller's task (W6-B fix round 3, ZHAC_SET_QUEUED).
 void zhac_adapter_register_send(zhac_af_send_fn_t fn);
 
 // Does this device switch its radio off between polls? Registered by the radio
@@ -510,6 +512,10 @@ typedef enum {
     ZHAC_SET_CARRIED,     // another key's frame carried it (sent with that frame)
     ZHAC_SET_IGNORED,     // void in this message, nothing sent or to mirror (a brightness with state OFF, as z2m)
     ZHAC_SET_NO_MEMORY,   // the hub had no memory for the message: nothing sent
+    // An RPC (a converter with its own APS profile, Shelly Gen4: several frames, each answered before the next) waits
+    // for the adapter's RPC task: nothing to mirror now; the task reports through the RPC-done hook (W6-B fix round 3).
+    ZHAC_SET_QUEUED,
+    ZHAC_SET_BUSY,        // an RPC, and that queue full (4 waiting): nothing sent, try again
 } zhac_set_status_t;
 typedef struct {
     uint8_t status;      // zhac_set_status_t
@@ -532,6 +538,12 @@ void zhac_adapter_send_message(uint64_t ieee,
                                const zhac_set_item_t* items, size_t n,
                                uint16_t transition_ds,
                                zhac_set_outcome_t* out);
+
+// A queued RPC key (ZHAC_SET_QUEUED) is done, on the adapter's RPC task: `ok` when the device answered every frame
+// with success (then its state may be mirrored), false when it refused one or said nothing within 2 s (nothing to
+// mirror; the adapter has logged it). `item` (key, value) is the caller's, valid for the call. One hook (device_cmd).
+typedef void (*zhac_rpc_done_fn_t)(uint64_t ieee, const zhac_set_item_t* item, bool ok);
+void zhac_adapter_register_rpc_done(zhac_rpc_done_fn_t fn);
 
 // After a colour write (color_hex, color, color_xy, color_hs, color_x / color_y,
 // hue, saturation): the light's colour as the hub will publish it, from the

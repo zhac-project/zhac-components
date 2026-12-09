@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 #include <cstdint>
+#include "zhc_adapter.h"   // zhac_rpc_done_fn_t
 struct StubSend {
     int calls = 0; int lock_depth = 0; bool locked_during_send = false;
     char kind[8] = {}; uint64_t ieee = 0; uint16_t nwk = 0; uint8_t ep = 0;
@@ -32,7 +33,8 @@ extern bool g_keep_result;   // what device_shadow_keep answers (true by default
 extern int g_text_puts;   // device_shadow_text_put calls since stub_reset
 extern bool g_kept;   // every key of the adapter's message comes back kept (state-only) when true
 extern int g_status[4];   // >= 0: the adapter's outcome (zhac_set_status_t) for key i of a message
-extern int32_t g_level[4];  // the adapter's outcome level for key i (the level z2m publishes), -1 none
+extern int32_t g_level[4];
+extern zhac_rpc_done_fn_t g_rpc_done_hook;   // what device_cmd registered for queued RPC keys  // the adapter's outcome level for key i (the level z2m publishes), -1 none
 extern StubSend g_send; extern StubShadow g_shadow; extern StubStore g_store;
 extern bool g_send_result; extern bool g_radio_result; extern bool g_have_backend;
 // What zhac_adapter_color_state answers: the light's colour as the hub will

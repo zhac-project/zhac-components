@@ -193,8 +193,10 @@ bool zigbee_parse_basic_identity(const uint8_t* data, uint8_t data_len,
 
 int zigbee_parse_app_version(const uint8_t* data, uint8_t data_len) {
     if (!data || data_len < 3) return -1;
-    uint8_t pos = (data[0] & 0x04) ? 5 : 3;
-    if (pos > data_len) return -1;
+    // A global, not manufacturer-specific frame only: a vendor's own attribute 0x0001, or a cluster command 0x01 /
+    // 0x0A, is no applicationVersion (W6-B fix round 3, m-d).
+    if ((data[0] & 0x07) != 0x00) return -1;
+    uint8_t pos = 3;
     const bool read_rsp = data[pos - 1] == 0x01;               // Read Attributes Response, or
     if (!read_rsp && data[pos - 1] != 0x0A) return -1;         // a report (the late path sees those too)
     while (pos + (read_rsp ? 3 : 2) <= data_len) {

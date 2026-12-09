@@ -160,6 +160,8 @@ void device_shadow_update_optimistic_str(uint64_t ieee, const char* key, const c
     }
     g_shadow.str_writes++;
 }
+zhac_rpc_done_fn_t g_rpc_done_hook = nullptr;
+extern "C" void zhac_adapter_register_rpc_done(zhac_rpc_done_fn_t fn) { g_rpc_done_hook = fn; }
 extern "C" bool zhac_adapter_color_state(uint64_t, const char*, const char*, char* hex, const char** mode) {
     g_state_calls++;
     std::snprintf(hex, 8, "%s", g_colour_light ? g_state_hex : "");

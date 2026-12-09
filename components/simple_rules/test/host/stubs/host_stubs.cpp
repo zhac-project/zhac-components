@@ -347,6 +347,7 @@ extern "C" bool zhac_adapter_color_state(uint64_t, const char*, const char*, cha
     hex[0] = '\0'; *mode = nullptr; return false;
 }
 extern "C" bool zhac_adapter_key_is_state(uint64_t, const char*, const char*, const char*) { return false; }
+extern "C" void zhac_adapter_register_rpc_done(zhac_rpc_done_fn_t) {}   // device_cmd's, W6-B fix round 3
 
 // C10 fix round 1 (M1): a state-only write. The adapter's next key comes back kept once after
 // stub_adapter_kept_next(true); device_cmd then keeps the value through device_shadow_process_ieee,

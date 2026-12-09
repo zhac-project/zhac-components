@@ -727,6 +727,35 @@ int main() {
                   std::strcmp(device_cmd_result_str(DEVCMD_NO_MEMORY), "failed") != 0,
               "set_many: no memory in the adapter answers DEVCMD_NO_MEMORY, not no converter");
 
+        // W6-B fix round 3: a Shelly RPC key is queued on the adapter's RPC task: accepted at once, nothing mirrored;
+        // the task's done hook mirrors it after the device took every frame, never after a refusal or silence. A full
+        // queue is its own answer.
+        arm();
+        g_status[0] = ZHAC_SET_QUEUED;
+        const DevCmdKeyValue sw[] = {{"switch_type", device_cmd_str("momentary")}};
+        CHECK(device_cmd_set_many(IEEE, 0, sw, 1, -1, r) == DEVCMD_OK && r[0] == DEVCMD_OK && g_shadow.text_writes == 0 &&
+                  g_shadow.writes == 0,
+              "set_many: an RPC key queued -> DEVCMD_OK at once, nothing mirrored yet");
+        CHECK(g_rpc_done_hook != nullptr, "  device_cmd registered the RPC-done hook");
+        zhac_set_item_t done{};
+        done.key = "switch_type";
+        done.kind = ZHAC_VAL_STR;
+        done.s = "momentary";
+        if (g_rpc_done_hook) g_rpc_done_hook(IEEE, &done, false);
+        CHECK(g_shadow.text_writes == 0 && g_shadow.writes == 0, "  the device refused it or said nothing: no mirror");
+        if (g_rpc_done_hook) g_rpc_done_hook(IEEE, &done, true);
+        CHECK(g_shadow.text_writes == 1 && std::strcmp(g_shadow.text_key, "switch_type") == 0 &&
+                  std::strcmp(g_shadow.text_val, "momentary") == 0,
+              "  the device took it: mirrored as a sent key");
+        stub_pool_clear();
+        if (g_rpc_done_hook) g_rpc_done_hook(IEEE, &done, true);
+        CHECK(g_shadow.text_writes == 1, "  a device removed meanwhile: nothing");
+        arm();
+        g_status[0] = ZHAC_SET_BUSY;
+        CHECK(device_cmd_set_many(IEEE, 0, sw, 1, -1, r) == DEVCMD_BUSY && g_shadow.text_writes == 0 &&
+                  std::strcmp(device_cmd_result_str(DEVCMD_BUSY), "failed") != 0,
+              "set_many: the RPC queue full -> DEVCMD_BUSY, its own words, nothing mirrored");
+
         // Too many keys, or none: nothing sent.
         arm();
         DevCmdKeyValue many[DEVCMD_MAX_KEYS + 1];

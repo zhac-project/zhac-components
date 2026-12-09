@@ -950,6 +950,11 @@ int main() {
         // W6-B fix round 2 (I-B): the late path sees Basic reports too (no status byte).
         const uint8_t av_rep[] = {0x18, 0x06, 0x0A, 0x01, 0x00, 0x20, 145};
         CHECK(zigbee_parse_app_version(av_rep, sizeof(av_rep)) == 145, "  from a Basic report too");
+        // W6-B fix round 3 (m-d): global, not manufacturer-specific frames only.
+        const uint8_t mfr_rep[] = {0x1C, 0x5F, 0x11, 0x07, 0x0A, 0x01, 0x00, 0x20, 145};   // a vendor's own 0x0001
+        CHECK(zigbee_parse_app_version(mfr_rep, sizeof(mfr_rep)) == -1, "  not from a manufacturer-specific report");
+        const uint8_t cmd[] = {0x19, 0x08, 0x0A, 0x01, 0x00, 0x20, 145};                  // a cluster command 0x0A
+        CHECK(zigbee_parse_app_version(cmd, sizeof(cmd)) == -1, "  nor from a cluster-specific command");
 
         const uint8_t bad[] = {0xFF, 0x80, 'Z', 0x00, 'Q'};
         uint8_t g[3 + 5 + sizeof(bad)] = {0x18, 0x02, 0x01, 0x05, 0x00, 0x00, 0x42, sizeof(bad)};

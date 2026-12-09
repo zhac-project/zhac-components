@@ -214,7 +214,19 @@ static void configure_ctx(zhc::RuntimeContext& ctx, std::uint16_t idx, std::uint
 }
 static zhc::TimerScheduler g_timer_scheduler{};   // hub_ctx hands it over; never called here
 
-#include "rpc_gate.hpp"   // send_encoded waits for an RPC frame's answer (W6-B fix round 2)
+// W6-B fix round 3: the RPC task's queue, its done hook, and the wake queue's side of a Write Attributes Response.
+#include <chrono>
+#include <thread>
+#include "tz_send.hpp"   // zhac_tz::Status, src/rpc_gate.hpp
+static zhac_rpc::Worker<> g_rpc;
+static int                g_rpc_task_storage;
+static void*              g_rpc_task = &g_rpc_task_storage;   // the RPC task runs
+static zhac_rpc_done_fn_t g_rpc_done = nullptr;
+static int g_wake_rsps = 0;
+static void wake_write_rsp(uint64_t, uint16_t, uint8_t, const uint8_t*, size_t) { g_wake_rsps++; }
+#include "zhc/zcl/header.hpp"   // write_rsp_heard: parse_zcl_header
+static void write_rsp_heard(uint64_t ieee, uint16_t cluster_id, const uint8_t* zcl, size_t zcl_len);
+
 #include "adapter_glue.inc"
 
 static int g_fail = 0;
@@ -599,32 +611,125 @@ static void state_only_write() {
     // W6-B2 H3: the converter's APS profile (Shelly Gen4 RPC: 0xC001 on endpoint 239) goes with every frame of the
     // key; 0 = the radio's default (Home Automation).
     expect("  the default profile is 0 (Home Automation)", g_af_profile == 0 && g_holds[0].profile == 0);
-    // W6-B fix round 2 (I-A): an RPC frame counts as sent only once the device answered its Write Attributes Response
-    // (by TSN); none within the time, or a refusal, fails it. It is never held for a sleeper: one chunk resent alone
-    // would corrupt the device's JSON (Shelly Gen4 is mains-powered anyway).
-    r.profile_id = 0xC001;
-    r.cluster_id = 0xFC01;
-    g_holds.clear();
-    g_af_send = [](uint16_t, uint8_t, uint16_t cluster, const uint8_t*, size_t, uint16_t profile) -> uint8_t {
-        g_af_profile = profile;
-        zhac_rpc::gate().answered(kPlug, cluster, 0x31, true);   // the device answers at once
-        return 0x31;
-    };
-    expect("an RPC frame (profile 0xC001), answered: sent with the profile, not held",
-           send_encoded(kPlug, "switch_type_sw1", v, 0x1234, 239, r, frame, true) && g_af_profile == 0xC001 &&
-               g_holds.empty());
-    g_af_profile = 0;
-    expect("  an extra frame of it too", send_encoded(kPlug, "switch_type_sw1", v, 0x1234, 239, r, frame, false) &&
-                                          g_af_profile == 0xC001);
-    g_af_send = [](uint16_t, uint8_t, uint16_t cluster, const uint8_t*, size_t, uint16_t) -> uint8_t {
-        zhac_rpc::gate().answered(kPlug, cluster, 0x32, false);   // refused
-        return 0x32;
-    };
-    expect("  refused by the device: failed", !send_encoded(kPlug, "switch_type_sw1", v, 0x1234, 239, r, frame, false));
-    g_af_send = [](uint16_t, uint8_t, uint16_t, const uint8_t*, size_t, uint16_t) -> uint8_t { return 0x33; };
-    expect("  never answered: failed after the wait",
-           !send_encoded(kPlug, "switch_type_sw1", v, 0x1234, 239, r, frame, false));
     g_af_send = nullptr;
+}
+
+// W6-B fix round 3 (C-1 / I-1, m-b): an RPC key (Shelly Gen4: txCtl, then JSON chunks, profile 0xC001) is queued
+// (rpc_push) and nothing goes on the caller's task; the RPC task (rpc_run) sends each frame and waits for the device's
+// Write Attributes Response, which comes through the decode path (zhac_adapter_try_decode -> write_rsp_heard -> the
+// gate) from the radio task; the RPC-done hook hears ok only when every frame was answered with success.
+struct RpcDone { std::uint64_t ieee; std::string key; std::uint8_t kind; std::string text; bool ok; };
+static std::vector<RpcDone> g_done;
+static void rpc_done(uint64_t ieee, const zhac_set_item_t* it, bool ok) {
+    g_done.push_back({ieee, it->key, it->kind, it->s ? it->s : "", ok});
+}
+enum class Device { Answers, RefusesSecond, Silent };
+static Device g_device = Device::Answers;
+static std::vector<std::vector<std::uint8_t>> g_rpc_frames;   // what went on air, in order
+static std::vector<std::thread> g_radio_task;                  // the device's answers, as the radio task hands them over
+static uint8_t rpc_radio(uint16_t, uint8_t ep, uint16_t cluster, const uint8_t* f, size_t n, uint16_t profile) {
+    static std::uint8_t tsn = 0x60;
+    const std::uint8_t t = ++tsn;
+    g_rpc_frames.emplace_back(f, f + n);
+    if (profile != 0xC001 || ep != 239) return 0;
+    const bool refuse = g_device == Device::RefusesSecond && g_rpc_frames.size() == 2;
+    if (g_device != Device::Silent) {
+        g_radio_task.emplace_back([t, cluster, refuse] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            // Shelly's manufacturer-specific Write Attributes Response: success, or one failed record.
+            const std::uint8_t ok[] = {0x1C, 0x26, 0x12, t, 0x04, 0x00};
+            const std::uint8_t no[] = {0x1C, 0x26, 0x12, t, 0x04, 0x86, 0x00, 0x00};
+            zhac_adapter_try_decode(kPlug, nullptr, nullptr, 0, cluster, 239, 200, refuse ? no : ok,
+                                    refuse ? sizeof(no) : sizeof(ok));
+        });
+    }
+    return t;
+}
+static void join_radio() {
+    for (auto& t : g_radio_task) t.join();
+    g_radio_task.clear();
+}
+static zhac_set_item_t text_item(const char* key, const char* s) {
+    zhac_set_item_t it{};
+    it.key = key;
+    it.kind = ZHAC_VAL_STR;
+    it.s = s;
+    return it;
+}
+static void rpc_task_rows() {
+    zhac_rpc::Frames f{};
+    f.cluster = 0xFC01;
+    f.profile = 0xC001;
+    f.ep = 239;
+    f.n = 2;
+    f.len[0] = 12;   // txCtl
+    f.len[1] = 49;   // one 40-character chunk
+    f.bytes[0][0] = 0x14; f.bytes[0][5] = 0xA0;
+    f.bytes[1][0] = 0x14; f.bytes[1][5] = 0xA1;
+    g_af_send = rpc_radio;
+    g_rpc_done = rpc_done;
+    g_rpc_frames.clear();
+    g_done.clear();
+
+    const char* const keys[] = {"switch_type_sw1", "switch_type_sw2", "power_on_behavior_l1", "power_on_behavior_l2"};
+    bool queued = true;
+    for (const char* k : keys) queued = rpc_push(kPlug, 0x1234, text_item(k, "momentary"), f) == zhac_tz::Status::Queued && queued;
+    expect("RPC keys queued; nothing goes on the caller's task", queued && g_rpc_frames.empty());
+    expect("  a fifth while four wait: busy, nothing queued",
+           rpc_push(kPlug, 0x1234, text_item("switch_type_sw3", "toggle"), f) == zhac_tz::Status::Busy);
+
+    // The RPC task's turn (this thread): the jobs in order, each frame answered through the decode path.
+    zhac_rpc::Job j{};
+    const int rsps0 = g_wake_rsps;
+    g_rpc.pop(j);
+    rpc_run(j);
+    join_radio();
+    expect("the first RPC: both frames, in order, with the profile, each answered through zhac_adapter_try_decode",
+           g_rpc_frames.size() == 2 && g_rpc_frames[0][5] == 0xA0 && g_rpc_frames[0].size() == 12 &&
+               g_rpc_frames[1][5] == 0xA1 && g_rpc_frames[1].size() == 49);
+    expect("  done ok, with the caller's key and value (the mirror may follow)",
+           g_done.size() == 1 && g_done[0].ok && g_done[0].key == "switch_type_sw1" && g_done[0].kind == ZHAC_VAL_STR &&
+               g_done[0].text == "momentary" && g_done[0].ieee == kPlug);
+    expect("  the answers reached the wake queue's side too", g_wake_rsps == rsps0 + 2);
+    g_rpc.pop(j);
+    expect("  the next job is the next key", std::string(j.key) == "switch_type_sw2");
+
+    g_rpc_frames.clear();
+    g_device = Device::RefusesSecond;
+    rpc_run(j);
+    join_radio();
+    expect("a frame the device refuses: done, not ok; nothing after it",
+           g_done.size() == 2 && !g_done[1].ok && g_rpc_frames.size() == 2);
+    expect("  logged as a setting the device did not take", g_log.find("did not take the setting") != std::string::npos);
+
+    g_rpc_frames.clear();
+    g_device = Device::Silent;
+    g_rpc.pop(j);
+    rpc_run(j);
+    expect("a device that never answers: done, not ok, after the first frame's wait",
+           g_done.size() == 3 && !g_done[2].ok && g_rpc_frames.size() == 1 && g_done[2].key == "power_on_behavior_l1");
+    g_device = Device::Answers;
+
+    // m-b: only a global Write Attributes Response answers (a read response with the same TSN does not).
+    zhac_rpc::gate().arm(kPlug, 0xFC01);
+    const std::uint8_t read_rsp[] = {0x18, 0x77, 0x01, 0x00, 0x00, 0x00, 0x20, 0x01};
+    zhac_adapter_try_decode(kPlug, nullptr, nullptr, 0, 0xFC01, 239, 200, read_rsp, sizeof(read_rsp));
+    expect("a read response is no answer to an RPC frame", !zhac_rpc::gate().wait(0x77, 10));
+    zhac_rpc::gate().arm(kPlug, 0xFC01);
+    const std::uint8_t write_rsp[] = {0x18, 0x78, 0x04, 0x00};
+    zhac_adapter_try_decode(kPlug, nullptr, nullptr, 0, 0xFC01, 239, 200, write_rsp, sizeof(write_rsp));
+    expect("  a Write Attributes Response through zhac_adapter_try_decode is", zhac_rpc::gate().wait(0x78, 10));
+
+    const char long_text[] = "a value much longer than any RPC word";
+    expect("a text longer than a job keeps: failed, nothing queued",
+           rpc_push(kPlug, 0x1234, text_item("switch_type_sw1", long_text), f) == zhac_tz::Status::Failed);
+    g_rpc_task = nullptr;
+    expect("no RPC task: failed", rpc_push(kPlug, 0x1234, text_item("switch_type_sw1", "toggle"), f) ==
+                                      zhac_tz::Status::Failed);
+    g_rpc_task = &g_rpc_task_storage;
+    g_rpc.pop(j);   // the fourth job, left over
+    g_af_send = nullptr;
+    g_rpc_done = nullptr;
 }
 
 // W6-T7b5 review C1: a set on a secret key (a lock PIN, an admin code) logs "<hidden>" on the send line, never the
@@ -705,6 +810,7 @@ int main() {
     def_polls();
     state_only_write();
     secret_values_hidden();
+    rpc_task_rows();
     secret_decode_hidden();
     hub_ctx_carries_the_clock();
     kept_meter_pairs();

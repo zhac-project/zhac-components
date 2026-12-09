@@ -4,10 +4,7 @@
 // One set message through the library's real dispatcher (src/tz_send.hpp; round 2026-12-07 W6-T2): several keys,
 // one converter call where a converter carries its siblings; the extra frames a converter asks for, in order; a
 // key kept without a frame; z2m's key order; the colour-temperature mirror.
-#include <chrono>
 #include <cstdio>
-#include <mutex>
-#include <thread>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -92,12 +89,18 @@ bool tz_schedule(std::string_view, const zhc::Value&, const zhc::TzConverter&, c
     return true;
 }
 // A Shelly Gen4 RPC as the library sends it (W6-H H3): txCtl as the main frame, then the JSON in chunks as after-frames,
-// all with APS profile 0xC001 (W6-B fix round 2, I-A). g_rpc_tag marks this call's frames.
-thread_local std::uint8_t g_rpc_tag = 0;
+// all with APS profile 0xC001 (W6-B fix round 2, I-A). g_rpc_before: one of the chunks as a before-frame instead (the
+// order the frames go in); g_rpc_bad: that frame does not encode.
+int g_rpc_before = 0;
+int g_rpc_bad = -1;
 bool tz_rpc(std::string_view, const zhc::Value&, const zhc::TzConverter&, const zhc::PreparedDefinition&,
             zhc::RuntimeContext& ctx, std::span<std::uint8_t> out, std::size_t& n) {
-    if (ctx.tz_frame == 0) ctx.tz_frames_after = 3;
-    return frame(out, n, static_cast<std::uint8_t>(0xA0 + ctx.tz_frame), g_rpc_tag);
+    if (ctx.tz_frame == g_rpc_bad) return false;
+    if (ctx.tz_frame == 0) {
+        ctx.tz_frames_before = static_cast<std::uint8_t>(g_rpc_before);
+        ctx.tz_frames_after  = static_cast<std::uint8_t>(3 - g_rpc_before);
+    }
+    return frame(out, n, static_cast<std::uint8_t>(0xA0 + ctx.tz_frame));
 }
 constexpr zhc::TzConverter kGradient{"gradient", "manuSpecificPhilips2", 0xFC03, 0, &tz_gradient, nullptr};
 constexpr zhc::TzConverter kStyle{"gradient_style", "manuSpecificPhilips2", 0xFC03, 0, &tz_gradient, nullptr};
@@ -164,11 +167,14 @@ std::vector<Sent> g_sent;
 std::vector<std::uint16_t> g_profiles;
 bool g_send_ok = true;
 bool g_main_fails = false;   // the radio refuses main frames only
-int  g_fail_at = -1;         // the radio refuses (or nobody answers) the n-th frame of a run, 0-based; -1 none
+int  g_fail_at = -1;         // the radio refuses the n-th frame of a run, 0-based; -1 none
+std::vector<zhac_rpc::Frames> g_queued;           // RPC keys handed to the worker
+Status g_queue_answer = Status::Queued;           // what the worker's queue answers
 
 void run(const Item* items, std::size_t n, Outcome* out) {
     g_sent.clear();
     g_profiles.clear();
+    g_queued.clear();
     g_msg_count = -1;
     zhac_tz::send_message(items, n, out,
         [](std::string_view& k) -> std::uint8_t {
@@ -194,6 +200,10 @@ void run(const Item* items, std::size_t n, Outcome* out) {
         },
         [](const zhc::PreparedDefinition&, const zhc::Value& v) -> std::int32_t {
             return v.type == zhc::ValueType::Uint ? static_cast<std::int32_t>(v.u) + 1000 : -1;
+        },
+        [](std::size_t, const zhac_rpc::Frames& f) {
+            g_queued.push_back(f);
+            return g_queue_answer;
         });
 }
 }  // namespace
@@ -399,56 +409,39 @@ int main() {
                g_sent.size() == 1 && g_sent[0].size == 66 && g_sent[0].main && out[0].status == Status::Sent);
         expect("  the frame buffer is the largest unfragmented ZCL frame (82 bytes)", zhac_tz::kFrameMax == 82);
     }
-    {   // W6-B fix round 2 (I-A): a Shelly RPC (profile 0xC001) goes txCtl, chunk 1, 2, 3 in order, every frame with the
-        // profile; a frame that fails (refused, or not answered: send_encoded waits for its Write Attributes Response)
-        // fails the key and stops the rest -- no state is mirrored for a Failed key.
+    {   // W6-B fix round 3 (C-1 / I-1): a Shelly RPC (profile 0xC001) is encoded whole -- txCtl, chunk 1, 2, 3 in the
+        // order they go -- and handed to the RPC worker as one job; the caller's task sends nothing and waits for no
+        // answer (the worker does, src/rpc_gate.hpp).
         const Item m[] = {{"switch_type", s("momentary")}};
         run(m, 1, out);
-        expect("RPC: txCtl then three chunks, in order, profile 0xC001 on each",
-               out[0].status == Status::Sent && g_sent.size() == 4 && g_sent[0].cmd == 0xA0 && g_sent[1].cmd == 0xA1 &&
-                   g_sent[3].cmd == 0xA3 && g_profiles == std::vector<std::uint16_t>(4, 0xC001));
-        g_fail_at = 2;   // chunk 2
+        bool order = g_queued.size() == 1 && g_queued[0].n == 4;
+        for (std::size_t k = 0; order && k < 4; ++k) order = g_queued[0].len[k] == 4 && g_queued[0].bytes[k][2] == 0xA0 + k;
+        expect("RPC: queued, nothing sent on the caller's task", out[0].status == Status::Queued && g_sent.empty());
+        expect("  txCtl then three chunks, in order", order);
+        expect("  to endpoint 239, cluster 0xFC01, profile 0xC001",
+               g_queued.size() == 1 && g_queued[0].ep == 239 && g_queued[0].cluster == 0xFC01 &&
+                   g_queued[0].profile == 0xC001);
+        g_rpc_before = 1;   // frames_before go first, then the main one, then frames_after
         run(m, 1, out);
-        g_fail_at = -1;
-        expect("RPC: chunk 2 fails -> the key fails, chunk 3 is not sent",
-               out[0].status == Status::Failed && g_sent.size() == 3);
+        g_rpc_before = 0;
+        expect("  a before-frame first, then the main frame, then the after-frames",
+               g_queued.size() == 1 && g_queued[0].n == 4 && g_queued[0].bytes[0][2] == 0xA1 &&
+                   g_queued[0].bytes[1][2] == 0xA0 && g_queued[0].bytes[2][2] == 0xA2 && g_queued[0].bytes[3][2] == 0xA3);
+        g_queue_answer = Status::Busy;
+        run(m, 1, out);
+        g_queue_answer = Status::Queued;
+        expect("RPC: the worker's queue full -> Busy, nothing sent", out[0].status == Status::Busy && g_sent.empty());
+        g_rpc_bad = 2;   // chunk 2 does not encode
+        run(m, 1, out);
+        g_rpc_bad = -1;
+        expect("RPC: a chunk that does not encode -> failed, nothing queued or sent",
+               out[0].status == Status::Failed && g_queued.empty() && g_sent.empty());
         // A plain converter's extra frame stays best effort (a Hue identify stop).
         const Item e[] = {{"effect", s("stop_effect")}};
         g_fail_at = 2;
         run(e, 1, out);
         g_fail_at = -1;
         expect("a plain converter's failed after-frame: the key still sent", out[0].status == Status::Sent);
-    }
-    {   // I-A: two RPCs to Shelly devices from two tasks at once never interleave: one RPC at a time, hub-wide.
-        std::mutex mu;
-        std::vector<std::uint8_t> order;   // the tags, in the order frames went out
-        auto rpc_thread = [&](std::uint8_t tag) {
-            const Item m[] = {{"switch_type", s("momentary")}};
-            Outcome o[1];
-            zhac_tz::send_message(m, 1, o,
-                [](std::string_view& k) -> std::uint8_t { (void)k; return 239; },
-                [](zhc::RuntimeContext&) {},
-                [tag](const zhc::PreparedDefinition*& def, std::string_view k, const zhc::Value& v, zhc::RuntimeContext& ctx,
-                      std::span<std::uint8_t> f) {
-                    g_rpc_tag = tag;
-                    const zhc::PreparedDefinition& d = def ? *def : kDef;
-                    const auto r = zhc::dispatch_to_zigbee(d, k, v, ctx, f);
-                    if (r.ok && !def) def = &d;
-                    return r;
-                },
-                [&](std::size_t, std::uint8_t, const zhc::TzDispatchResult&, std::uint8_t* f, bool) {
-                    { std::lock_guard<std::mutex> l(mu); order.push_back(f[3]); }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(5));   // the device's answer takes a while
-                    return true;
-                },
-                [](const zhc::PreparedDefinition&, const zhc::Value&) -> std::int32_t { return -1; });
-        };
-        std::thread a(rpc_thread, std::uint8_t{1}), b(rpc_thread, std::uint8_t{2});
-        a.join();
-        b.join();
-        bool apart = order.size() == 8;
-        for (std::size_t k = 1; apart && k < 4; ++k) apart = order[k] == order[0] && order[k + 4] == order[4];
-        expect("two RPCs at once: one after the other, never interleaved", apart && order[0] != order[4]);
     }
     {   // Too many keys: nothing sent.
         const std::vector<Item> m(zhac_tz::kMaxKeys + 1, Item{"level", u(1)});

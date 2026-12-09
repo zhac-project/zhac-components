@@ -933,6 +933,7 @@ void wake_hold(uint64_t ieee, const char* key, bool query, uint8_t ep,
                uint16_t cluster, const uint8_t* bytes, size_t len, uint8_t sent_tsn, uint16_t profile);
 void wake_seen(uint64_t ieee, uint16_t nwk, const zhc::DispatchResult* result);
 void wake_write_rsp(uint64_t ieee, uint16_t cluster, uint8_t tsn, const uint8_t* rec, size_t n);
+void write_rsp_heard(uint64_t ieee, uint16_t cluster_id, const uint8_t* zcl, size_t zcl_len);
 // Meter polling (defined with the send path below): stop polling a device;
 // note that a device was heard, so it needs no availability ping yet.
 void meter_forget(uint64_t ieee);
@@ -2008,16 +2009,6 @@ static bool decode_frame(uint64_t ieee,
     }
     if (!zcl || zcl_len == 0) return false;
 
-    // A global Write Attributes Response (0x04) answers the held write with its sequence number: that write leaves
-    // the wake queue now, so the wake_seen() below, run for this very frame, does not send it again.
-    {
-        zhc::ZclHeader wh{}; std::size_t wl = 0;
-        if (zhc::parse_zcl_header(std::span<const std::uint8_t>(zcl, zcl_len), wh, wl) &&
-            (wh.frame_control & 0x03) == 0x00 && wh.command_id == 0x04) {
-            wake_write_rsp(ieee, cluster_id, wh.transaction_sequence, zcl + wl, zcl_len - wl);
-        }
-    }
-
     zhc::InboundApsFrame raw{};
     raw.cluster_id   = cluster_id;
     raw.src_addr     = 0;
@@ -2183,6 +2174,7 @@ extern "C" bool zhac_adapter_try_decode(uint64_t ieee, const char* model_id, con
                                          uint16_t group_id, uint16_t cluster_id, uint8_t src_endpoint,
                                          uint8_t linkquality, const uint8_t* zcl, size_t zcl_len) {
     ping_heard(ieee);
+    write_rsp_heard(ieee, cluster_id, zcl, zcl_len);
     return decode_frame(ieee, model_id, manufacturer_name, group_id, cluster_id, src_endpoint, linkquality, zcl,
                         zcl_len);
 }
@@ -2253,7 +2245,6 @@ void wake_seen(uint64_t ieee, uint16_t nwk, const zhc::DispatchResult* result) {
 // (3 bytes) for each that did not. The payload is read only within `n`: a cut-off one logs the records it holds.
 void wake_write_rsp(uint64_t ieee, uint16_t cluster, uint8_t tsn, const uint8_t* rec, size_t n) {
     const auto id = static_cast<unsigned long long>(ieee);
-    zhac_rpc::gate().answered(ieee, cluster, tsn, n == 1 && rec[0] == 0x00);   // an RPC frame waiting for it
     if (g_wake_mtx && g_wake_task && xSemaphoreTake(g_wake_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
         const bool dropped = g_wake.on_write_rsp(ieee, cluster, tsn);
         xSemaphoreGive(g_wake_mtx);
@@ -2270,6 +2261,21 @@ void wake_write_rsp(uint64_t ieee, uint16_t cluster, uint8_t tsn, const uint8_t*
         ESP_LOGW(TAG, "[wake] 0x%016llx write rsp cl=0x%04x tsn=%u: status record cut off (%u of 3 bytes)", id, cluster,
                  static_cast<unsigned>(tsn), static_cast<unsigned>(n - i));
     }
+}
+
+// Every frame from a device, before its decode (zhac_adapter_try_decode): a global Write Attributes Response (0x04)
+// answers the RPC frame the RPC task waits for (W6-B fix rounds 2 and 3), and the held write with its sequence
+// number, which leaves the wake queue now, so the decode's wake_seen(), run for this very frame, does not send it
+// again. Whatever the definition: the answer counts even while the device's definition is not resolved.
+void write_rsp_heard(uint64_t ieee, uint16_t cluster_id, const uint8_t* zcl, size_t zcl_len) {
+    zhc::ZclHeader wh{}; std::size_t wl = 0;
+    if (!zcl || !zhc::parse_zcl_header(std::span<const std::uint8_t>(zcl, zcl_len), wh, wl) ||
+        (wh.frame_control & 0x03) != 0x00 || wh.command_id != 0x04)
+        return;
+    const uint8_t* const rec = zcl + wl;
+    const size_t n = zcl_len - wl;
+    zhac_rpc::gate().answered(ieee, cluster_id, wh.transaction_sequence, n == 1 && rec[0] == 0x00);
+    wake_write_rsp(ieee, cluster_id, wh.transaction_sequence, rec, n);
 }
 
 // ── Read-back after a command ────────────────────────────────────────
@@ -2682,24 +2688,11 @@ bool send_encoded(uint64_t ieee, const char* key, const zhc::Value& value, uint1
         return true;
     }
     if (!g_af_send) return false;
-    // The converter's APS profile, 0 = the radio's default (Home Automation); Shelly Gen4 RPC: 0xC001 (W6-H H3).
-    // A frame of an RPC (a converter's own profile): it counts as sent once the device answered its Write Attributes
-    // Response; refused or not answered within zhac_rpc::kAnswerMs fails the key (tz_send holds the RPC lock). Never
-    // held for a sleeper: a chunk resent alone would corrupt the JSON the device assembles (Shelly Gen4 is mains-
-    // powered; W6-B fix round 2, I-A).
-    const bool rpc = r.profile_id != 0;
-    if (rpc) zhac_rpc::gate().arm(ieee, r.cluster_id);
+    // The converter's APS profile, 0 = the radio's default (Home Automation; W6-H H3). A converter with a profile of
+    // its own (an RPC) never comes here: its frames go to the RPC task (rpc_push).
     const uint8_t sent_tsn = g_af_send(nwk, target_ep, r.cluster_id,
                                        frame, r.frame_size, r.profile_id);
-    bool sent = sent_tsn != 0;
-    if (rpc) {
-        if (!sent) zhac_rpc::gate().disarm();
-        else sent = zhac_rpc::gate().wait(sent_tsn);
-        if (!sent) ESP_LOGW(TAG, "[zhc-send] 0x%016llx %s: RPC frame on cl=0x%04x not answered or refused -- failed",
-                            static_cast<unsigned long long>(ieee), key, r.cluster_id);
-        if (main && sent) readback_request(ieee, nwk, target_ep, r.read_back);
-        return sent;
-    }
+    const bool sent = sent_tsn != 0;
     if (!main) return sent;
     // Also when the send failed: a device asleep is exactly when it does.
     wake_hold(ieee, key, false, target_ep, r.cluster_id, frame, r.frame_size, sent_tsn, r.profile_id);
@@ -2720,6 +2713,86 @@ zhc::Value value_of(const zhac_set_item_t& it) {
         default: break;   // ValueType::None: no converter takes it
     }
     return v;
+}
+
+// ── RPC task ─────────────────────────────────────────────────────────
+// A converter with its own APS profile (Shelly Gen4 RPC: txCtl, then the JSON in chunks) needs each frame answered
+// before the next, up to 2 s each: tz_send encodes the key's frames, rpc_push queues them and the caller goes on;
+// one task sends them, one RPC at a time (src/rpc_gate.hpp; W6-B fix round 3, C-1 / I-1: the web server, MQTT, the
+// event bus pump, rule_cron and Lua under its watchdog never wait for a device). The queue (4 jobs of ~470 B) and the
+// job being sent sit in PSRAM where there is some.
+EXT_RAM_BSS_ATTR zhac_rpc::Worker<> g_rpc;
+EXT_RAM_BSS_ATTR zhac_rpc::Job      g_rpc_job;   // the RPC task's own
+TaskHandle_t       g_rpc_task = nullptr;
+zhac_rpc_done_fn_t g_rpc_done = nullptr;
+
+// tz_send's queue hook: Queued; Busy when 4 RPCs wait already; Failed when no RPC task runs, or the key or a text
+// value is longer than a job keeps (a Shelly RPC takes words of 11 bytes at most).
+zhac_tz::Status rpc_push(uint64_t ieee, uint16_t nwk, const zhac_set_item_t& it, const zhac_rpc::Frames& f) {
+    const auto id = static_cast<unsigned long long>(ieee);
+    const std::size_t klen = std::strlen(it.key);
+    const std::size_t tlen = it.kind == ZHAC_VAL_STR && it.s ? std::strlen(it.s) : 0;
+    if (!g_rpc_task || klen >= zhac_rpc::kKeyMax || tlen >= zhac_rpc::kTextMax) {
+        ESP_LOGW(TAG, "[zhc-send] 0x%016llx %s: %s -- not sent", id, it.key,
+                 g_rpc_task ? "key or value too long for an RPC" : "no RPC task");
+        return zhac_tz::Status::Failed;
+    }
+    const bool queued = g_rpc.push([&](zhac_rpc::Job& j) {
+        j.ieee = ieee;
+        j.nwk = nwk;
+        j.frames = f;
+        std::memcpy(j.key, it.key, klen);
+        j.kind = it.kind;
+        j.b = it.b;
+        j.u = it.u;
+        j.i = it.i;
+        j.f = it.f;
+        if (tlen) std::memcpy(j.text, it.s, tlen);
+    });
+    if (!queued) {
+        ESP_LOGW(TAG, "[zhc-send] 0x%016llx %s: %u RPCs wait already -- not sent, try again", id, it.key,
+                 static_cast<unsigned>(zhac_rpc::kQueue));
+        return zhac_tz::Status::Busy;
+    }
+    ESP_LOGI(TAG, "[zhc-send] 0x%016llx %s: RPC of %u frames queued", id, it.key, static_cast<unsigned>(f.n));
+    return zhac_tz::Status::Queued;
+}
+
+// One RPC off the queue, on the RPC task: its frames in order, each answered with success before the next
+// (zhac_rpc::run); then the RPC-done hook, which mirrors the key's state only when the device took every frame.
+// Nothing is resent: a frame refused or not answered within 2 s ends the RPC, and the setting is left as it was.
+void rpc_run(const zhac_rpc::Job& j) {
+    const std::uint8_t went = zhac_rpc::run(j, [](const zhac_rpc::Job& job, std::uint8_t k) -> std::uint8_t {
+        return g_af_send ? g_af_send(job.nwk, job.frames.ep, job.frames.cluster, job.frames.bytes[k], job.frames.len[k],
+                                     job.frames.profile)
+                         : 0;
+    });
+    const bool ok = went == j.frames.n;
+    const auto id = static_cast<unsigned long long>(j.ieee);
+    if (ok) {
+        ESP_LOGI(TAG, "[zhc-send] 0x%016llx %s: RPC done, %u frames answered", id, j.key, static_cast<unsigned>(went));
+    } else {
+        ESP_LOGW(TAG, "[zhc-send] 0x%016llx %s: the device did not take the setting -- RPC frame %u of %u on cl=0x%04x "
+                      "refused or not answered", id, j.key, static_cast<unsigned>(went + 1),
+                 static_cast<unsigned>(j.frames.n), static_cast<unsigned>(j.frames.cluster));
+    }
+    if (!g_rpc_done) return;
+    zhac_set_item_t it{};
+    it.key = j.key;
+    it.kind = j.kind;
+    it.b = j.b;
+    it.u = j.u;
+    it.i = j.i;
+    it.f = j.f;
+    it.s = j.kind == ZHAC_VAL_STR ? j.text : nullptr;
+    g_rpc_done(j.ieee, &it, ok);
+}
+
+void rpc_task(void*) {
+    for (;;) {
+        g_rpc.pop(g_rpc_job);
+        rpc_run(g_rpc_job);
+    }
 }
 }  // namespace
 
@@ -2765,7 +2838,9 @@ extern "C" void zhac_adapter_send_message(uint64_t ieee, const char* model_id, c
     static_assert(ZHAC_SET_MAX_KEYS == zhac_tz::kMaxKeys, "one message limit");
     static_assert(ZHAC_SET_IGNORED == static_cast<int>(zhac_tz::Status::Ignored) &&
                   ZHAC_SET_NO_MEMORY == static_cast<int>(zhac_tz::Status::NoMemory) &&
-                  ZHAC_SET_CARRIED == static_cast<int>(zhac_tz::Status::Carried), "the C outcome is tz_send's");
+                  ZHAC_SET_CARRIED == static_cast<int>(zhac_tz::Status::Carried) &&
+                  ZHAC_SET_QUEUED == static_cast<int>(zhac_tz::Status::Queued) &&
+                  ZHAC_SET_BUSY == static_cast<int>(zhac_tz::Status::Busy), "the C outcome is tz_send's");
     struct Msg { zhac_tz::Item in[ZHAC_SET_MAX_KEYS]; zhac_tz::Outcome res[ZHAC_SET_MAX_KEYS]; };
     const std::unique_ptr<Msg> msg(new (std::nothrow) Msg{});
     if (!msg) {
@@ -2816,12 +2891,26 @@ extern "C" void zhac_adapter_send_message(uint64_t ieee, const char* model_id, c
             return send_encoded(ieee, in[i].key, in[i].value, nwk_addr, ep, r, frame, main);
         },
         // kTzColorTemp and its variants, and Tuya's led_control: the same conversion made the frame.
-        [](const zhc::PreparedDefinition& d, const zhc::Value& v) { return zhc::generic::color_temp_to_send(d, v); });
+        [](const zhc::PreparedDefinition& d, const zhc::Value& v) { return zhc::generic::color_temp_to_send(d, v); },
+        // An RPC key's frames: to the RPC task, the caller does not wait for the device.
+        [&](std::size_t i, const zhac_rpc::Frames& f) { return rpc_push(ieee, nwk_addr, items[i], f); });
     for (size_t i = 0; i < n; ++i) out[i] = zhac_set_outcome_t{static_cast<uint8_t>(res[i].status), res[i].ct_mireds, res[i].level};
 }
 
 extern "C" void zhac_adapter_register_send(zhac_af_send_fn_t fn) {
     g_af_send = fn;
+    // The RPC task: 6 KB, as the wake task, which runs the same radio hook, log lines and waits; plus the RPC-done hook
+    // (device_cmd's mirror: shadow, definition lookup, event bus, ~1.5 KB). Started once; PSRAM where zhac_task_create
+    // can put stacks (S31), internal RAM on the P4.
+    if (fn && !g_rpc_task &&
+        zhac_task_create(rpc_task, "TaskZhcRpc", 6 * 1024, nullptr, 3, &g_rpc_task) != pdPASS) {
+        g_rpc_task = nullptr;
+        ESP_LOGE(TAG, "[zhc-send] RPC task create failed -- Shelly RPC settings are off");
+    }
+}
+
+extern "C" void zhac_adapter_register_rpc_done(zhac_rpc_done_fn_t fn) {
+    g_rpc_done = fn;
 }
 
 namespace {

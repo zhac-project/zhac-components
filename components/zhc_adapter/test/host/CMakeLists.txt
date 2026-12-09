@@ -56,8 +56,9 @@ add_test(NAME tuya_mcu COMMAND tuya_mcu_host_test)
 # definitions that get no fallback supplement; round 2026-12-07 C5), tuya_query_endpoint (the configure-time
 # dataQuery), on_row_endpoints (a bind / report row with endpoint 0), the exposes / gang lists against stand-in
 # lookups (a supplement must not hide a datapoint map's rows; review 2026-12-08), and the kept meter pairs' bridges
-# (attr_*: RAM on the decode path, one blob write per changed device at the wake tick; D2 fix round 1). The DispatchResult type comes from
-# embedded-zhc ($EMBEDDED_ZHC_PATH, else the sibling checkout).
+# (attr_*: RAM on the decode path, one blob write per changed device at the wake tick; D2 fix round 1), and the Write
+# Attributes Response hook and the RPC task's queue and run (write_rsp_heard, rpc_push, rpc_run; W6-B fix round 3). The
+# DispatchResult type comes from embedded-zhc ($EMBEDDED_ZHC_PATH, else the sibling checkout).
 set(ZHC_ADAPTER_CPP ${CMAKE_CURRENT_SOURCE_DIR}/../../src/zhc_adapter.cpp)
 if(DEFINED ENV{EMBEDDED_ZHC_PATH})
     set(EZHC_ROOT $ENV{EMBEDDED_ZHC_PATH})
@@ -68,13 +69,14 @@ set(EZHC_INCLUDE ${EZHC_ROOT}/include)
 set(GLUE_SLICE ${CMAKE_CURRENT_BINARY_DIR}/adapter_glue.inc)
 add_custom_command(
     OUTPUT ${GLUE_SLICE}
-    COMMAND sh -c "sed -n -e '/^void fire_shadow_updates(/,/^}/p' -e '/^extern \"C\" bool zhac_adapter_try_decode(/,/^}/p' -e '/^struct MeterLock {/,/^};/p' -e '/^void ping_heard(uint64_t ieee) {/,/^}/p' -e '/^void ping_quiet_device(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_unreachable(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_heard(/,/^}/p' -e '/^bool configure_cmd_bridge(/,/^}/p' -e '/^bool wall_clock_bridge(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_announced(/,/^}/p' -e '/^extern \"C\" bool zhac_adapter_answers_read(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_replay(/,/^}/p' -e '/^bool no_supplement(/,/^}/p' -e '/^std::uint8_t tuya_query_endpoint(/,/^}/p' -e '/^template <class Send> bool on_row_endpoints(/,/^}/p' -e '/^extern \"C\" size_t zhac_adapter_build_exposes_json(/,/^}/p' -e '/^extern \"C\" size_t zhac_adapter_onoff_gangs(/,/^}/p' -e '/^extern \"C\" bool zhac_adapter_key_is_state(/,/^}/p' -e '/^std::uint32_t clamp_report_change(/,/^}/p' -e '/^struct AttrLock {/,/^};/p' -e '/^constexpr std::uint32_t kAttrRereadMs/p' -e '/^void attr_load_locked(/,/^}/p' -e '/^bool is_pair_read(/,/^}/p' -e '/^bool attr_get_bridge(/,/^}/p' -e '/^void attr_save_bridge(/,/^}/p' -e '/^int attr_endpoints_bridge(/,/^}/p' -e '/^void attr_flush(/,/^}/p' -e '/^std::size_t poll_rows_of(/,/^}/p' -e '/^bool poll_callback(/,/^}/p' -e '/^bool run_poll_row(/,/^}/p' -e '/^bool send_encoded(/,/^}/p' -e '/^void lib_log(/p' -e '/^void hub_ctx(/,/^}/p' -e '/^void format_value(/,/^}/p' -e '/^void log_payload(/,/^}/p' \"$0\" > \"$1\"" ${ZHC_ADAPTER_CPP} ${GLUE_SLICE}
+    COMMAND sh -c "sed -n -e '/^void fire_shadow_updates(/,/^}/p' -e '/^extern \"C\" bool zhac_adapter_try_decode(/,/^}/p' -e '/^struct MeterLock {/,/^};/p' -e '/^void ping_heard(uint64_t ieee) {/,/^}/p' -e '/^void ping_quiet_device(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_unreachable(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_heard(/,/^}/p' -e '/^bool configure_cmd_bridge(/,/^}/p' -e '/^bool wall_clock_bridge(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_announced(/,/^}/p' -e '/^extern \"C\" bool zhac_adapter_answers_read(/,/^}/p' -e '/^extern \"C\" void zhac_adapter_replay(/,/^}/p' -e '/^bool no_supplement(/,/^}/p' -e '/^std::uint8_t tuya_query_endpoint(/,/^}/p' -e '/^template <class Send> bool on_row_endpoints(/,/^}/p' -e '/^extern \"C\" size_t zhac_adapter_build_exposes_json(/,/^}/p' -e '/^extern \"C\" size_t zhac_adapter_onoff_gangs(/,/^}/p' -e '/^extern \"C\" bool zhac_adapter_key_is_state(/,/^}/p' -e '/^std::uint32_t clamp_report_change(/,/^}/p' -e '/^struct AttrLock {/,/^};/p' -e '/^constexpr std::uint32_t kAttrRereadMs/p' -e '/^void attr_load_locked(/,/^}/p' -e '/^bool is_pair_read(/,/^}/p' -e '/^bool attr_get_bridge(/,/^}/p' -e '/^void attr_save_bridge(/,/^}/p' -e '/^int attr_endpoints_bridge(/,/^}/p' -e '/^void attr_flush(/,/^}/p' -e '/^std::size_t poll_rows_of(/,/^}/p' -e '/^bool poll_callback(/,/^}/p' -e '/^bool run_poll_row(/,/^}/p' -e '/^bool send_encoded(/,/^}/p' -e '/^void write_rsp_heard(.*{$/,/^}/p' -e '/^zhac_tz::Status rpc_push(/,/^}/p' -e '/^void rpc_run(/,/^}/p' -e '/^void lib_log(/p' -e '/^void hub_ctx(/,/^}/p' -e '/^void format_value(/,/^}/p' -e '/^void log_payload(/,/^}/p' \"$0\" > \"$1\"" ${ZHC_ADAPTER_CPP} ${GLUE_SLICE}
     DEPENDS ${ZHC_ADAPTER_CPP}
     VERBATIM)
 add_executable(adapter_glue_host_test
     test_adapter_glue.cpp
     ${GLUE_SLICE}
     ${CMAKE_CURRENT_SOURCE_DIR}/../../src/meter_poll.cpp
+    ${EZHC_ROOT}/src/zcl/header.cpp   # write_rsp_heard: parse_zcl_header
 )
 target_include_directories(adapter_glue_host_test PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR}
@@ -84,6 +86,8 @@ target_include_directories(adapter_glue_host_test PRIVATE
     ${EZHC_INCLUDE}
     ${EZHC_INCLUDE}/..)   # definitions/_generic/_shared.hpp
 target_compile_options(adapter_glue_host_test PRIVATE -Wall -Wextra -Werror)
+find_package(Threads REQUIRED)
+target_link_libraries(adapter_glue_host_test PRIVATE Threads::Threads)   # the device's answer from another task
 add_test(NAME adapter_glue COMMAND adapter_glue_host_test)
 set_tests_properties(adapter_glue PROPERTIES TIMEOUT 60)   # an 8-bit loop over 300 exposes never ends
 # One set message (several keys, several frames) through the library's real dispatcher (src/tz_send.hpp, W6-T2).
@@ -95,10 +99,8 @@ target_include_directories(tz_send_host_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../zap_common/include   # ATTR_KEY_MAX
     ${EZHC_INCLUDE})
 target_compile_options(tz_send_host_test PRIVATE -Wall -Wextra -Werror)
-find_package(Threads REQUIRED)
-target_link_libraries(tz_send_host_test PRIVATE Threads::Threads)   # two RPCs from two threads (W6-B fix round 2)
 add_test(NAME tz_send COMMAND tz_send_host_test)
-# One RPC frame answered before the next (src/rpc_gate.hpp, W6-B fix round 2 I-A).
+# RPC jobs on one worker, one frame answered before the next (src/rpc_gate.hpp, W6-B fix rounds 2 and 3).
 add_executable(rpc_gate_host_test test_rpc_gate.cpp)
 target_include_directories(rpc_gate_host_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../src)
 target_compile_options(rpc_gate_host_test PRIVATE -Wall -Wextra -Werror)

@@ -31,6 +31,7 @@ const char* device_cmd_result_str(DevCmdResult r) {
         case DEVCMD_TOO_LONG:     return "text value too long (max 1023 bytes)";
         case DEVCMD_NOT_KEPT:     return "the hub could not keep the value (device table full)";
         case DEVCMD_NO_MEMORY:    return "the hub is out of memory";
+        case DEVCMD_BUSY:         return "the hub is busy sending other device settings: try again in a few seconds";
     }
     return "failed";
 }
@@ -260,6 +261,32 @@ void mirror_sent(uint64_t ieee, const char* model, const char* manu, const char*
     if (white) mirror_str(ieee, "color_mode", ct_sfx, "color_temp");
     if (const char* sfx = colour_suffix(key)) mirror_colour(ieee, model, manu, sfx);
 }
+
+// A queued RPC key is done (the adapter's RPC task, W6-B fix round 3): the device took every frame, so its state is
+// mirrored as a sent key's is; refused or not answered, nothing changes (the adapter logged it).
+void rpc_done(uint64_t ieee, const zhac_set_item_t* it, bool ok) {
+    if (!ok || !it || !it->key) return;
+    char model[64], manu[64];
+    zigbee_pool_lock();
+    const ZapDevice* dev = pool_find_by_ieee(ieee);
+    const bool found = dev != nullptr;
+    if (found) {
+        std::snprintf(model, sizeof(model), "%s", dev->model_id);
+        std::snprintf(manu, sizeof(manu), "%s", dev->manufacturer_name);
+    }
+    zigbee_pool_unlock();
+    if (!found) return;
+    DevCmdValue v;
+    switch (it->kind) {
+        case ZHAC_VAL_BOOL:  v = device_cmd_bool(it->b); break;
+        case ZHAC_VAL_UINT:  v = device_cmd_int(static_cast<int64_t>(it->u)); break;
+        case ZHAC_VAL_INT:   v = device_cmd_int(it->i); break;
+        case ZHAC_VAL_FLOAT: v = device_cmd_float(it->f); break;
+        case ZHAC_VAL_STR:   if (!it->s) return; v = device_cmd_str(it->s); break;
+        default: return;
+    }
+    mirror_sent(ieee, model, manu, it->key, &v, -1);
+}
 }  // namespace
 
 static_assert(DEVCMD_MAX_KEYS == ZHAC_SET_MAX_KEYS, "a device_cmd message fits one adapter message");
@@ -270,6 +297,8 @@ DevCmdResult device_cmd_set_many(uint64_t ieee, uint8_t ep, const DevCmdKeyValue
         for (size_t i = 0; results && i < n; ++i) results[i] = DEVCMD_BAD_ARGS;
         return DEVCMD_BAD_ARGS;
     }
+    static const bool s_rpc_hooked = (zhac_adapter_register_rpc_done(rpc_done), true);   // before any RPC is queued
+    (void)s_rpc_hooked;
     // The message's working set, ~1.2 KB on 32-bit: from the heap, not the caller's task stack (web server, MQTT,
     // the rule engine and the alarm on 8 KB tasks, device timers re-entering through the pre-hook; fix round 1 I3).
     struct Msg {
@@ -363,6 +392,14 @@ DevCmdResult device_cmd_set_many(uint64_t ieee, uint8_t ep, const DevCmdKeyValue
                         break;
                     case ZHAC_SET_NO_MEMORY:
                         res[i] = DEVCMD_NO_MEMORY;
+                        break;
+                    // An RPC (Shelly Gen4 settings) waits for the adapter's RPC task, which mirrors it only once the
+                    // device took it (rpc_done): accepted now, the caller never waits for the device (W6-B fix round 3).
+                    case ZHAC_SET_QUEUED:
+                        res[i] = DEVCMD_OK;
+                        break;
+                    case ZHAC_SET_BUSY:
+                        res[i] = DEVCMD_BUSY;
                         break;
                     default:
                         res[i] = DEVCMD_NO_CONVERTER;
