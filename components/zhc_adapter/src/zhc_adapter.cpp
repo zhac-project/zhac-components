@@ -1049,6 +1049,8 @@ bool configure_report_bridge(std::uint16_t idx, std::uint8_t ep,
            });
 }
 
+// The adapter passes `flags` through unchanged: the C API's bit is the library's (W6-H4 fix 3).
+static_assert(ZHAC_CMD_FLAG_SRC_EP11 == zhc::kStepFlagSrcEndpoint11, "send-from-endpoint-11 bit: C API = library");
 bool configure_cmd_bridge(std::uint16_t idx, std::uint8_t ep,
                            std::uint16_t cluster, std::uint8_t cmd,
                            const std::uint8_t* payload,

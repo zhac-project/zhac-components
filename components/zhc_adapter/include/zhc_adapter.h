@@ -423,7 +423,9 @@ void zhac_adapter_invalidate_def_cache(uint64_t ieee);
 // ACK) calls it from the decode, on the radio task, so it must not block there.
 // `flags` = zhc kStepFlag* bits: 0x01 disable default response, 0x08 server to
 // client, 0x10 send with `tsn` (the answered frame's) instead of the next TSN,
-// 0x20 profile-wide (foundation) command. `manu` 0 = no manufacturer code.
+// 0x20 profile-wide (foundation) command, ZHAC_CMD_FLAG_SRC_EP11 send from the
+// hub's endpoint 11 (else 1). `manu` 0 = no manufacturer code.
+#define ZHAC_CMD_FLAG_SRC_EP11 0x80   // zhc::kStepFlagSrcEndpoint11 (static_assert-ed in zhc_adapter.cpp)
 typedef bool (*zhac_configure_cmd_fn_t)(uint64_t ieee, uint16_t nwk,
                                           uint8_t  endpoint,
                                           uint16_t cluster_id,
