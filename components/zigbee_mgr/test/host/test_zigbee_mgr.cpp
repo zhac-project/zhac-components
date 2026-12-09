@@ -1031,6 +1031,14 @@ int main() {
         CHECK(g_stub_state_text_fn && g_stub_state_text_fn(kIr, "humidity", out, sizeof(out)) &&
               strcmp(out, "40") == 0, "a whole number is handed back as decimal text");
         CHECK(g_stub_state_text_fn && !g_stub_state_text_fn(kIr, "sensor", out, sizeof(out)), "nothing kept: false");
+        // W6-B9: a decoded key the definition does not expose is kept and handed back all the same (SR-ZG9093TRV's
+        // setpoint writer reads `away_or_boost_mode`, published from 0x2002 and in no expose; the shadow keeps
+        // every key the decoder emits).
+        g_stub_shadow_fn(kIr, "away_or_boost_mode", 5 /*String*/, 0, 0, 0.0f, false, "away");
+        g_stub_shadow_fn(kIr, nullptr, ZHAC_SHADOW_KIND_REPORT_END, 0, 0, 0.0f, false, nullptr);
+        CHECK(g_stub_state_text_fn && g_stub_state_text_fn(kIr, "away_or_boost_mode", out, sizeof(out)) &&
+                  strcmp(out, "away") == 0,
+              "an unexposed decoded key (away_or_boost_mode) is kept and handed back");
         CHECK(g_stub_state_text_fn && !g_stub_state_text_fn(0xFEEDFACEULL, "temperature_unit", out, sizeof(out)),
               "unknown device: false");
         char small[10];   // "fahrenheit" needs 11: never handed back cut
