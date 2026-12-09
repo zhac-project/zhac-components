@@ -124,7 +124,7 @@ static BridgeAddr bridge_addr_for(std::uint16_t idx) {
 }
 static int               g_attr_mtx_storage;
 static SemaphoreHandle_t g_attr_mtx = &g_attr_mtx_storage;
-static zhac_attr::Kept<64, 8> g_kept;
+static zhac_attr::Kept<8, 64> g_kept;
 static std::uint8_t g_attr_blob[64 * zhac_attr::kRecBytes];
 static std::uint8_t g_attr_flush_blob[64 * zhac_attr::kRecBytes];
 static std::map<std::uint64_t, std::vector<std::uint8_t>> g_flash;
@@ -281,7 +281,7 @@ static void kept_meter_pairs() {
 
     // A new value, then a restart before the tick: what was written stays, the device's blob is read once.
     attr_save_bridge(kDev, 1, 0x0B04, 0x0605, 100);
-    g_kept = zhac_attr::Kept<64, 8>{};
+    g_kept = zhac_attr::Kept<8, 64>{};
     g_flash_reads = 0;
     expect("restart: the written pairs come back",
            attr_get_bridge(kDev, 1, 0x0B04, 0x0605, &v) && v == 10 && attr_get_bridge(kDev, 1, 0x0702, 0x0302, &v) &&
@@ -290,7 +290,7 @@ static void kept_meter_pairs() {
     expect("  read from flash once per boot", g_flash_reads == 1);
 
     // Flash not readable: tried again at the next use, and the device's blob is not overwritten meanwhile.
-    g_kept = zhac_attr::Kept<64, 8>{};
+    g_kept = zhac_attr::Kept<8, 64>{};
     g_flash_broken = true;
     g_flash_reads = 0;
     expect("unreadable flash: nothing restored", !attr_get_bridge(kDev, 1, 0x0B04, 0x0605, &v));
@@ -354,7 +354,7 @@ static void meter_pairs_read_again() {
     meter.config_steps_count = sizeof(kMeterSteps) / sizeof(kMeterSteps[0]);
     g_reread_def = &meter;
     g_flash.clear();
-    g_kept = zhac_attr::Kept<64, 8>{};
+    g_kept = zhac_attr::Kept<8, 64>{};
     g_reads_sent.clear();
     std::uint32_t v = 0;
     g_now = 1000;

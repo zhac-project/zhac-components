@@ -15,14 +15,21 @@ namespace zhac_attr {
 
 // A record in a device's blob: endpoint u8, cluster u16, attribute u16, value u32, little-endian.
 constexpr std::size_t kRecBytes = 9;
+// Records one device keeps: its blob's size in flash too. A 4-endpoint meter that keeps 2 x 5 pairs per endpoint
+// (S4PL-00416EU) needs ~40.
+constexpr std::size_t kPerDevice = 64;
 
-template <std::size_t N>
+// Each device slot has its own PerDev records (round 2026-12-07 W6-B3, W6-T3b review M-8): the table never fills for
+// the other devices, and a lookup walks one device's records, not the whole table. A device past PerDev keeps no
+// more (its blob could not hold them either).
+template <std::size_t Slots, std::size_t PerDev>
 class Table {
 public:
     bool get(std::uint16_t idx, std::uint8_t ep, std::uint16_t cluster, std::uint16_t attr,
              std::uint32_t* out) const {
-        for (const Rec& r : recs_)
-            if (r.slot == idx + 1u && r.ep == ep && r.cluster == cluster && r.attr == attr) {
+        if (idx >= Slots) return false;
+        for (const Rec& r : recs_[idx])
+            if (r.used && r.ep == ep && r.cluster == cluster && r.attr == attr) {
                 *out = r.value;
                 return true;
             }
@@ -30,38 +37,41 @@ public:
     }
 
     // 1 = kept anew or changed (the device's blob needs writing), 0 = the same value already kept,
-    // -1 = the table is full (not kept).
+    // -1 = the device's records are full, or no such slot (not kept).
     int put(std::uint16_t idx, std::uint8_t ep, std::uint16_t cluster, std::uint16_t attr, std::uint32_t value) {
+        if (idx >= Slots) return -1;
         Rec* free_rec = nullptr;
-        for (Rec& r : recs_) {
-            if (r.slot == idx + 1u && r.ep == ep && r.cluster == cluster && r.attr == attr) {
+        for (Rec& r : recs_[idx]) {
+            if (r.used && r.ep == ep && r.cluster == cluster && r.attr == attr) {
                 if (r.value == value) return 0;
                 r.value = value;
                 return 1;
             }
-            if (!r.slot && !free_rec) free_rec = &r;
+            if (!r.used && !free_rec) free_rec = &r;
         }
         if (!free_rec) return -1;
-        *free_rec = Rec{static_cast<std::uint16_t>(idx + 1u), ep, cluster, attr, value};
+        *free_rec = Rec{value, cluster, attr, ep, true};
         return 1;
     }
 
     void forget(std::uint16_t idx) {
-        for (Rec& r : recs_)
-            if (r.slot == idx + 1u) r = Rec{};
+        if (idx >= Slots) return;
+        for (Rec& r : recs_[idx]) r = Rec{};
     }
 
     bool has(std::uint16_t idx) const {
-        for (const Rec& r : recs_)
-            if (r.slot == idx + 1u) return true;
+        if (idx >= Slots) return false;
+        for (const Rec& r : recs_[idx])
+            if (r.used) return true;
         return false;
     }
 
     // The device's records as its blob, whole records only; the length written.
     std::size_t encode(std::uint16_t idx, std::uint8_t* out, std::size_t cap) const {
         std::size_t n = 0;
-        for (const Rec& r : recs_) {
-            if (r.slot != idx + 1u || n + kRecBytes > cap) continue;
+        if (idx >= Slots) return 0;
+        for (const Rec& r : recs_[idx]) {
+            if (!r.used || n + kRecBytes > cap) continue;
             out[n++] = r.ep;
             out[n++] = static_cast<std::uint8_t>(r.cluster);
             out[n++] = static_cast<std::uint8_t>(r.cluster >> 8);
@@ -73,7 +83,7 @@ public:
     }
 
     // Takes a device's blob back into the table (a trailing partial record is ignored); a value the table already
-    // holds is newer and stays. False when the table filled up before the blob's last record.
+    // holds is newer and stays. False when the device's records filled up before the blob's last record.
     bool decode(std::uint16_t idx, const std::uint8_t* in, std::size_t len) {
         for (std::size_t o = 0; o + kRecBytes <= len; o += kRecBytes) {
             const std::uint32_t v = static_cast<std::uint32_t>(in[o + 5]) | static_cast<std::uint32_t>(in[o + 6]) << 8 |
@@ -89,21 +99,21 @@ public:
     }
 
 private:
-    struct Rec {
-        std::uint16_t slot;   // device slot + 1; 0 = free
-        std::uint8_t  ep;
+    struct Rec {   // 12 bytes
+        std::uint32_t value;
         std::uint16_t cluster;
         std::uint16_t attr;
-        std::uint32_t value;
+        std::uint8_t  ep;
+        bool          used;
     };
-    Rec recs_[N] = {};
+    Rec recs_[Slots][PerDev] = {};
 };
 
 // The table plus, per device slot, whether its blob was read back this boot and whether its values changed since
 // they were last written. The decode path (the Zigbee stack task) only touches RAM: put() marks the device dirty;
 // the wake task's tick writes each dirty device's blob once (take_dirty), so the radio task never waits on flash.
 // The adapter holds its lock around every call and does the flash I/O itself.
-template <std::size_t N, std::size_t Slots>
+template <std::size_t Slots, std::size_t PerDev>
 class Kept {
 public:
     bool needs_load(std::uint16_t idx) const { return idx < Slots && !loaded_[idx]; }
@@ -167,7 +177,7 @@ public:
         }
         return false;
     }
-    // True once, when a value could not be kept (table full) since the last call: the caller logs it.
+    // True once, when a value could not be kept (a device's records full) since the last call: the caller logs it.
     bool take_full() {
         const bool f = full_;
         full_ = false;
@@ -175,7 +185,7 @@ public:
     }
 
 private:
-    Table<N> table_;
+    Table<Slots, PerDev> table_;
     bool loaded_[Slots] = {};
     bool dirty_[Slots] = {};
     bool reread_[Slots] = {};

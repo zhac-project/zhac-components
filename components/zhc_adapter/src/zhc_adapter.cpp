@@ -1151,11 +1151,12 @@ void latch_cfg_nwk(std::uint16_t idx, std::uint16_t nwk) {
 // as a blob in flash (zhac_adapter_register_attr_blob). The decode path (the Zigbee stack task) only reads flash,
 // once per device per boot; a changed device is written once, by the wake task's tick (attr_flush), so the radio
 // task never waits on a flash write (D2 fix round 1, I2).
-constexpr std::size_t kAttrRecs = 1024;                            // ~8 per metered endpoint; 12 KB in PSRAM
-constexpr std::size_t kAttrBlobMax = 64 * zhac_attr::kRecBytes;    // one device's records
+// kPerDevice (64) records for every device slot, 12 B each: 200 x 64 x 12 = 150 KB in PSRAM (W6-B3: the shared 1,024
+// records filled with ~25 multi-endpoint meters; now no device takes another's room).
+constexpr std::size_t kAttrBlobMax = zhac_attr::kPerDevice * zhac_attr::kRecBytes;   // one device's records
 zhac_attr_blob_load_fn_t g_attr_load = nullptr;
 zhac_attr_blob_save_fn_t g_attr_save = nullptr;
-EXT_RAM_BSS_ATTR zhac_attr::Kept<kAttrRecs, kMaxDevices> g_kept;
+EXT_RAM_BSS_ATTR zhac_attr::Kept<kMaxDevices, zhac_attr::kPerDevice> g_kept;
 EXT_RAM_BSS_ATTR std::uint8_t g_attr_blob[kAttrBlobMax];         // read back, under the lock (decode path)
 EXT_RAM_BSS_ATTR std::uint8_t g_attr_flush_blob[kAttrBlobMax];   // written out, by the wake task only
 SemaphoreHandle_t g_attr_mtx = xSemaphoreCreateMutex();
@@ -1278,7 +1279,8 @@ void attr_flush() {
                      static_cast<unsigned>(nfailed));
         }
     }
-    if (full) ESP_LOGW(TAG, "[attr] kept values table full: a meter's multiplier / divisor not kept");
+    if (full) ESP_LOGW(TAG, "[attr] a meter keeps %u multiplier / divisor values at most: one not kept",
+                       static_cast<unsigned>(zhac_attr::kPerDevice));
 
     std::uint16_t idx = 0;
     bool due = false;
@@ -2157,9 +2159,9 @@ zhac_af_send_fn_t g_af_send = nullptr;
 // notice a device is awake must not stall on it.
 zhac_is_sleepy_fn_t g_is_sleepy = nullptr;
 EXT_RAM_BSS_ATTR zhac_wake::Queue g_wake;
+static_assert(zhac_wake::kFrameMax >= zhac_tz::kFrameMax, "a main frame the adapter encodes is held whole");
 SemaphoreHandle_t g_wake_mtx  = nullptr;
 TaskHandle_t      g_wake_task = nullptr;
-static_assert(zhac_wake::kFrameMax >= zhac_tz::kFrameMax, "a main frame the adapter encodes is held whole");
 
 std::uint32_t wake_now_ms() {
     return static_cast<std::uint32_t>(esp_timer_get_time() / 1000);
