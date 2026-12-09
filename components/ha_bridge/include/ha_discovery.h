@@ -158,10 +158,22 @@ bool state_payload(const char* value_json, char* out, size_t cap);
 // which would otherwise wait on the broker for every new subscriber.
 bool state_retained(const char* key);
 
+// Whether a state value is an event that z2m clears right after publishing it
+// (publishes "" on the next tick): Inovelli's notificationComplete
+// (lib/inovelli.ts led_effect_complete). ha_bridge publishes "" after it, so
+// two identical completions are two changes and the retained value ends empty.
+bool state_cleared_after(const char* key);
+
 // Whether a device's exposes (JSON array text) name a secret key. Older
 // firmware published those retained, and a publish without retain does not
 // remove a retained message, so ha_bridge clears such a device's topic.
 bool names_secret(const char* exposes_json);
+
+// Calls fn(key, ctx) (fn may be null) for every key ("name") of the exposes
+// JSON that is a secret (zcl_attr_key_is_secret: a base name, or a channel of
+// one such as pin_code_l1); returns how many. A value list's words are not
+// keys (pin_code_added is an action value).
+size_t secret_properties(const char* exposes_json, void (*fn)(const char* key, void* ctx), void* ctx);
 
 // A float stored x100 (the shadow's VAL_FLOAT) as JSON number text with at
 // most two decimals: 2137 -> "21.37", 4820 -> "48.2", 2100 -> "21",

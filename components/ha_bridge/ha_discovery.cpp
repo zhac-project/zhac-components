@@ -977,14 +977,34 @@ bool state_retained(const char* key) {
     return key && strcmp(key, "action") != 0 && !zcl_attr_key_is_secret(key);
 }
 
-bool names_secret(const char* exposes_json) {
-    if (!exposes_json) return false;
-    for (const char* k : kZclSecretKeys) {
-        char quoted[ATTR_KEY_MAX + 3];
-        snprintf(quoted, sizeof(quoted), "\"%s\"", k);
-        if (strstr(exposes_json, quoted)) return true;
+bool state_cleared_after(const char* key) {
+    return key && strcmp(key, "notificationComplete") == 0;
+}
+
+size_t secret_properties(const char* exposes_json, void (*fn)(const char* key, void* ctx), void* ctx) {
+    static constexpr char kProp[] = "\"name\":\"";   // the hub's exposes name each key so (zhac_adapter)
+    size_t n = 0;
+    for (const char* p = exposes_json ? strstr(exposes_json, kProp) : nullptr; p; p = strstr(p, kProp)) {
+        p += sizeof(kProp) - 1;
+        const char* end = strchr(p, '"');
+        if (!end) break;
+        char key[ATTR_KEY_MAX];
+        const size_t len = static_cast<size_t>(end - p);
+        if (len < sizeof(key)) {
+            memcpy(key, p, len);
+            key[len] = '\0';
+            if (zcl_attr_key_is_secret(key)) {
+                ++n;
+                if (fn) fn(key, ctx);
+            }
+        }
+        p = end;
     }
-    return false;
+    return n;
+}
+
+bool names_secret(const char* exposes_json) {
+    return secret_properties(exposes_json, nullptr, nullptr) > 0;
 }
 
 bool state_payload(const char* value_json, char* out, size_t cap) {

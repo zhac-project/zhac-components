@@ -10,6 +10,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "ArduinoJson.h"
 
@@ -627,6 +628,23 @@ static void test_retain() {
     CHECK(ha::names_secret(R"([{"type":"text","name":"action_code","property":"action_code","access":1}])"));
     CHECK(!ha::names_secret(R"([{"type":"numeric","name":"temperature","property":"temperature","access":1}])"));
     CHECK(!ha::names_secret(nullptr));
+    // W6-B7 (secret-keys review N2): a secret on an endpoint (pin_code_l1) is a secret too; an action value that
+    // starts like one (pin_code_added) is not a property.
+    const char* ep_secret = R"([{"type":"text","name":"pin_code_l1","access":2},)"
+                            R"({"type":"enum","name":"action","values":["pin_code_added"]},)"
+                            R"({"type":"numeric","name":"battery","access":1}])";
+    CHECK(ha::names_secret(ep_secret));
+    std::vector<std::string> found;
+    const size_t n = ha::secret_properties(ep_secret, [](const char* k, void* c) {
+        static_cast<std::vector<std::string>*>(c)->push_back(k);
+    }, &found);
+    CHECK(n == 1 && found.size() == 1 && found[0] == "pin_code_l1");
+    CHECK(!ha::names_secret(R"([{"type":"enum","name":"action","values":["pin_code_added"]}])"));
+    CHECK(ha::secret_properties(R"([{"name":"temperature"}])", nullptr, nullptr) == 0);
+    // W6-B6: Inovelli's notificationComplete is an event, as z2m publishes it: the value, then "" (lib/inovelli.ts
+    // led_effect_complete), so two identical completions are two changes and the retained value ends empty.
+    CHECK(ha::state_cleared_after("notificationComplete"));
+    CHECK(!ha::state_cleared_after("action") && !ha::state_cleared_after("temperature") && !ha::state_cleared_after(nullptr));
 }
 
 // A remote's presses as Home Assistant device triggers (research 2026-11-18 A11): beside the event

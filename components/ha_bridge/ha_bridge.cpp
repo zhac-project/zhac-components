@@ -161,13 +161,20 @@ void retract_topics(const char* topics) {
 
 // Older firmware published a secret (a keypad's code, review ZR-06) retained,
 // and a publish without retain neither removes nor replaces a retained
-// message: an empty retained one clears it.
-void clear_secret_state(uint64_t ieee) {
-    for (const char* key : kZclSecretKeys) {
-        char topic[128];
-        if (ha::state_topic(topic, sizeof(topic), mqtt_gw_get_root_topic(), ieee, key) >= 0)
-            publish(topic, "", 1, true);
-    }
+// message: an empty retained one clears it. The base names, and an endpoint's
+// secret the device's exposes name (pin_code_l1; secret-keys review N2).
+void clear_secret_topic(const char* key, void* ieee) {
+    char topic[128];
+    if (ha::state_topic(topic, sizeof(topic), mqtt_gw_get_root_topic(), *static_cast<uint64_t*>(ieee), key) >= 0)
+        publish(topic, "", 1, true);
+}
+void clear_secret_state(uint64_t ieee, const char* exposes_json = nullptr) {
+    for (const char* key : kZclSecretKeys) clear_secret_topic(key, &ieee);
+    ha::secret_properties(exposes_json, [](const char* key, void* ctx) {
+        for (const char* base : kZclSecretKeys)
+            if (strcmp(key, base) == 0) return;   // cleared above
+        clear_secret_topic(key, ctx);
+    }, &ieee);
 }
 
 void retract_device(uint64_t ieee) {
@@ -395,7 +402,7 @@ void publish_device(const HaDeviceSnapshot& d, void*) {
         sync_availability(*s, passive, d.offline);
     }
     free(col);
-    if (ha::names_secret(d.exposes)) clear_secret_state(d.ieee);
+    if (ha::names_secret(d.exposes)) clear_secret_state(d.ieee, d.exposes);
     publish_attrs(d.ieee, d.attrs);   // HA shows the current values right away
 }
 
@@ -530,8 +537,11 @@ void publish_value(uint64_t ieee, const char* key, const char* value_json) {
     // The payload is never longer than its JSON; a long text (C10) in PSRAM, not on the publisher's stack.
     const size_t cap = strlen(value_json) + 1;
     char* payload = cap <= sizeof(small) ? small : static_cast<char*>(ext_alloc(cap));
-    if (payload && ha::state_payload(value_json, payload, cap <= sizeof(small) ? sizeof(small) : cap))
+    if (payload && ha::state_payload(value_json, payload, cap <= sizeof(small) ? sizeof(small) : cap)) {
         mqtt_gw_publish(topic, payload, strlen(payload), 0, ha::state_retained(key));
+        // An event z2m clears at once (notificationComplete): "" after it, as z2m publishes (W6-B6).
+        if (payload[0] && ha::state_cleared_after(key)) mqtt_gw_publish(topic, "", 0, 0, ha::state_retained(key));
+    }
     if (payload != small) heap_caps_free(payload);
 }
 
