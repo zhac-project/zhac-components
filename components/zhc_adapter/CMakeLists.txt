@@ -179,4 +179,8 @@ target_compile_options(${COMPONENT_LIB} PRIVATE -Os)
 if(CONFIG_IDF_TARGET_ARCH_RISCV)
     target_compile_options(${COMPONENT_LIB} PRIVATE -mstrict-align)
 endif()
+# -mstrict-align covers member reads only: a pointer to a packed member, passed on, is read as aligned. Never take
+# one (embedded-zhc's host build has -Werror; this makes it fatal here too; W6-S fix 2). zhc/config.hpp #errors on a
+# RISC-V TU built without -mstrict-align.
+target_compile_options(${COMPONENT_LIB} PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Werror=address-of-packed-member>)
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_20)

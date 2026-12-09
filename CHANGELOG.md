@@ -13,6 +13,8 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
   and without it GCC read their unaligned members with single misaligned loads (fine on the P4, which splits them;
   undocumented on the S31, a fault on cores with Espressif's CPU-863 erratum). Now every load in the component is
   aligned (objdump: 0 of ~56,500 word / half loads and stores at a misaligned offset, P4 and S31). P4 image +5,280 B.
+  Fix 2: `-Werror=address-of-packed-member` too (a pointer to a packed member would be read as aligned), and
+  embedded-zhc's `zhc/config.hpp` refuses a RISC-V TU built without `-mstrict-align`.
 
 - **`zhc_adapter`: binds to another hub endpoint, held settings of removed devices** (W6-H4 fix 1).
   - `zhac_adapter_register_configure_bind_to`: the transport for a definition's `bind_dst_endpoint` (Schneider
