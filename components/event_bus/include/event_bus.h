@@ -151,7 +151,7 @@ void           event_bus_publish(const Event& e);
 // failure. Handles are generation-stamped: a handle outlives its subscription
 // only as a safely-rejected stale value.
 // `depth` is this subscriber's queue length (each slot holds one 176-byte Event,
-// in internal RAM on builds without XIP). A handler that only needs to know
+// in PSRAM where the firmware has some, zhac_queue_create). A handler that only needs to know
 // something happened -- a blink, a re-scan of every rule -- takes 1; 0 is
 // refused like a bad type.
 static constexpr uint8_t EVENT_QUEUE_DEPTH = 16;

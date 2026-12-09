@@ -8,6 +8,11 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 ## [Unreleased]
 
 ### Changed
+- **Queues in PSRAM wherever the firmware has PSRAM** (W6 HW 1): `zhac_queue_create` tied queue storage to XIP,
+  as task stacks are. A queue is out of reach only inside a flash operation, where only an IRAM ISR could touch it,
+  and every queue made here is task-only. On the P4 (no XIP) the event bus's ~370 slots, 176 B each since the
+  longer keys and strings (C2, was 104 B), and Home Assistant's command queue (24 x 272 B) took ~33 KB of internal
+  RAM: most of the 58 KB drop since 12-03. Internal RAM stays the fallback.
 - **Cluster fallback pool: a slot that built nothing is recycled first** (W6 HW 1). Since the refill (C8 fix 1),
   every registry-matched device takes a slot when it resolves its supplement, and most build none (a Tuya TS0601).
   With more devices than the 16 slots they evicted the few real supplements, which then resolved again and evicted

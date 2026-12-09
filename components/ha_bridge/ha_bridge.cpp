@@ -56,8 +56,8 @@ constexpr size_t      kListGoneCap = 4096;   // the configs one pass clears
 
 enum class Op : uint8_t { RepublishAll, Device, Removed, Command, RetractAll, Online, Offline };
 // A command (MQTT `/set`) carries any z2m key and a text value as JSON (quoted,
-// escapes doubling it at worst). ~264 B a slot: the queue is in PSRAM where the
-// firmware runs from it (zhac_queue_create), so S31 internal RAM does not grow.
+// escapes doubling it at worst). ~272 B a slot: the queue is in PSRAM where the
+// firmware has some (zhac_queue_create), so internal RAM does not grow.
 // A longer value (C10: up to ZHAC_TEXT_MAX - 1 bytes of text, an object's JSON text) rides in `big`, a PSRAM copy
 // the task frees, so the slots do not grow.
 constexpr size_t kValueJsonCap = 2 * ATTR_STR_MAX + 8;
