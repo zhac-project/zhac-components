@@ -519,6 +519,24 @@ static void test_cover_lock_fan() {
     CHECK(build("blind", "", "", R"([{"name":"state","type":"enum","access":3,"values":["OPEN","CLOSE"]}])") == 1);
     cv = get("zhac_00158d0007a1b2c3_cover");
     CHECK(cv && cv->cfg["payload_stop"].isNull() && std::string(cv->cfg["payload_open"]) == "OPEN");
+    // embedded-zhc W6-H5 fix 1 (I1): a legacy Tuya curtain motor (TS0601_cover_1 makers) exposes z2m's Cover state
+    // words, position and the `options` text: a full cover (open / close / stop) plus the options text entity.
+    const char* tuya_cover = R"([
+        {"name":"state","type":"enum","access":3,"values":["OPEN","CLOSE","STOP"]},
+        {"name":"position","type":"numeric","access":3,"unit":"%"},
+        {"name":"options","type":"text","access":3}
+    ])";
+    CHECK(build("curtain", "Tuya", "TS0601_cover", tuya_cover) == 2);
+    cv = get("zhac_00158d0007a1b2c3_cover");
+    CHECK(cv && std::string(cv->cfg["payload_open"]) == "OPEN" && std::string(cv->cfg["payload_close"]) == "CLOSE" &&
+          std::string(cv->cfg["payload_stop"]) == "STOP" && cv->cfg["set_position_topic"].is<const char*>());
+    CHECK(!get("zhac_00158d0007a1b2c3_state"));
+    // ... while the lower-case words it exposed before make a position-only cover and a select (the bug fixed there)
+    CHECK(build("curtain", "Tuya", "TS0601_cover", R"([
+        {"name":"state","type":"enum","access":3,"values":["open","stop","close"]},
+        {"name":"position","type":"numeric","access":3,"unit":"%"}])") == 2);
+    cv = get("zhac_00158d0007a1b2c3_cover");
+    CHECK(cv && cv->cfg["command_topic"].isNull() && get("zhac_00158d0007a1b2c3_state"));
     // a select named state that is not a cover stays a select
     CHECK(build("x", "", "", R"([{"name":"state","type":"enum","access":3,"values":["a","b"]}])") == 1);
     CHECK(get("zhac_00158d0007a1b2c3_state") && get("zhac_00158d0007a1b2c3_state")->component == "select");
