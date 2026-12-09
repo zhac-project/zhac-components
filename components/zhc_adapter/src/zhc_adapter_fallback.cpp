@@ -28,7 +28,7 @@ namespace {
 static const char* TAG = "zhc_fallback";
 
 // Fixed pool — one synth slot per device. 16 fallback devices should
-// be plenty; past that we recycle the oldest.
+// be plenty; past that we recycle a slot that built nothing, else the oldest.
 constexpr std::size_t kPoolSize     = 16;
 constexpr std::size_t kMaxEndpoints = 4;
 constexpr std::size_t kMaxClusters  = 12;   // matches ZAP_CLUSTERS_PER_EP
@@ -188,9 +188,19 @@ FallbackSlot* alloc_slot(std::uint64_t ieee, std::uint64_t& evicted_ieee) {
     // register_endpoint / synth_definition touch, so the victim really
     // is the least-recently-used device, not just slot 0. reset_slot()
     // invalidates the adapter's cached pointers into the victim.
-    FallbackSlot* victim = &g_pool[0];
-    for (auto& s : g_pool) if (s.last_used_ms < victim->last_used_ms) victim = &s;
-    evicted_ieee = victim->ieee;
+    // A slot whose build published nothing goes first (W6 HW 1): after a reboot every registry-matched device
+    // resolves its supplement once and most build none (a Tuya TS0601), so on a hub with more devices than slots
+    // they would push out the few real supplements, and each of those, invalidated, would push out the next. Such
+    // a slot is refilled from the stored descriptors if its device resolves again; its eviction is not reported.
+    auto idle = [](const FallbackSlot& s) { return s.built && s.bufs[s.active].n_exposes == 0; };
+    FallbackSlot* victim = nullptr;
+    for (auto& s : g_pool)
+        if (idle(s) && (!victim || s.last_used_ms < victim->last_used_ms)) victim = &s;
+    if (!victim) {
+        victim = &g_pool[0];
+        for (auto& s : g_pool) if (s.last_used_ms < victim->last_used_ms) victim = &s;
+        evicted_ieee = victim->ieee;
+    }
     reset_slot(*victim);
     victim->ieee = ieee;
     victim->last_used_ms = now;
@@ -638,8 +648,8 @@ const zhc::PreparedDefinition* synth_definition(std::uint64_t ieee,
     const zhc::PreparedDefinition* result = nullptr;
     // Nothing held for the device (a reboot since its interview, or an LRU eviction): put its clusters back from what
     // the interview stored, so the definition does not depend on the boot (round 2026-12-07 C8 fix round 1, I1).
-    // ponytail: more than kPoolSize devices that keep needing a slot rebuild on each other's eviction (logged
-    // "pool full"); a bigger pool if a hub shows that.
+    // ponytail: more than kPoolSize devices with a real supplement (or unmatched with clusters) rebuild on each other's
+    // eviction (logged "pool full"; slots that built nothing go first, unlogged); a bigger pool if a hub shows that.
     if (g_refill && !has_data(ieee)) g_refill(ieee);
     {
         PoolLock lock;

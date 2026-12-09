@@ -8,6 +8,11 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 ## [Unreleased]
 
 ### Changed
+- **Cluster fallback pool: a slot that built nothing is recycled first** (W6 HW 1). Since the refill (C8 fix 1),
+  every registry-matched device takes a slot when it resolves its supplement, and most build none (a Tuya TS0601).
+  With more devices than the 16 slots they evicted the few real supplements, which then resolved again and evicted
+  the next ("pool full -- evicting" on each device's first applicationVersion report after the update). Such a slot
+  is now the victim, unlogged; a real supplement is evicted only when every slot holds one.
 
 - **`zhc_adapter` builds with `-mstrict-align` on RISC-V** (W6-S fix 1): embedded-zhc packs its flash table structs,
   and without it GCC read their unaligned members with single misaligned loads (fine on the P4, which splits them;
