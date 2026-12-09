@@ -86,7 +86,13 @@ typedef enum {
     DEVCMD_NOT_KEPT,       // a state-only value the shadow could not keep (its table full; C10 phase B fix round 1)
     DEVCMD_NO_MEMORY,      // the hub had no memory for the command: nothing sent (W6-T2 fix round 1)
     DEVCMD_BUSY,           // a Shelly RPC setting while 4 wait to be sent already: nothing sent (W6-B fix round 3)
+    // Accepted, not done: a Shelly RPC setting the hub sends in the background (the adapter's RPC task); the state
+    // changes once the device confirms, and stays as it was when it refuses or says nothing (W6-B fix round 4).
+    DEVCMD_QUEUED,
 } DevCmdResult;
+
+// The set was taken: done (DEVCMD_OK) or queued (DEVCMD_QUEUED).
+static inline bool device_cmd_accepted(DevCmdResult r) { return r == DEVCMD_OK || r == DEVCMD_QUEUED; }
 
 // The words every transport answers with. Stable: the web UI and the docs use them.
 const char* device_cmd_result_str(DevCmdResult r);
@@ -120,8 +126,9 @@ DevCmdResult device_cmd_set_attr_ex(uint64_t ieee, uint8_t ep, const char* key, 
 // (zhac_adapter_send_message): in z2m's order, a converter may carry a sibling
 // key in its own frame (that key is mirrored as sent: it went out with that
 // frame), and sends the extra frames it asks for. Per key the same shadow work
-// as a single set. Returns DEVCMD_OK when every key did, else the first other
-// result in message order. `results` (n entries) may be NULL. n 0 or above
+// as a single set. Returns the first result in message order that is neither
+// DEVCMD_OK nor DEVCMD_QUEUED; else DEVCMD_QUEUED when a key was queued; else
+// DEVCMD_OK. `results` (n entries) may be NULL. n 0 or above
 // DEVCMD_MAX_KEYS: DEVCMD_BAD_ARGS, nothing sent.
 #define DEVCMD_MAX_KEYS 16
 typedef struct {

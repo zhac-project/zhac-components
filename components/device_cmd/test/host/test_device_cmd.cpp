@@ -733,9 +733,23 @@ int main() {
         arm();
         g_status[0] = ZHAC_SET_QUEUED;
         const DevCmdKeyValue sw[] = {{"switch_type", device_cmd_str("momentary")}};
-        CHECK(device_cmd_set_many(IEEE, 0, sw, 1, -1, r) == DEVCMD_OK && r[0] == DEVCMD_OK && g_shadow.text_writes == 0 &&
-                  g_shadow.writes == 0,
-              "set_many: an RPC key queued -> DEVCMD_OK at once, nothing mirrored yet");
+        CHECK(device_cmd_set_many(IEEE, 0, sw, 1, -1, r) == DEVCMD_QUEUED && r[0] == DEVCMD_QUEUED &&
+                  g_shadow.text_writes == 0 && g_shadow.writes == 0,
+              "set_many: an RPC key queued -> DEVCMD_QUEUED at once (not OK: not done), nothing mirrored yet");
+        CHECK(device_cmd_accepted(DEVCMD_QUEUED) && device_cmd_accepted(DEVCMD_OK) && !device_cmd_accepted(DEVCMD_BUSY) &&
+                  std::strcmp(device_cmd_result_str(DEVCMD_QUEUED), "sent; shown once the device confirms") == 0,
+              "  accepted, in its own words (W6-B fix round 4)");
+        arm();
+        g_status[0] = ZHAC_SET_SENT; g_status[1] = ZHAC_SET_QUEUED;
+        const DevCmdKeyValue mixed[] = {{"state", device_cmd_str("ON")}, {"power_on_behavior", device_cmd_str("on")}};
+        CHECK(device_cmd_set_many(IEEE, 0, mixed, 2, -1, r) == DEVCMD_QUEUED && r[0] == DEVCMD_OK && r[1] == DEVCMD_QUEUED,
+              "  a message of a done key and a queued one: queued");
+        arm();
+        g_status[0] = ZHAC_SET_QUEUED; g_status[1] = ZHAC_SET_FAILED;
+        CHECK(device_cmd_set_many(IEEE, 0, mixed, 2, -1, r) == DEVCMD_NO_CONVERTER,
+              "  a queued key and a failed one: the failure");
+        arm();
+        g_status[0] = ZHAC_SET_QUEUED;
         CHECK(g_rpc_done_hook != nullptr, "  device_cmd registered the RPC-done hook");
         zhac_set_item_t done{};
         done.key = "switch_type";
@@ -779,6 +793,26 @@ int main() {
         deserializeJson(doc, "{\"state\":null,\"brightness\":5}");
         CHECK(device_cmd_set_json(IEEE, doc.as<JsonVariantConst>(), -1) == DEVCMD_BAD_VALUE && g_send.messages == 0,
               "set_json: a null value refuses the whole message");
+        // W6-B fix round 4 (m-g): the RPC queue fills on a later key: the answer names the keys queued all the same.
+        arm();
+        g_status[0] = ZHAC_SET_QUEUED; g_status[1] = ZHAC_SET_QUEUED; g_status[2] = ZHAC_SET_BUSY;
+        deserializeJson(doc, "{\"switch_type_sw1\":\"toggle\",\"switch_type_sw2\":\"toggle\",\"transition\":1,"
+                             "\"switch_type_sw3\":\"toggle\"}");
+        char queued[64] = "x";
+        CHECK(device_cmd_set_json(IEEE, doc.as<JsonVariantConst>(), -1, queued, sizeof(queued)) == DEVCMD_BUSY &&
+                  std::strcmp(queued, "switch_type_sw1, switch_type_sw2") == 0,
+              "set_json: busy on the third RPC key names the two queued ones");
+        arm();
+        g_status[0] = ZHAC_SET_QUEUED; g_status[1] = ZHAC_SET_QUEUED; g_status[2] = ZHAC_SET_BUSY;
+        char small[20] = "x";
+        CHECK(device_cmd_set_json(IEEE, doc.as<JsonVariantConst>(), -1, small, sizeof(small)) == DEVCMD_BUSY &&
+                  std::strcmp(small, "switch_type_sw1") == 0,
+              "  cut at the last whole key");
+        arm();
+        g_status[0] = ZHAC_SET_QUEUED; g_status[1] = ZHAC_SET_QUEUED; g_status[2] = ZHAC_SET_QUEUED;
+        CHECK(device_cmd_set_json(IEEE, doc.as<JsonVariantConst>(), -1, queued, sizeof(queued)) == DEVCMD_QUEUED &&
+                  queued[0] == '\0',
+              "  all queued: QUEUED, nothing to name");
 
         // Unknown device: every key says so.
         arm(); stub_pool_clear();

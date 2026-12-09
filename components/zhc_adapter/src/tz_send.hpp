@@ -181,6 +181,10 @@ void send_message(const Item* items, std::size_t n, Outcome* out, Route&& route,
         // chunks), each answered before the next: all of them encoded here, in the order they go, and handed to the
         // RPC worker as one job; the caller does not wait for the device (W6-B fix round 3, src/rpc_gate.hpp). A frame
         // that does not encode, or goes to another cluster or profile, fails the key: nothing is queued.
+        // ponytail: "own APS profile => an RPC answered by Write Attributes Responses" holds because Shelly Gen4 is the
+        // only converter with a profile_id (W6-B fix round 4, m-h). A future one-frame command with its own profile
+        // (ZLL, Green Power) would fail here after kAnswerMs and never be mirrored: give the library a flag for
+        // "answered RPC" then, instead of keying on the profile.
         if (r.profile_id != 0 && !kept) {
             const std::unique_ptr<zhac_rpc::Frames> fr(new (std::nothrow) zhac_rpc::Frames{});
             if (!fr) return Sent{Status::NoMemory, 0, false, def, -1};

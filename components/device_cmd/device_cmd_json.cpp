@@ -5,6 +5,7 @@
 #include "esp_heap_caps.h"
 #include "zcl_attribute.h"   // ZHAC_TEXT_MAX
 
+#include <cstdio>
 #include <cstring>
 
 bool device_cmd_value_from_json(JsonVariantConst v, DevCmdValue* out, DevCmdText* text) {
@@ -28,7 +29,9 @@ bool device_cmd_value_from_json(JsonVariantConst v, DevCmdValue* out, DevCmdText
     return false;
 }
 
-DevCmdResult device_cmd_set_json(uint64_t ieee, JsonVariantConst values, int32_t transition_ds) {
+DevCmdResult device_cmd_set_json(uint64_t ieee, JsonVariantConst values, int32_t transition_ds, char* queued,
+                                 size_t cap) {
+    if (queued && cap) queued[0] = '\0';
     if (!values.is<JsonObjectConst>()) return DEVCMD_BAD_ARGS;
     DevCmdKeyValue kv[DEVCMD_MAX_KEYS];
     DevCmdText     text[DEVCMD_MAX_KEYS];   // an object or array value's JSON text, owned until the set returns
@@ -40,5 +43,17 @@ DevCmdResult device_cmd_set_json(uint64_t ieee, JsonVariantConst values, int32_t
         if (!device_cmd_value_from_json(p.value(), &kv[n].v, &text[n])) return DEVCMD_BAD_VALUE;
         n++;
     }
-    return n ? device_cmd_set_many(ieee, 0, kv, n, transition_ds, nullptr) : DEVCMD_BAD_ARGS;
+    if (!n) return DEVCMD_BAD_ARGS;
+    DevCmdResult res[DEVCMD_MAX_KEYS];
+    const DevCmdResult r = device_cmd_set_many(ieee, 0, kv, n, transition_ds, res);
+    if (!queued || !cap || device_cmd_accepted(r)) return r;
+    size_t at = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (res[i] != DEVCMD_QUEUED) continue;
+        const int w = std::snprintf(queued + at, cap - at, "%s%s", at ? ", " : "", kv[i].key);
+        if (w < 0 || static_cast<size_t>(w) >= cap - at) break;   // cut at the last whole key
+        at += static_cast<size_t>(w);
+    }
+    queued[at] = '\0';
+    return r;
 }

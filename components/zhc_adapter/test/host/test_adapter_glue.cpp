@@ -224,6 +224,8 @@ static void*              g_rpc_task = &g_rpc_task_storage;   // the RPC task ru
 static zhac_rpc_done_fn_t g_rpc_done = nullptr;
 static int g_wake_rsps = 0;
 static void wake_write_rsp(uint64_t, uint16_t, uint8_t, const uint8_t*, size_t) { g_wake_rsps++; }
+static int g_settles = 0;   // the RPC task's pauses after a failed RPC (W6-B fix round 4, m-f)
+static void rpc_settle() { g_settles++; }
 #include "zhc/zcl/header.hpp"   // write_rsp_heard: parse_zcl_header
 static void write_rsp_heard(uint64_t ieee, uint16_t cluster_id, const uint8_t* zcl, size_t zcl_len);
 
@@ -691,6 +693,7 @@ static void rpc_task_rows() {
            g_done.size() == 1 && g_done[0].ok && g_done[0].key == "switch_type_sw1" && g_done[0].kind == ZHAC_VAL_STR &&
                g_done[0].text == "momentary" && g_done[0].ieee == kPlug);
     expect("  the answers reached the wake queue's side too", g_wake_rsps == rsps0 + 2);
+    expect("  no settle pause after an RPC the device took", g_settles == 0);
     g_rpc.pop(j);
     expect("  the next job is the next key", std::string(j.key) == "switch_type_sw2");
 
@@ -701,13 +704,15 @@ static void rpc_task_rows() {
     expect("a frame the device refuses: done, not ok; nothing after it",
            g_done.size() == 2 && !g_done[1].ok && g_rpc_frames.size() == 2);
     expect("  logged as a setting the device did not take", g_log.find("did not take the setting") != std::string::npos);
+    expect("  then a settle pause before the next RPC (a late chunk lands before it, m-f)", g_settles == 1);
 
     g_rpc_frames.clear();
     g_device = Device::Silent;
     g_rpc.pop(j);
     rpc_run(j);
     expect("a device that never answers: done, not ok, after the first frame's wait",
-           g_done.size() == 3 && !g_done[2].ok && g_rpc_frames.size() == 1 && g_done[2].key == "power_on_behavior_l1");
+           g_done.size() == 3 && !g_done[2].ok && g_rpc_frames.size() == 1 && g_done[2].key == "power_on_behavior_l1" &&
+               g_settles == 2);
     g_device = Device::Answers;
 
     // m-b: only a global Write Attributes Response answers (a read response with the same TSN does not).

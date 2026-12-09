@@ -45,6 +45,17 @@ int main() {
     assert(g.wait(0x26, 1000));
     radio.join();
 
+    // Fix round 4 (m-f): a frame waits 5 s for its answer by default, so an answer the stack delivers after its own
+    // APS retries (here 2.5 s) still counts.
+    g.arm(kShelly, 0xFC01);
+    std::thread late([&] {
+        std::this_thread::sleep_for(milliseconds(2500));
+        g.answered(kShelly, 0xFC01, 0x27, true);
+    });
+    assert(g.wait(0x27));
+    late.join();
+    static_assert(zhac_rpc::kAnswerMs == 5000 && zhac_rpc::kSettleMs > 0, "m-f");
+
     // ── The worker (fix round 3) ──
     auto job = [](zhac_rpc::Job& j, std::uint8_t tag, std::uint8_t frames) {
         j.ieee = kShelly;

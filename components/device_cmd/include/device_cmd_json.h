@@ -36,5 +36,8 @@ bool device_cmd_value_from_json(JsonVariantConst v, DevCmdValue* out, DevCmdText
 // (z2m: an option of the message, never a device key) and is left to the caller; any other value converts as
 // device_cmd_value_from_json (an object or array as its JSON text). Refused whole, nothing sent: not an object, no
 // key, more than DEVCMD_MAX_KEYS keys (DEVCMD_BAD_ARGS), or a value that does not convert (DEVCMD_BAD_VALUE).
-// Returns what device_cmd_set_many returns: DEVCMD_OK, else the first other result.
-DevCmdResult device_cmd_set_json(uint64_t ieee, JsonVariantConst values, int32_t transition_ds);
+// Returns what device_cmd_set_many returns. `queued` (cap bytes, may be NULL): for an answer that is neither OK nor
+// QUEUED, the keys that were queued all the same and will still apply ("a, b"; W6-B fix round 4, m-g: a message whose
+// later RPC key found the queue full), else "".
+DevCmdResult device_cmd_set_json(uint64_t ieee, JsonVariantConst values, int32_t transition_ds,
+                                 char* queued = nullptr, size_t cap = 0);

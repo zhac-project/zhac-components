@@ -591,7 +591,7 @@ static uint8_t execute_rule(const ParsedRule& rule, const char* event_val,
                                   : decimal ? device_cmd_float(num)
                                             : device_cmd_int((int32_t)whole);
             const DevCmdResult r = device_cmd_set_attr(snap.ieee_addr, 0, a.arg1, &val);
-            if (r != DEVCMD_OK) {
+            if (!device_cmd_accepted(r)) {
                 ESP_LOGW(TAG, "zigbee.set: %s for '%s' key='%s'",
                          device_cmd_result_str(r), a.arg0, a.arg1);
                 fail();
@@ -652,7 +652,7 @@ static uint8_t execute_rule(const ParsedRule& rule, const char* event_val,
             const DevCmdValue val = is_bool ? device_cmd_bool(cur_int == 0)
                                             : device_cmd_int(cur_int ? 0 : 1);
             const DevCmdResult r = device_cmd_set_attr(snap.ieee_addr, 0, a.arg1, &val);
-            if (r != DEVCMD_OK) {
+            if (!device_cmd_accepted(r)) {
                 ESP_LOGW(TAG, "zigbee.toggle: %s for '%s' key='%s'",
                          device_cmd_result_str(r), a.arg0, a.arg1);
                 fail();

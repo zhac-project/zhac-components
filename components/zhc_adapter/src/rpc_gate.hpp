@@ -6,7 +6,7 @@
 // A converter that writes with its own APS profile (Shelly Gen4 RPC: txCtl, then up to three JSON chunks on 0xFC01,
 // profile 0xC001) sends one message in several frames. z2m awaits each write's Write Attributes Response and keeps
 // one RPC per device in flight (shelly.ts shellyRpcLock); a lost or reordered chunk corrupts the JSON the device
-// assembles. Waiting for those answers takes up to 2 s per frame, so it never happens on the caller's task (the web
+// assembles. Waiting for those answers takes up to 5 s per frame, so it never happens on the caller's task (the web
 // server, MQTT, the event bus pump, rule_cron, Lua under its watchdog; fix round 3, C-1 / I-1): tz_send encodes the
 // key's frames and the caller queues them as one Job (Worker::push, returns at once; false when the queue is full);
 // the adapter's RPC task takes the jobs in order and runs one at a time (run): arm the gate, send a frame, wait for
@@ -24,7 +24,12 @@
 
 namespace zhac_rpc {
 
-constexpr std::uint32_t kAnswerMs   = 2000;   // herdsman's write waits far longer; a mains Shelly answers in ms
+// Per frame. A mains Shelly answers in ms; the wait no longer blocks a caller, so it also covers the stack's own APS
+// retries of a lost frame (herdsman waits ~10 s; W6-B fix round 4, m-f).
+constexpr std::uint32_t kAnswerMs   = 5000;
+// After an RPC that failed, before the next: a chunk the stack still retries lands before the next RPC's txCtl, not
+// inside it (m-f).
+constexpr std::uint32_t kSettleMs   = 2000;
 constexpr std::size_t   kFrames     = 4;      // frames of one key at most (zhc::kTzMaxFrames)
 constexpr std::size_t   kFrameBytes = 82;     // one unfragmented APS frame (zhac_tz::kFrameMax)
 constexpr std::size_t   kKeyMax     = 48;     // ATTR_KEY_MAX

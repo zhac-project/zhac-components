@@ -2717,7 +2717,7 @@ zhc::Value value_of(const zhac_set_item_t& it) {
 
 // ── RPC task ─────────────────────────────────────────────────────────
 // A converter with its own APS profile (Shelly Gen4 RPC: txCtl, then the JSON in chunks) needs each frame answered
-// before the next, up to 2 s each: tz_send encodes the key's frames, rpc_push queues them and the caller goes on;
+// before the next, up to 5 s each (zhac_rpc::kAnswerMs): tz_send encodes the key's frames, rpc_push queues them and the caller goes on;
 // one task sends them, one RPC at a time (src/rpc_gate.hpp; W6-B fix round 3, C-1 / I-1: the web server, MQTT, the
 // event bus pump, rule_cron and Lua under its watchdog never wait for a device). The queue (4 jobs of ~470 B) and the
 // job being sent sit in PSRAM where there is some.
@@ -2758,9 +2758,15 @@ zhac_tz::Status rpc_push(uint64_t ieee, uint16_t nwk, const zhac_set_item_t& it,
     return zhac_tz::Status::Queued;
 }
 
+// After a failed RPC: zhac_rpc::kSettleMs before the next one (W6-B fix round 4, m-f).
+void rpc_settle() {
+    vTaskDelay(pdMS_TO_TICKS(zhac_rpc::kSettleMs));
+}
+
 // One RPC off the queue, on the RPC task: its frames in order, each answered with success before the next
 // (zhac_rpc::run); then the RPC-done hook, which mirrors the key's state only when the device took every frame.
-// Nothing is resent: a frame refused or not answered within 2 s ends the RPC, and the setting is left as it was.
+// Nothing is resent: a frame refused or not answered within zhac_rpc::kAnswerMs ends the RPC, the setting is left as
+// it was, and the task settles before the next RPC.
 void rpc_run(const zhac_rpc::Job& j) {
     const std::uint8_t went = zhac_rpc::run(j, [](const zhac_rpc::Job& job, std::uint8_t k) -> std::uint8_t {
         return g_af_send ? g_af_send(job.nwk, job.frames.ep, job.frames.cluster, job.frames.bytes[k], job.frames.len[k],
@@ -2776,16 +2782,18 @@ void rpc_run(const zhac_rpc::Job& j) {
                       "refused or not answered", id, j.key, static_cast<unsigned>(went + 1),
                  static_cast<unsigned>(j.frames.n), static_cast<unsigned>(j.frames.cluster));
     }
-    if (!g_rpc_done) return;
-    zhac_set_item_t it{};
-    it.key = j.key;
-    it.kind = j.kind;
-    it.b = j.b;
-    it.u = j.u;
-    it.i = j.i;
-    it.f = j.f;
-    it.s = j.kind == ZHAC_VAL_STR ? j.text : nullptr;
-    g_rpc_done(j.ieee, &it, ok);
+    if (g_rpc_done) {
+        zhac_set_item_t it{};
+        it.key = j.key;
+        it.kind = j.kind;
+        it.b = j.b;
+        it.u = j.u;
+        it.i = j.i;
+        it.f = j.f;
+        it.s = j.kind == ZHAC_VAL_STR ? j.text : nullptr;
+        g_rpc_done(j.ieee, &it, ok);
+    }
+    if (!ok) rpc_settle();
 }
 
 void rpc_task(void*) {

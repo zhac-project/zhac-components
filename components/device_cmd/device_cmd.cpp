@@ -32,6 +32,7 @@ const char* device_cmd_result_str(DevCmdResult r) {
         case DEVCMD_NOT_KEPT:     return "the hub could not keep the value (device table full)";
         case DEVCMD_NO_MEMORY:    return "the hub is out of memory";
         case DEVCMD_BUSY:         return "the hub is busy sending other device settings: try again in a few seconds";
+        case DEVCMD_QUEUED:       return "sent; shown once the device confirms";
     }
     return "failed";
 }
@@ -394,9 +395,10 @@ DevCmdResult device_cmd_set_many(uint64_t ieee, uint8_t ep, const DevCmdKeyValue
                         res[i] = DEVCMD_NO_MEMORY;
                         break;
                     // An RPC (Shelly Gen4 settings) waits for the adapter's RPC task, which mirrors it only once the
-                    // device took it (rpc_done): accepted now, the caller never waits for the device (W6-B fix round 3).
+                    // device took it (rpc_done): accepted now, not done; the caller never waits for the device (W6-B
+                    // fix rounds 3 and 4).
                     case ZHAC_SET_QUEUED:
-                        res[i] = DEVCMD_OK;
+                        res[i] = DEVCMD_QUEUED;
                         break;
                     case ZHAC_SET_BUSY:
                         res[i] = DEVCMD_BUSY;
@@ -409,9 +411,11 @@ DevCmdResult device_cmd_set_many(uint64_t ieee, uint8_t ep, const DevCmdKeyValue
         }
     }
     DevCmdResult first = DEVCMD_OK;
+    bool queued = false;
     for (size_t i = 0; i < n; ++i) {
         if (results) results[i] = res[i];
-        if (first == DEVCMD_OK) first = res[i];
+        queued = queued || res[i] == DEVCMD_QUEUED;
+        if (first == DEVCMD_OK && !device_cmd_accepted(res[i])) first = res[i];
     }
-    return first;
+    return first == DEVCMD_OK && queued ? DEVCMD_QUEUED : first;
 }

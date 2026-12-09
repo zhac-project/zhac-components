@@ -176,11 +176,12 @@ static int l_zhac_sleep(lua_State* L) {
     return lua_yield(L, 0);
 }
 
-// ── zhac.set_attr(ieee_hex, key, value) → bool [, reason when false] ──
+// ── zhac.set_attr(ieee_hex, key, value) → true | "queued" | false [, reason when false] ──
 // ── zhac.set_attr(ieee_hex, {key = value, ...}) → the same, for one message of several keys ──
 // bool / integer / decimal / string, through device_cmd. The table form is ONE message (device_cmd_set_many): a
 // converter that takes two keys together (Hue gradient + gradient_style) gets both; false and the first reason
-// when any key failed.
+// when any key failed. "queued" (truthy, so `if zhac.set_attr(...)` still holds): a Shelly RPC setting the hub sends
+// in the background; its state changes once the device confirms (W6-B fix round 4).
 static int l_zhac_set_attr(lua_State* L) {
     const char* ieee_s = luaL_checkstring(L, 1);
     const bool table = lua_istable(L, 2);
@@ -207,8 +208,12 @@ static int l_zhac_set_attr(lua_State* L) {
     }
     const DevCmdResult r = device_cmd_set_many(ieee, 0, kv, static_cast<size_t>(n), -1, nullptr);
     if (r == DEVCMD_NOT_FOUND) ESP_LOGW(TAG, "set_attr: device 0x%016" PRIx64 " not in pool", ieee);
-    else if (r != DEVCMD_OK) ESP_LOGW(TAG, "set_attr: 0x%016" PRIx64 " %s: %s", ieee, table ? "(message)" : key,
-                                      device_cmd_result_str(r));
+    else if (!device_cmd_accepted(r)) ESP_LOGW(TAG, "set_attr: 0x%016" PRIx64 " %s: %s", ieee, table ? "(message)" : key,
+                                               device_cmd_result_str(r));
+    if (r == DEVCMD_QUEUED) {
+        lua_pushliteral(L, "queued");
+        return 1;
+    }
     lua_pushboolean(L, r == DEVCMD_OK);
     if (r == DEVCMD_OK) return 1;
     lua_pushstring(L, device_cmd_result_str(r));   // false, and why (C10 fix round 2)

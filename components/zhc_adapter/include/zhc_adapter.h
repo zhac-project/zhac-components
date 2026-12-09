@@ -540,7 +540,7 @@ void zhac_adapter_send_message(uint64_t ieee,
                                zhac_set_outcome_t* out);
 
 // A queued RPC key (ZHAC_SET_QUEUED) is done, on the adapter's RPC task: `ok` when the device answered every frame
-// with success (then its state may be mirrored), false when it refused one or said nothing within 2 s (nothing to
+// with success (then its state may be mirrored), false when it refused one or said nothing within 5 s (nothing to
 // mirror; the adapter has logged it). `item` (key, value) is the caller's, valid for the call. One hook (device_cmd).
 typedef void (*zhac_rpc_done_fn_t)(uint64_t ieee, const zhac_set_item_t* item, bool ok);
 void zhac_adapter_register_rpc_done(zhac_rpc_done_fn_t fn);
