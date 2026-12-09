@@ -120,7 +120,6 @@ bool older(std::uint32_t a, std::uint32_t b) { return b - a < 0x80000000u && a !
 }  // namespace
 
 bool HeldQueue::put(const Held& h, bool* pushed_out, Held* evicted) {
-    (void)evicted;
     if (pushed_out) *pushed_out = false;
     if (!fits(h.qkey, kQueueKeyMax) || !fits(h.key, kKeyMax) || std::strlen(h.text) > kTextMax) return false;
     Held* slot = nullptr;
@@ -137,6 +136,7 @@ bool HeldQueue::put(const Held& h, bool* pushed_out, Held* evicted) {
             for (auto& e : slots_)
                 if (older(e.seq, slot->seq)) slot = &e;
             if (pushed_out) *pushed_out = true;
+            if (evicted) *evicted = *slot;
         }
         seq = ++seq_;
     }
@@ -147,7 +147,12 @@ bool HeldQueue::put(const Held& h, bool* pushed_out, Held* evicted) {
     return true;
 }
 
-std::size_t HeldQueue::drop(std::uint64_t) { return 0; }
+std::size_t HeldQueue::drop(std::uint64_t ieee) {
+    std::size_t n = 0;
+    for (auto& e : slots_)
+        if (e.used && e.ieee == ieee) { e = Held{}; ++n; }
+    return n;
+}
 
 std::size_t HeldQueue::flush(std::uint64_t ieee, std::uint16_t nwk) {
     std::size_t n = 0;

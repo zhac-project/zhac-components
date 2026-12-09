@@ -9,6 +9,14 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 ### Changed
 
+- **`zhc_adapter`: binds to another hub endpoint, held settings of removed devices** (W6-H4 fix 1).
+  - `zhac_adapter_register_configure_bind_to`: the transport for a definition's `bind_dst_endpoint` (Schneider
+    EER53000 binds to the hub's endpoint 11).
+  - A device removed (`zhac_adapter_fallback_clear`) takes its settings waiting for a report with it; a full queue
+    (16) logs whose setting it dropped.
+  - TaskZhcWake has 8 KB of stack (was 6 KB, ~1 KB estimated left on the deepest send path); each held setting's
+    sent line logs the stack never used.
+
 - **`zhc_adapter` builds with `-Os`** (W6-S): the device library (~6000 definitions and their converters) is the
   largest part of the hub image and the P4 app no longer fit its 0x600000 OTA slot. Only this component changes;
   the rest of the firmware keeps `CONFIG_COMPILER_OPTIMIZATION_PERF`. P4 image 6,995,104 -> 6,836,416 B.

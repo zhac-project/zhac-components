@@ -128,7 +128,7 @@ add_executable(vzm36_route_host_test
 # The shared tables (W6-S) hold every definition's tables; keep only the ones this definition uses, as the firmware
 # link does.
 set_source_files_properties(${EZHC_ROOT}/definitions/_shared_tables/tables.cpp
-    TARGET_DIRECTORY vzm36_route_host_test PROPERTIES COMPILE_OPTIONS "-fdata-sections")
+    TARGET_DIRECTORY vzm36_route_host_test PROPERTIES COMPILE_OPTIONS "-fdata-sections;-Wno-missing-field-initializers")
 target_link_options(vzm36_route_host_test PRIVATE -Wl,--gc-sections)
 target_include_directories(vzm36_route_host_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../src

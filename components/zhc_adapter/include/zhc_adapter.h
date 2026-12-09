@@ -316,6 +316,11 @@ typedef bool (*zhac_configure_report_fn_t)(uint64_t ieee,
 
 void zhac_adapter_register_configure(zhac_configure_bind_fn_t   bind,
                                        zhac_configure_report_fn_t report);
+// A bind to the hub's endpoint `dst_endpoint` instead of its default one: a definition's bind_dst_endpoint (Schneider
+// EER53000: 11, as z2m). Without it such a definition binds through the hook above (W6-H4 fix 1).
+typedef bool (*zhac_configure_bind_to_fn_t)(uint64_t ieee, uint8_t endpoint, uint16_t cluster_id,
+                                              uint8_t dst_endpoint);
+void zhac_adapter_register_configure_bind_to(zhac_configure_bind_to_fn_t bind_to);
 
 // The endpoints of node `ieee` whose simple descriptor lists `cluster_id` as
 // an input (server) cluster, in descriptor order, into out[0..cap); returns

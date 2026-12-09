@@ -941,6 +941,7 @@ void meter_forget(uint64_t ieee);
 void ping_heard(uint64_t ieee);
 
 zhac_configure_bind_fn_t   g_cfg_bind   = nullptr;
+zhac_configure_bind_to_fn_t g_cfg_bind_to = nullptr;
 zhac_configure_report_fn_t g_cfg_report = nullptr;
 zhac_configure_cmd_fn_t    g_cfg_cmd    = nullptr;
 zhac_configure_read_fn_t   g_cfg_read   = nullptr;
@@ -1001,6 +1002,12 @@ template <class Send> bool on_row_endpoints(std::uint64_t ieee, std::uint8_t ep,
     bool ok = true;
     for (int i = 0; i < n && i < static_cast<int>(sizeof(eps)); ++i) ok = send(eps[i]) && ok;
     return ok;
+}
+
+bool configure_bind_to_bridge(std::uint16_t idx, std::uint8_t ep, std::uint16_t cluster, std::uint8_t dst) {
+    const auto a = bridge_addr_for(idx);
+    return g_cfg_bind_to && a.ok &&
+           on_row_endpoints(a.ieee, ep, cluster, [&](std::uint8_t e) { return g_cfg_bind_to(a.ieee, e, cluster, dst); });
 }
 
 bool configure_bind_bridge(std::uint16_t idx, std::uint8_t ep,
@@ -1136,6 +1143,7 @@ void hub_ctx(zhc::RuntimeContext& ctx, std::uint16_t idx, std::uint16_t nwk) {
 void configure_ctx(zhc::RuntimeContext& ctx, std::uint16_t idx, std::uint16_t nwk) {
     hub_ctx(ctx, idx, nwk);
     ctx.configure_bind   = g_cfg_bind   ? &configure_bind_bridge   : nullptr;
+    ctx.configure_bind_to = g_cfg_bind_to ? &configure_bind_to_bridge : nullptr;
     ctx.configure_report = g_cfg_report ? &configure_report_bridge : nullptr;
     ctx.configure_cmd    = g_cfg_cmd    ? &configure_cmd_bridge    : nullptr;
     ctx.configure_read   = g_cfg_read   ? &configure_read_bridge   : nullptr;
@@ -1379,6 +1387,10 @@ extern "C" void zhac_adapter_register_configure(
     g_cfg_report = report_fn;
 }
 
+extern "C" void zhac_adapter_register_configure_bind_to(zhac_configure_bind_to_fn_t bind_to) {
+    g_cfg_bind_to = bind_to;
+}
+
 extern "C" void zhac_adapter_register_configure_ex(
         zhac_configure_cmd_fn_t   cmd_fn,
         zhac_configure_read_fn_t  read_fn,
@@ -1534,7 +1546,10 @@ extern "C" void zhac_adapter_register_endpoint(uint64_t ieee,
     clear_cached_defs_for(ieee);
 }
 
+namespace { void held_forget(std::uint64_t ieee); }   // with the wake queue below
+
 extern "C" void zhac_adapter_fallback_clear(uint64_t ieee) {
+    held_forget(ieee);   // its settings waiting for a report (W6-H4 review M2)
     zhc_fallback::clear(ieee);
     clear_cached_defs_for(ieee);
     meter_forget(ieee);
@@ -2074,6 +2089,7 @@ static bool decode_frame(uint64_t ieee,
     // portMAX_DELAY across multi-second configure Wait steps (the stall +
     // deadlock this fix targets).
     ctx.configure_bind   = g_cfg_bind   ? &configure_bind_bridge   : nullptr;
+    ctx.configure_bind_to = g_cfg_bind_to ? &configure_bind_to_bridge : nullptr;
     ctx.configure_report = g_cfg_report ? &configure_report_bridge : nullptr;
     ctx.configure_cmd    = g_cfg_cmd    ? &configure_cmd_bridge    : nullptr;
     ctx.configure_read   = g_cfg_read   ? &configure_read_bridge   : nullptr;
@@ -2220,6 +2236,23 @@ EXT_RAM_BSS_ATTR zhac_wake::HeldQueue  g_held;
 EXT_RAM_BSS_ATTR zhac_wake::LaterQueue g_later;
 SemaphoreHandle_t g_wake_mtx  = nullptr;
 TaskHandle_t      g_wake_task = nullptr;
+// The wake task runs the deepest send path (held settings, resends, frames after a pause): send_items -> dispatch ->
+// the radio hook. -fstack-usage (P4, -Os) adds up to ~3.5 KB of frames before the radio library and the log line;
+// with those the 6 KB it had left ~1 KB, so it has 8 KB (PSRAM where the board allows; W6-H4 review M1). The sent
+// line of each held setting logs what was never used.
+constexpr std::uint32_t kWakeStack = 8 * 1024;
+
+// A removed device's settings waiting for its report go with it (W6-H4 review M2).
+void held_forget(std::uint64_t ieee) {
+    if (!g_wake_mtx) return;
+    std::size_t n = 0;
+    if (xSemaphoreTake(g_wake_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+        n = g_held.drop(ieee);
+        xSemaphoreGive(g_wake_mtx);
+    }
+    if (n) ESP_LOGI(TAG, "[queue] 0x%016llx removed: %u waiting settings dropped", static_cast<unsigned long long>(ieee),
+                    static_cast<unsigned>(n));
+}
 
 std::uint32_t wake_now_ms() {
     return static_cast<std::uint32_t>(esp_timer_get_time() / 1000);
@@ -2282,11 +2315,15 @@ bool held_put(uint64_t ieee, const char* qkey, const char* key, uint8_t ep, cons
         default: return false;
     }
     bool kept = false, pushed_out = false;
+    static zhac_wake::Held gone;   // under g_wake_mtx; static: ~190 B off the caller's stack
     if (xSemaphoreTake(g_wake_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
-        kept = g_held.put(h, &pushed_out);
+        kept = g_held.put(h, &pushed_out, &gone);
+        if (pushed_out)
+            ESP_LOGW(TAG, "[queue] %u settings wait already -- dropped 0x%016llx %s (%s) to keep 0x%016llx %s",
+                     unsigned(zhac_wake::kHeldSlots), static_cast<unsigned long long>(gone.ieee), gone.qkey, gone.key,
+                     static_cast<unsigned long long>(h.ieee), h.qkey);
         xSemaphoreGive(g_wake_mtx);
     }
-    if (pushed_out) ESP_LOGW(TAG, "[queue] %u settings wait already -- the oldest dropped", unsigned(zhac_wake::kHeldSlots));
     return kept;
 }
 
@@ -3061,8 +3098,10 @@ void held_drain() {
         it.s = h.kind == ZHAC_VAL_STR ? h.text : nullptr;
         zhac_set_outcome_t o{};
         send_items(h.ieee, def, nullptr, nullptr, h.nwk, h.ep, &it, 1, ZHAC_TRANSITION_UNSET, &o, true);
-        ESP_LOGI(TAG, "[queue] 0x%016llx %s: sent on its report%s", id, h.key,
-                 o.status == ZHAC_SET_SENT ? "" : " -- nothing went");
+        // The deepest path the wake task runs: send_items -> dispatch -> the radio (W6-H4 review M1).
+        ESP_LOGI(TAG, "[queue] 0x%016llx %s: sent on its report%s; TaskZhcWake stack: %u B never used", id, h.key,
+                 o.status == ZHAC_SET_SENT ? "" : " -- nothing went",
+                 static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr) * sizeof(StackType_t)));
     }
 }
 }  // namespace
@@ -3123,7 +3162,7 @@ void ensure_worker() {
     if (!g_wake_mtx)  g_wake_mtx  = xSemaphoreCreateMutex();
     if (!g_meter_mtx) g_meter_mtx = xSemaphoreCreateMutex();
     if (g_wake_mtx && g_meter_mtx && !g_wake_task &&
-        zhac_task_create(wake_task, "TaskZhcWake", 6 * 1024, nullptr, 3, &g_wake_task) != pdPASS) {
+        zhac_task_create(wake_task, "TaskZhcWake", kWakeStack, nullptr, 3, &g_wake_task) != pdPASS) {
         g_wake_task = nullptr;
         ESP_LOGE(TAG, "[wake] task create failed -- sleeping-device holds and meter polls are off");
     }
