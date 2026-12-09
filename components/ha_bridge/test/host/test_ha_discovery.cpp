@@ -623,6 +623,8 @@ static void test_retain() {
     CHECK(ha::state_retained("temperature"));
     CHECK(!ha::state_retained("action"));
     CHECK(!ha::state_retained("action_code"));
+    CHECK(!ha::state_retained("action_1") && !ha::state_retained("action_angle"));   // z2m: action_.* never cached
+    CHECK(ha::state_retained("actionable") && ha::state_retained("click"));
     // Older firmware did retain the code, and a later publish without retain
     // does not remove it: ha_bridge clears the topic of a device that has one.
     CHECK(ha::names_secret(R"([{"type":"text","name":"action_code","property":"action_code","access":1}])"));

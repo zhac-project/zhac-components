@@ -558,9 +558,11 @@ void publish_attrs(uint64_t ieee, const char* attrs_json) {
     for (JsonPairConst kv : doc.as<JsonObjectConst>()) {
         const char* key = kv.key().c_str();
         if (!key || key[0] == '_') continue;          // internal keys
-        // An event cleared after it (notificationComplete): the broker holds the "" that followed it; the kept value
-        // again would be a completion that never happened (SLS W6-B fix round 1, I-1).
-        if (ha::state_cleared_after(key)) continue;
+        // An event (zcl_attr_key_is_momentary: a press, notificationComplete, ...) is never sent again: the kept value
+        // would be a press or a completion that never happened, and Home Assistant device triggers and automations
+        // would fire (MQTT reconnect, rejoin, rename, discovery on). z2m never caches an action either; the broker
+        // already holds notificationComplete's "" (SLS W6-B fix round 1, I-1 and its re-grade).
+        if (zcl_attr_key_is_momentary(key)) continue;
         char small[kValueJsonCap];   // a long text (C10) in PSRAM, sized to it
         const size_t cap = measureJson(kv.value()) + 1;
         char* val = cap <= sizeof(small) ? small : static_cast<char*>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM));

@@ -974,7 +974,7 @@ bool command_value_json(const char* payload, size_t len, char* out, size_t cap) 
 }
 
 bool state_retained(const char* key) {
-    return key && strcmp(key, "action") != 0 && !zcl_attr_key_is_secret(key);
+    return key && !zcl_attr_key_is_action(key) && !zcl_attr_key_is_secret(key);
 }
 
 bool state_cleared_after(const char* key) {

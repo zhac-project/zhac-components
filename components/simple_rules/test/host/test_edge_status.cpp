@@ -229,6 +229,12 @@ int main() {
     report_str(kCube, "notificationComplete", "ALL_LEDS");
     report_str(kCube, "notificationComplete", "ALL_LEDS");
     CHECK(fires("led_done") == 2, "momentary: the same notificationComplete twice fires twice");
+    // SLS W6-B fix round 1: z2m never keeps action or action_<x> as state (state.ts CACHE_IGNORE_PROPERTIES): a
+    // multi-gang remote's action_1 press repeated fires twice, as `action` does.
+    add("gang1", "ON cube#action_1=\"single\" DO script.run gang1 ENDON");
+    report_str(kCube, "action_1", "single");
+    report_str(kCube, "action_1", "single");
+    CHECK(fires("gang1") == 2, "momentary: the same action_1 twice fires twice");
 
     // ── 6. A reload, a rename, an edit never fire a rule ──────────────────
     // The shadow holds door contact=1 and door2 contact=1 (report() cached them).

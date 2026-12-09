@@ -112,6 +112,12 @@ int main() {
     // notificationComplete: the broker holds the "" that followed it, and the value again would be a new HA event.
     run("{\"notificationComplete\":\"ALL_LEDS\",\"battery\":80}", -1);
     expect("a republish leaves out notificationComplete", g_pub.size() == 1 && g_pub[0].first == "battery");
+    // Re-grade by effect: the same for every momentary key (zcl_attr_key_is_momentary): a republish replaying the last
+    // `action` fired Home Assistant device triggers / automations without a press. z2m never caches an action.
+    run("{\"action\":\"single\",\"action_1\":\"double\",\"click\":\"hold\",\"event\":\"x\",\"scene\":3,"
+        "\"temperature\":21.5}", -1);
+    expect("a republish sends no momentary key (action, action_1, click, event, scene)",
+           g_pub.size() == 1 && g_pub[0].first == "temperature");
 
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail ? 1 : 0;

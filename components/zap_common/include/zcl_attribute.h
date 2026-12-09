@@ -99,6 +99,23 @@ inline bool zcl_attr_key_is_secret(const char* key) {
     return false;
 }
 
+// A press: `action`, or `action_<x>` (a gang's action_1, action_angle, ...). z2m never keeps one in a device's state
+// (state.ts CACHE_IGNORE_PROPERTIES: "action", "action_.*"), so it never sends one again: published once, not retained.
+inline bool zcl_attr_key_is_action(const char* key) {
+    return key && std::strncmp(key, "action", 6) == 0 && (key[6] == '\0' || key[6] == '_');
+}
+
+// Keys that are events, not state, in one list for every consumer (SLS W6-B fix round 1): a press (above), the
+// legacy click / event / scene, and Inovelli's notificationComplete (z2m publishes "" right after it). Every report
+// counts (simple_rules), and a republish of the device's kept values never sends the last one again (ha_bridge).
+inline bool zcl_attr_key_is_momentary(const char* key) {
+    if (zcl_attr_key_is_action(key)) return true;
+    static constexpr const char* kMomentary[] = {"click", "event", "scene", "notificationComplete"};
+    for (const char* k : kMomentary)
+        if (key && std::strcmp(key, k) == 0) return true;
+    return false;
+}
+
 // The device timers' read keys on_at / off_at and on_at_<gang> / off_at_<gang>: the hub's own news, not the
 // device's (no heard-from), and never persisted (the deadline lives in the timer store).
 inline bool zcl_attr_key_is_timer_read(const char* key) {
