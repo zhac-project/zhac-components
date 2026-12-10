@@ -7,6 +7,8 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 ## [Unreleased]
 
+## [v2026121002] - 2026-12-10
+
 ### Added
 - **lua_engine: scripts come along to the 7 MB-slot flash layout** (`src/lua_script_migrate.cpp`; zhac-wired-core
   `partitions.csv` 2026-12). The new table keeps scripts at 0xF50000; the old one kept them at 0xC20000, which is
