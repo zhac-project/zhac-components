@@ -7,6 +7,16 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 ## [Unreleased]
 
+### Added
+- **lua_engine: scripts come along to the 7 MB-slot flash layout** (`src/lua_script_migrate.cpp`; zhac-wired-core
+  `partitions.csv` 2026-12). The new table keeps scripts at 0xF50000; the old one kept them at 0xC20000, which is
+  now inside ota_1 and still holds them after a browser-flasher reinstall. On the first boot of the new table (the
+  partition found erased and formatted), the old SPIFFS is mounted read-only through the SPIFFS core and every
+  `*.lua` is copied over (not the `.bak` copies). Skipped on the old table, when the app runs from ota_1, and when
+  the region holds no SPIFFS (a fresh install).
+
+## [v2026121001] - 2026-12-10
+
 The hub side of the Zigbee2MQTT parity release (embedded-zhc follows zigbee-herdsman-converters v26.139.0).
 Everything applies to both boards (ESP32-S31 and ESP32-P4 + C6) unless a line says otherwise. The summary
 comes first; the detail follows under Added / Changed / Fixed / Security.

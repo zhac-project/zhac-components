@@ -26,6 +26,9 @@
 #include "esp_spiffs.h"
 
 #include "lua_engine_scripts.h"
+#ifdef ESP_PLATFORM
+#include "lua_script_migrate.h"
+#endif
 
 static const char* TAG             = "lua_script";
 #ifndef LUA_SCRIPT_BASE_PATH
@@ -147,10 +150,12 @@ bool ensure_mounted() {
         .format_if_mount_failed = false,
     };
     esp_err_t e = esp_vfs_spiffs_register(&conf);
+    bool formatted = false;
     if (e != ESP_OK && e != ESP_ERR_INVALID_STATE && partition_blank()) {
         ESP_LOGI(TAG, "'%s' is empty -- formatting it", PARTITION_LABEL);
         conf.format_if_mount_failed = true;
         e = esp_vfs_spiffs_register(&conf);
+        formatted = e == ESP_OK;
     }
     if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
         ESP_LOGE(TAG, "mount '%s' failed: %s",
@@ -163,6 +168,13 @@ bool ensure_mounted() {
                  BASE_PATH, used, total);
     }
     recover_interrupted_saves();
+#ifdef ESP_PLATFORM
+    // A partition found erased is the first boot of a table: on the 7 MB-slot one, bring the scripts over
+    // from where the 6 MB-slot table kept them (lua_script_migrate.cpp).
+    if (formatted) lua_script_migrate_old(BASE_PATH);
+#else
+    (void)formatted;
+#endif
     mounted = true;
     return true;
 }
