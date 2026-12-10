@@ -12,8 +12,11 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
   `partitions.csv` 2026-12). The new table keeps scripts at 0xF50000; the old one kept them at 0xC20000, which is
   now inside ota_1 and still holds them after a browser-flasher reinstall. On the first boot of the new table (the
   partition found erased and formatted), the old SPIFFS is mounted read-only through the SPIFFS core and every
-  `*.lua` is copied over (not the `.bak` copies). Skipped on the old table, when the app runs from ota_1, and when
-  the region holds no SPIFFS (a fresh install).
+  `*.lua` is copied over (not the `.bak` copies). An NVS flag (`lua_mig/done`) marks the copy done once it went
+  through every file or found no file system there; a run cut off by a reset, or with a file that failed, runs
+  again next boot and copies only what is missing. A new partition that holds leftovers (no file system) is
+  formatted while the copy is pending. The first mount runs off the task watchdog (format + copy can take longer
+  than 10 s). Skipped on the old table and when the app runs from ota_1.
 
 ## [v2026121001] - 2026-12-10
 

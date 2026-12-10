@@ -9,8 +9,9 @@
 // update rewrites that slot. IDF will not register a partition overlapping
 // ota_1, and esp_spiffs mounts by label only, so the old file system is read
 // through the SPIFFS core on a read-only copy of ota_1's descriptor moved to
-// the old region. Runs right after the new partition was found erased and
-// formatted, i.e. on the first boot of the new table; nothing marks it done.
+// the old region. Runs at the first mount of every boot until it has gone
+// through the whole old file system (or found none there): an NVS flag marks
+// that, and a run after a cut-off one copies only what is still missing.
 
 #include "sdkconfig.h"
 
@@ -19,9 +20,12 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <sys/stat.h>
 #include <new>
 
 #include "esp_log.h"
+#include "esp_task_wdt.h"
+#include "nvs.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "spi_flash_mmap.h"     // SPI_FLASH_SEC_SIZE
@@ -37,6 +41,8 @@ static const char* TAG = "lua_script";
 static constexpr uint32_t kOldAddr = 0xC20000;   // scripts in partitions.csv before 2026-12
 static constexpr uint32_t kOldSize = 0x200000;
 static constexpr uint32_t kFds     = 2;
+static const char* kNvsNs  = "lua_mig";             // NVS flag: the copy went through
+static const char* kNvsKey = "done";
 
 namespace {
 
@@ -50,7 +56,39 @@ bool lua_name(const char* n, size_t len) {
     return true;
 }
 
-// The old file system, mounted read-only; nullptr when the region holds none.
+bool flag_set() {
+    nvs_handle_t h;
+    if (nvs_open(kNvsNs, NVS_READONLY, &h) != ESP_OK) return false;
+    uint8_t v = 0;
+    const bool set = nvs_get_u8(h, kNvsKey, &v) == ESP_OK && v == 1;
+    nvs_close(h);
+    return set;
+}
+
+void flag_write() {
+    nvs_handle_t h;
+    if (nvs_open(kNvsNs, NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_set_u8(h, kNvsKey, 1) != ESP_OK || nvs_commit(h) != ESP_OK)
+        ESP_LOGE(TAG, "could not note the script copy as done: it runs again next boot");
+    nvs_close(h);
+}
+
+const esp_partition_t* old_region_host() {   // ota_1 when it holds the old region, else nullptr
+    const esp_partition_t* now = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
+                                                          ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "scripts");
+    const esp_partition_t* ota1 = esp_partition_find_first(ESP_PARTITION_TYPE_APP,
+                                                           ESP_PARTITION_SUBTYPE_APP_OTA_1, nullptr);
+    // The old table itself, a table where the old region is not inside ota_1, or an app running from ota_1
+    // (then the region may hold its code): nothing to copy from.
+    if (!now || now->address == kOldAddr || !ota1 || ota1->address > kOldAddr ||
+        ota1->address + ota1->size < kOldAddr + kOldSize || esp_ota_get_running_partition() == ota1)
+        return nullptr;
+    return ota1;
+}
+
+enum class Mount { Ok, NoFs, NoMem };
+
+// The old file system, mounted read-only.
 struct OldFs {
     esp_partition_t part{};
     esp_spiffs_t efs{};
@@ -63,13 +101,14 @@ struct OldFs {
         if (efs.lock) vSemaphoreDelete(efs.lock);
     }
 
-    bool mount(const esp_partition_t& ota1) {
+    Mount mount(const esp_partition_t& ota1) {
         part = ota1;
         part.address = kOldAddr;
         part.size = kOldSize;
         part.type = ESP_PARTITION_TYPE_DATA;
         part.subtype = ESP_PARTITION_SUBTYPE_DATA_SPIFFS;
         part.readonly = true;              // esp_partition_write/erase refuse it
+        part.encrypted = false;            // a data SPIFFS is never encrypted, whatever ota_1 is
         efs.partition = &part;
         efs.lock = xSemaphoreCreateMutex();
         efs.cfg.hal_read_f = spiffs_api_read;
@@ -87,66 +126,82 @@ struct OldFs {
         work.reset(new (std::nothrow) uint8_t[2 * CONFIG_SPIFFS_PAGE_SIZE]());
         fds.reset(new (std::nothrow) uint8_t[efs.fds_sz]());
         if (efs.cache_sz) cache.reset(new (std::nothrow) uint8_t[efs.cache_sz]());
-        if (!efs.lock || !work || !fds || (efs.cache_sz && !cache)) return false;
+        if (!efs.lock || !work || !fds || (efs.cache_sz && !cache)) return Mount::NoMem;
         efs.fs = &fs;
         fs.user_data = &efs;
         mounted = SPIFFS_mount(&fs, &efs.cfg, work.get(), fds.get(), efs.fds_sz, cache.get(), efs.cache_sz,
                                nullptr) == SPIFFS_OK;
-        return mounted;
+        return mounted ? Mount::Ok : Mount::NoFs;
     }
 };
 
 }  // namespace
 
+bool lua_script_migrate_pending() {
+    return old_region_host() && !flag_set();
+}
+
 int lua_script_migrate_old(const char* dst_dir) {
-    const esp_partition_t* now = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
-                                                          ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "scripts");
-    const esp_partition_t* ota1 = esp_partition_find_first(ESP_PARTITION_TYPE_APP,
-                                                           ESP_PARTITION_SUBTYPE_APP_OTA_1, nullptr);
-    const esp_partition_t* running = esp_ota_get_running_partition();
-    // The old table itself, a table where the old region is not inside ota_1, or an app running from ota_1
-    // (then the region may hold its code): nothing to copy from.
-    if (!now || now->address == kOldAddr || !ota1 || ota1->address > kOldAddr ||
-        ota1->address + ota1->size < kOldAddr + kOldSize || running == ota1)
-        return -1;
+    const esp_partition_t* ota1 = old_region_host();
+    if (!ota1 || flag_set()) return -1;
 
     std::unique_ptr<OldFs> old(new (std::nothrow) OldFs);
-    if (!old) return -1;
-    if (!old->mount(*ota1)) {
-        ESP_LOGI(TAG, "no scripts of the earlier flash layout to copy");
-        return -1;
-    }
     std::unique_ptr<char[]> buf(new (std::nothrow) char[LUA_SCRIPT_SRC_MAX]);
-    if (!buf) return -1;
+    if (!old || !buf) return -1;                       // no memory now: next boot
+    switch (old->mount(*ota1)) {
+    case Mount::NoMem: return -1;
+    case Mount::NoFs:
+        ESP_LOGI(TAG, "no scripts of the earlier flash layout to copy");
+        flag_write();
+        return 0;
+    case Mount::Ok: break;
+    }
 
     spiffs_DIR d;
     if (!SPIFFS_opendir(&old->fs, "/", &d)) return -1;
-    int copied = 0;
+    int found = 0, copied = 0, failed = 0;
     struct spiffs_dirent e;
-    while (copied < LUA_SCRIPT_MAX && SPIFFS_readdir(&d, &e)) {
+    while (SPIFFS_readdir(&d, &e)) {
         const char* name = reinterpret_cast<const char*>(e.name);
         if (*name == '/') name++;                       // esp_spiffs keeps the path after the mount point
         const size_t len = std::strlen(name);
         if (e.type != SPIFFS_TYPE_FILE || !lua_name(name, len) || e.size > LUA_SCRIPT_SRC_MAX) continue;
-        const spiffs_file f = SPIFFS_open_by_dirent(&old->fs, &e, SPIFFS_RDONLY, 0);
-        if (f < 0) continue;
-        const s32_t n = SPIFFS_read(&old->fs, f, buf.get(), e.size);
-        SPIFFS_close(&old->fs, f);
-        if (n != static_cast<s32_t>(e.size)) continue;
+        found++;
         char path[96];
         std::snprintf(path, sizeof(path), "%s/%s", dst_dir, name);
+        struct stat st;
+        if (stat(path, &st) == 0) continue;            // copied by an earlier, cut-off run (or saved since)
+        s32_t n = 0;
+        if (e.size > 0) {
+            const spiffs_file f = SPIFFS_open_by_dirent(&old->fs, &e, SPIFFS_RDONLY, 0);
+            if (f < 0) { failed++; continue; }
+            n = SPIFFS_read(&old->fs, f, buf.get(), e.size);
+            SPIFFS_close(&old->fs, f);
+        }
+        if (n != static_cast<s32_t>(e.size)) { failed++; continue; }
         FILE* out = std::fopen(path, "wb");
-        if (!out) continue;
+        if (!out) { failed++; continue; }
         const bool ok = std::fwrite(buf.get(), 1, e.size, out) == e.size;
         if (std::fclose(out) != 0 || !ok) {
             std::remove(path);
+            failed++;
             continue;
         }
         copied++;
     }
     SPIFFS_closedir(&d);
-    ESP_LOGW(TAG, "copied %d script(s) from the earlier flash layout", copied);
+    ESP_LOGW(TAG, "scripts of the earlier flash layout: %d found, %d copied now, %d failed%s", found, copied,
+             failed, failed ? " (tried again next boot)" : "");
+    if (!failed) flag_write();
     return copied;
+}
+
+LuaWdtPause::LuaWdtPause() : resume_(esp_task_wdt_status(nullptr) == ESP_OK) {
+    if (resume_) esp_task_wdt_delete(nullptr);
+}
+
+LuaWdtPause::~LuaWdtPause() {
+    if (resume_) esp_task_wdt_add(nullptr);
 }
 
 #endif  // CONFIG_LUA_ENGINE_ENABLED

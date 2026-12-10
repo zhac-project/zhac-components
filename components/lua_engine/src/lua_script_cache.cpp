@@ -149,14 +149,26 @@ bool ensure_mounted() {
         .max_files              = 8,
         .format_if_mount_failed = false,
     };
+#ifdef ESP_PLATFORM
+    LuaWdtPause wdt;   // a format and the one-time script copy can outlast the task watchdog (lua_script_migrate.h)
+    const bool migrate = lua_script_migrate_pending();
+#endif
     esp_err_t e = esp_vfs_spiffs_register(&conf);
-    bool formatted = false;
     if (e != ESP_OK && e != ESP_ERR_INVALID_STATE && partition_blank()) {
         ESP_LOGI(TAG, "'%s' is empty -- formatting it", PARTITION_LABEL);
         conf.format_if_mount_failed = true;
         e = esp_vfs_spiffs_register(&conf);
-        formatted = e == ESP_OK;
     }
+#ifdef ESP_PLATFORM
+    else if (e == ESP_FAIL && migrate) {
+        // Moved to the 7 MB-slot table and the old scripts not copied yet: this region never held scripts
+        // of this table, whatever an earlier install left in it. Make it usable and bring them over.
+        ESP_LOGW(TAG, "'%s' holds no file system and the scripts of the earlier flash layout are not copied "
+                 "yet -- formatting it", PARTITION_LABEL);
+        conf.format_if_mount_failed = true;
+        e = esp_vfs_spiffs_register(&conf);
+    }
+#endif
     if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
         ESP_LOGE(TAG, "mount '%s' failed: %s",
                  PARTITION_LABEL, esp_err_to_name(e));
@@ -169,11 +181,7 @@ bool ensure_mounted() {
     }
     recover_interrupted_saves();
 #ifdef ESP_PLATFORM
-    // A partition found erased is the first boot of a table: on the 7 MB-slot one, bring the scripts over
-    // from where the 6 MB-slot table kept them (lua_script_migrate.cpp).
-    if (formatted) lua_script_migrate_old(BASE_PATH);
-#else
-    (void)formatted;
+    if (migrate) lua_script_migrate_old(BASE_PATH);   // until it went through once (NVS flag)
 #endif
     mounted = true;
     return true;

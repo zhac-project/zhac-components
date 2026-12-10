@@ -15,7 +15,7 @@ idf_component_register(
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "src"
     REQUIRES freertos esp_timer lua
-    PRIV_REQUIRES spiffs esp_partition app_update spi_flash event_bus metrics cron_parser
+    PRIV_REQUIRES spiffs esp_partition app_update spi_flash nvs_flash esp_system event_bus metrics cron_parser
                   zap_common zap_store zhc_adapter
                   device_cmd
                   device_shadow mqtt_gw tg_gw zigbee_mgr
