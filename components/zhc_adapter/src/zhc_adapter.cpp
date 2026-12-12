@@ -1354,6 +1354,14 @@ void attr_forget(std::uint64_t ieee) {
     if (g_attr_save) g_attr_save(ieee, nullptr, 0);
 }
 
+// One frame through the library's decoder, with what the matched definition lets it read: a manuSpecificTuya
+// commandDataRequest the DEVICE sends (0xEF00 cmd 0x00, direction client to server; the M9Pro panel's own
+// converter) is a Tuya DP frame only for a definition with `tuya_accepts_data_request`; for every other one
+// command 0x00 stays a plain ZCL command (Task 20 / z2m fzLocal.TS0601_smart_thermostat_command).
+bool decode_for_def(const zhc::PreparedDefinition& def, const zhc::InboundApsFrame& raw, zhc::DecodedMessage& msg) {
+    return zhc::decode_frame(raw, {}, msg, def.tuya_accepts_data_request);
+}
+
 // Where the Tuya MCU dataQuery goes at configure, 0 for none: the endpoint a
 // definition binds manuSpecificTuya on (endpoint 0 there means 1), else
 // endpoint 1 when z2m queries the device at configure (tuyaBase
@@ -1503,6 +1511,14 @@ extern "C" uint8_t zhac_adapter_power_source_override(const char* model_id,
     const zhc::PreparedDefinition* def =
         find_definition(model_id, manufacturer_name);
     return def ? def->power_source_override : 0;
+}
+
+extern "C" uint8_t zhac_adapter_power_source_when_unknown(const char* model_id,
+                                                          const char* manufacturer_name) {
+    if (!model_id || !model_id[0]) return 0;
+    const zhc::PreparedDefinition* def =
+        find_definition(model_id, manufacturer_name);
+    return def ? static_cast<uint8_t>(def->power_source_when_unknown) : 0;
 }
 
 extern "C" uint16_t zhac_adapter_occupancy_timeout_default(const char* model_id,
@@ -2046,7 +2062,7 @@ static bool decode_frame(uint64_t ieee,
     raw.data         = std::span<const std::uint8_t>(zcl, zcl_len);
 
     zhc::DecodedMessage msg{};
-    if (!zhc::decode_frame(raw, {}, msg)) {
+    if (!decode_for_def(*def, raw, msg)) {
         ESP_LOGW(TAG, "[zhc-lib] 0x%016llx decode_frame failed cluster=0x%04x",
                  static_cast<unsigned long long>(ieee), cluster_id);
         return false;

@@ -14,6 +14,7 @@
 #include "meter_poll.hpp"
 #include "zhc_adapter.h"
 #include "zhc/runtime/dispatch.hpp"
+#include "zhc/zcl/decoder.hpp"   // decode_for_def: the real decode_frame
 
 // Every log line the glue writes, formatted (the secret checks read it back).
 static std::string g_log;
@@ -98,6 +99,15 @@ static zhac_local_exposes_fn s_local_exposes = nullptr;
 static const zhc::PreparedDefinition* g_def  = nullptr;
 static const zhc::PreparedDefinition* g_supp = nullptr;
 static const zhc::PreparedDefinition* resolve_definition(uint64_t, const char*, const char*) { return g_def; }
+// The registry lookup behind zhac_adapter_power_source_override / _when_unknown: one TS011F plug (mains when unknown) and one
+// forced one, found by model id and manufacturer as the library's match would (the real fingerprints are pinned by embedded-zhc's t34).
+static zhc::PreparedDefinition g_ps_plug{}, g_ps_forced{};
+static const zhc::PreparedDefinition* find_definition(const char* model_id, const char* manu, int = -1) {
+    if (!model_id) return nullptr;
+    if (std::strcmp(model_id, "TS011F") == 0 && manu && std::strcmp(manu, "_TZ3000_okaz9tjs") == 0) return &g_ps_plug;
+    if (std::strcmp(model_id, "TS0012") == 0) return &g_ps_forced;
+    return nullptr;
+}
 static const zhc::PreparedDefinition* resolve_supplement(uint64_t, const char*, const char*,
                                                          const zhc::PreparedDefinition*) { return g_supp; }
 static bool g_synth_no_memory = false;   // the real one's two blocks could not be allocated
@@ -949,6 +959,38 @@ int main() {
     expect("no supplement for an Aqara definition", no_supplement(&kAqara));
     expect("no supplement for a Livolo definition", no_supplement(&kLivolo2Gang));
     expect("  but one for the others", !no_supplement(&kOther));
+
+    // Task 34: the definition's power source when the device reported none (z2m configureSetPowerSourceWhenUnknown), next to the
+    // always-wins override (m.forcePowerSource): two bytes, looked up by model id and manufacturer.
+    g_ps_plug.power_source_when_unknown = 0x01;
+    g_ps_forced.power_source_override   = 0x01;
+    expect("power source when unknown: TS011F / _TZ3000_okaz9tjs is mains",
+           zhac_adapter_power_source_when_unknown("TS011F", "_TZ3000_okaz9tjs") == 0x01);
+    expect("  and has no always-wins override", zhac_adapter_power_source_override("TS011F", "_TZ3000_okaz9tjs") == 0);
+    expect("  a forced definition has no when-unknown value of its own", zhac_adapter_power_source_when_unknown("TS0012", nullptr) == 0 &&
+           zhac_adapter_power_source_override("TS0012", nullptr) == 0x01);
+    expect("  an unknown model gives 0", zhac_adapter_power_source_when_unknown("TS9999", "_TZ3000_okaz9tjs") == 0);
+    expect("  no model gives 0", zhac_adapter_power_source_when_unknown(nullptr, nullptr) == 0 && zhac_adapter_power_source_when_unknown("", "x") == 0);
+    g_ps_plug.power_source_when_unknown = 0x03;
+    expect("  battery is 0x03", zhac_adapter_power_source_when_unknown("TS011F", "_TZ3000_okaz9tjs") == 0x03);
+
+    // Task 20 carry: the frame a Tuya panel sends itself (manuSpecificTuya cmd 0x00, direction client to server) reaches the
+    // converter only through a definition that accepts it. decode_for_def hands the library the definition's flag.
+    {
+        const std::uint8_t request[] = {0x01, 0x07, 0x00, 0x00, 0x01, 1, 0x01, 0, 1, 1};   // FC, TSN, cmd 0, seq, DP1 bool true
+        const std::uint8_t downlink[] = {0x09, 0x07, 0x00, 0x00, 0x01, 1, 0x01, 0, 1, 1};  // the direction bit set: never a request
+        zhc::InboundApsFrame raw{};
+        raw.cluster_id = 0xEF00; raw.src_endpoint = 1; raw.dst_endpoint = 1;
+        zhc::PreparedDefinition accepts{}, plain{};
+        accepts.tuya_accepts_data_request = true;
+        zhc::DecodedMessage m{};
+        raw.data = std::span<const std::uint8_t>(request, sizeof request);
+        expect("a definition that accepts a device-sent dataRequest reads cmd 0x00 as a Tuya DP frame",
+               decode_for_def(accepts, raw, m) && m.family == zhc::FrameFamily::TuyaDp && m.command_id == 0x00);
+        expect("  any other definition leaves it a plain ZCL command", decode_for_def(plain, raw, m) && m.family == zhc::FrameFamily::Zcl);
+        raw.data = std::span<const std::uint8_t>(downlink, sizeof downlink);
+        expect("  the direction bit set is never a request, flag or not", decode_for_def(accepts, raw, m) && m.family == zhc::FrameFamily::Zcl);
+    }
 
     // Review 2026-12-08 I-2: the dataQuery at configure, where a definition binds manuSpecificTuya (as before) or
     // z2m queries at configure (tuyaBase queryOnConfigure, on endpoint 1; z2m binds no 0xEF00).

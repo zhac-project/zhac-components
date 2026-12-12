@@ -7,6 +7,9 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 ## [Unreleased]
 
+### Fixed
+- **Tuya parity (Task 34): a device that reported no power source gets the one its definition names; the frame a Tuya panel sends itself reaches its converter** (`zhc_adapter`, `zigbee_mgr`). After a successful configure the configure queue gives a device whose `power_source` is still 0 the definition's `power_source_when_unknown` (new `zhac_adapter_power_source_when_unknown`, z2m's `configureSetPowerSourceWhenUnknown`; `zigbee_apply_power_source_when_unknown`): mains (0x01) or battery (0x03). A power source the device reported, and one pinned by the definition's always-wins `power_source_override`, are never replaced. It changes the class of such a device: a mains device is pinged and offline after an hour, a battery one is not pinged, goes offline after 48 h, and has its writes held until it wakes (`stays_awake`, `zhc_is_sleepy`, `ha_battery_powered`). A device paired earlier gets it at its next configure. The decoder is told the matched definition's `tuya_accepts_data_request` (`decode_for_def`), so the M9Pro panel's own commandDataRequest (0xEF00 cmd 0x00) reaches its converter. Host tests `adapter_glue`, `zigbee_mgr_host`.
+
 ## [v2026121002] - 2026-12-10
 
 ### Added

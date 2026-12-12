@@ -1352,6 +1352,37 @@ int main() {
         pool_clear();
     }
 
+    // ── G19: the definition's power source when the device reported none (Task 34, z2m configureSetPowerSourceWhenUnknown) ──
+    // The worker applies it after a successful configure under the pool lock; the rule is zigbee_apply_power_source_when_unknown.
+    // The stub adapter names TS011F mains (0x01) and TS0201 battery (0x03), as the library does for the z2m plug / sensor extends.
+    {
+        printf("\nG19 power source when unknown\n");
+        pool_clear();
+        auto dev = [](uint64_t ieee, const char* model, uint8_t reported) {
+            ZapDevice* d = pool_add();
+            d->ieee_addr = ieee;
+            std::snprintf(d->model_id, sizeof(d->model_id), "%s", model);
+            d->power_source = reported;
+            return d;
+        };
+        auto settle = [](ZapDevice* d) {   // what the worker does with a successful configure
+            return zigbee_apply_power_source_when_unknown(d, zhac_adapter_power_source_when_unknown(d->model_id, d->manufacturer_name));
+        };
+        ZapDevice* plug = dev(0x3333000000000001ULL, "TS011F", 0);
+        CHECK(settle(plug) && plug->power_source == 0x01, "a plug that reported nothing gets the definition's mains");
+        ZapDevice* sensor = dev(0x3333000000000002ULL, "TS0201", 0);
+        CHECK(settle(sensor) && sensor->power_source == 0x03, "a sensor that reported nothing gets the definition's battery");
+        ZapDevice* reported = dev(0x3333000000000003ULL, "TS011F", 0x03);
+        CHECK(!settle(reported) && reported->power_source == 0x03, "a power source the device reported is never replaced (battery stays battery)");
+        ZapDevice* backup = dev(0x3333000000000004ULL, "TS0201", 0x81);
+        CHECK(!settle(backup) && backup->power_source == 0x81, "a reported mains with the backup bit set stays as reported");
+        ZapDevice* none = dev(0x3333000000000005ULL, "TS0202", 0);
+        CHECK(!settle(none) && none->power_source == 0, "a definition with no when-unknown value leaves the device unknown");
+        CHECK(!zigbee_apply_power_source_when_unknown(nullptr, 0x01), "no device: nothing");
+        CHECK(!zigbee_apply_power_source_when_unknown(plug, 0) && plug->power_source == 0x01, "value 0 changes nothing");
+        pool_clear();
+    }
+
     printf("\n%s (failures=%d)\n", s_failures ? "FAILED" : "OK", s_failures);
     return s_failures ? 1 : 0;
 }

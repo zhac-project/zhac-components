@@ -87,6 +87,13 @@ bool zhac_adapter_has_def(uint64_t, const char*, const char*) { return false; }
 
 uint8_t zhac_adapter_power_source_override(const char*, const char*) { return 0; }
 
+// The matched definitions with a when-unknown power source (z2m configureSetPowerSourceWhenUnknown): TS011F mains, TS0201 battery.
+uint8_t zhac_adapter_power_source_when_unknown(const char* model_id, const char*) {
+    if (model_id && std::strcmp(model_id, "TS011F") == 0) return 0x01;
+    if (model_id && std::strcmp(model_id, "TS0201") == 0) return 0x03;
+    return 0;
+}
+
 // The matched definitions with a "no motion" default (z2m occupancy_timeout):
 // the Aqara PIR and TERNCY-PP01 (per side), 90 s. Everything else has none.
 uint16_t zhac_adapter_occupancy_timeout_default(const char* model_id, const char*) {

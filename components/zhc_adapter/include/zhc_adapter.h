@@ -51,6 +51,15 @@ bool zhac_adapter_has_def(uint64_t ieee,
 uint8_t zhac_adapter_power_source_override(const char* model_id,
                                             const char* manufacturer_name);
 
+// The matched definition's `power_source_when_unknown` byte (ZCL Basic 0x0007 enum value: 0x01 Mains, 0x03 Battery),
+// or 0 if the device isn't matched or its def has none. z2m mirror: `configureSetPowerSourceWhenUnknown(...)`, which
+// m.battery() (with reporting), m.onOff() (with configureReporting), m.light() and tuya's tuyaOnOff / tuyaLight put
+// in a definition's configure. Unlike the override above it never replaces a power source the device reported: the
+// configure queue gives it to a device only after a successful configure and only while `ZapDevice.power_source`
+// is 0 (zigbee_apply_power_source_when_unknown).
+uint8_t zhac_adapter_power_source_when_unknown(const char* model_id,
+                                                const char* manufacturer_name);
+
 // The matched definition's default "no motion" interval in seconds (z2m
 // option `occupancy_timeout`: sensors that report motion but never "no
 // motion"), or 0 when the device isn't matched or its def offers none.

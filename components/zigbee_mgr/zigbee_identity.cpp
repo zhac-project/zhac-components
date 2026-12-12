@@ -198,12 +198,13 @@ static void task_identity(void*) {
         // queue. The queue dedups on ConfigureState::DONE so a device that
         // was already configured on a prior boot won't be re-bound.
         // Pin power_source from the matched def's override when set.
-        // z2m mirror: `m.forcePowerSource({powerSource: ...})`. Today
-        // the regular Basic 0x0007 read isn't parsed into ZapDevice
-        // (see follow-up: extend zigbee_parse_basic_identity), so the
-        // override is currently the only way `dev->power_source` gets
-        // a non-zero value. Devices without an override stay at 0
-        // (unknown) until the parse-side follow-up lands.
+        // z2m mirror: `m.forcePowerSource({powerSource: ...})` (and a
+        // configure that assigns `device.powerSource` outright): it wins
+        // over what the device reported. The interview reads Basic 0x0007
+        // into ZapDevice (esp_zigbee_backend's parse_power_source); a
+        // device that reported none gets the definition's
+        // `power_source_when_unknown` after its configure succeeds
+        // (zigbee_configure_queue.cpp), z2m's configureSetPowerSourceWhenUnknown.
         const uint8_t ps_override = supported
             ? zhac_adapter_power_source_override(snap.model_id,
                                                   snap.manufacturer_name)

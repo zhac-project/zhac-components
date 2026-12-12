@@ -43,6 +43,12 @@ static constexpr uint32_t BACKOFF_SECS[MAX_ATTEMPTS] = { 1, 5, 30, 120, 600 };
 
 static QueueHandle_t s_q = nullptr;
 
+bool zigbee_apply_power_source_when_unknown(ZapDevice* dev, uint8_t when_unknown) {
+    if (!dev || when_unknown == 0 || dev->power_source != 0) return false;
+    dev->power_source = when_unknown;
+    return true;
+}
+
 // F49 (FINDINGS.md): reusable retry-timer pool. Previously every retry did a
 // heap `new RetrySlot` + `xTimerCreate`/`xTimerDelete` (per-retry alloc + timer
 // churn on flaky devices). Now a small pool of timers is created lazily and
@@ -196,15 +202,21 @@ static void task_configure(void*) {
                                                 snap.model_id,
                                                 snap.manufacturer_name);
 
-        // Commit outcome.
+        // Commit outcome. z2m runs configureSetPowerSourceWhenUnknown inside the configure, so a failed one gives
+        // nothing; a device that reported its power source keeps it (zigbee_apply_power_source_when_unknown).
         uint8_t next_attempts = ok ? 0 : (uint8_t)(attempts + 1);
         uint8_t next_state = ok ? (uint8_t)ConfigureState::DONE
                                 : (uint8_t)ConfigureState::FAILED;
+        const uint8_t ps_unknown = ok ? zhac_adapter_power_source_when_unknown(snap.model_id, snap.manufacturer_name) : 0;
         zigbee_pool_lock();
         auto* dd = pool_find_by_ieee(ieee);
         if (dd) {
             dd->configure_state    = next_state;
             dd->configure_attempts = next_attempts;
+            if (zigbee_apply_power_source_when_unknown(dd, ps_unknown)) {
+                ESP_LOGI(TAG, "power source 0x%02x from the definition (device reported none) ieee=0x%016llx",
+                         ps_unknown, (unsigned long long)ieee);
+            }
             ZapDevice s2 = *dd;
             zigbee_pool_unlock();
             zap_store_mark_dirty(&s2, ZAP_PERSIST_LOW);
