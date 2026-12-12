@@ -102,8 +102,12 @@ static const zhc::PreparedDefinition* resolve_definition(uint64_t, const char*, 
 // The registry lookup behind zhac_adapter_power_source_override / _when_unknown: one TS011F plug (mains when unknown) and one
 // forced one, found by model id and manufacturer as the library's match would (the real fingerprints are pinned by embedded-zhc's t34).
 static zhc::PreparedDefinition g_ps_plug{}, g_ps_forced{};
-static const zhc::PreparedDefinition* find_definition(const char* model_id, const char* manu, int = -1) {
+// TELINK / TLSR82xx: the 2 button remote only at application version 0 (its fingerprint names it; the hub passes no endpoints), else the
+// plain-model definition EGLO 99106 (embedded-zhc Task 40, probe-diff).
+static zhc::PreparedDefinition g_lbl_remote{}, g_lbl_eglo{};
+static const zhc::PreparedDefinition* find_definition(const char* model_id, const char* manu, int app_version = -1) {
     if (!model_id) return nullptr;
+    if (std::strcmp(model_id, "TLSR82xx") == 0 && manu && std::strcmp(manu, "TELINK") == 0) return app_version == 0 ? &g_lbl_remote : &g_lbl_eglo;
     if (std::strcmp(model_id, "TS011F") == 0 && manu && std::strcmp(manu, "_TZ3000_okaz9tjs") == 0) return &g_ps_plug;
     if (std::strcmp(model_id, "TS0012") == 0) return &g_ps_forced;
     return nullptr;
@@ -874,6 +878,43 @@ static void hub_ctx_carries_the_clock() {
     g_state_text = nullptr;
 }
 
+// Task 40 review I1: the labels of the device list, the REST list and the Home Assistant card are those of the definition that decodes: the registry
+// lookup with the device's kept Basic applicationVersion (what resolve_definition passes), not the version-less one. Without it a TLSR82xx 2 button
+// remote (fingerprint: application version 0; likewise ZXB3-125, HOBEIAN ZG-101Z/D) read "Eglo 99106" next to its own exposes.
+static void labels_use_the_application_version() {
+    constexpr std::uint64_t kRemote = 0xAB00000000000007ULL, kUnread = 0xAB00000000000004ULL, kV1 = 0xAB00000000000000ULL;   // bridge_addr_for(7), (4), (0)
+    g_lbl_remote.vendor = "Telink";
+    g_lbl_remote.model  = "TLSR82xx_2btn_remote";
+    g_lbl_eglo.vendor   = "Eglo";
+    g_lbl_eglo.model    = "99106";
+    const std::uint16_t saved_idx = g_announce_idx;
+    char vendor[32], model[32];
+    auto labels = [&](std::uint64_t ieee, std::uint16_t idx, const char* mid = "TLSR82xx", const char* manu = "TELINK") {
+        g_announce_idx = idx;
+        std::memset(vendor, 0, sizeof vendor);
+        std::memset(model, 0, sizeof model);
+        return zhac_adapter_resolve_labels(mid, manu, vendor, sizeof vendor, model, sizeof model, ieee);
+    };
+    attr_save_bridge(7, 0, 0x0000, 0x0001, 0);   // the interview kept applicationVersion 0 for one device ...
+    attr_save_bridge(0, 0, 0x0000, 0x0001, 1);   // ... and 1 for another
+    expect("labels: a TLSR82xx / TELINK device with applicationVersion 0 is Telink / TLSR82xx_2btn_remote",
+           labels(kRemote, 7) && std::strcmp(vendor, "Telink") == 0 && std::strcmp(model, "TLSR82xx_2btn_remote") == 0);
+    expect("  version 1 is not the remote: Eglo / 99106, the definition the dispatch uses for it",
+           labels(kV1, 0) && std::strcmp(vendor, "Eglo") == 0 && std::strcmp(model, "99106") == 0);
+    expect("  a device whose version was never kept is looked up without one, as before",
+           labels(kUnread, 4) && std::strcmp(vendor, "Eglo") == 0 && std::strcmp(model, "99106") == 0);
+    g_announce_idx = 7;
+    vendor[0] = model[0] = 0;
+    expect("  the call without a device (ieee 0: the six-argument callers) is looked up without a version, as before",
+           zhac_adapter_resolve_labels("TLSR82xx", "TELINK", vendor, sizeof vendor, model, sizeof model) && std::strcmp(vendor, "Eglo") == 0 &&
+               std::strcmp(model, "99106") == 0);
+    std::memset(vendor, 'x', sizeof vendor);
+    std::memset(model, 'y', sizeof model);
+    expect("  no definition for the model: false, the buffers untouched",
+           !zhac_adapter_resolve_labels("TS9999", "x", vendor, sizeof vendor, model, sizeof model, kRemote) && vendor[0] == 'x' && model[0] == 'y');
+    g_announce_idx = saved_idx;
+}
+
 int main() {
     g_seen_cb = seen;
     reply_path();
@@ -1128,6 +1169,8 @@ int main() {
            fl.find("\"value_min\":-2.5,\"value_max\":2.5,\"value_step\":0.1") != std::string::npos);
     expect("  0.5..3599.5 step 0.5",
            fl.find("\"value_min\":0.5,\"value_max\":3599.5,\"value_step\":0.5") != std::string::npos);
+
+    labels_use_the_application_version();   // last: it keeps three device records of its own in the kept-pairs table
 
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail;

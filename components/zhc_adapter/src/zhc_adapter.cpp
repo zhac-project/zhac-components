@@ -1639,10 +1639,13 @@ void invalidate_cached_defs_in(const void* begin, const void* end) {
 extern "C" bool zhac_adapter_resolve_labels(const char* model_id,
                                               const char* manufacturer_name,
                                               char* vendor_out, size_t vendor_cap,
-                                              char* model_out,  size_t model_cap) {
+                                              char* model_out,  size_t model_cap,
+                                              uint64_t ieee) {
     if (!model_id || !model_id[0]) return false;
+    // The definition the device decodes with: resolve_definition's registry lookup, with the kept applicationVersion
+    // (-1 for no device or none kept), never the cluster-based fallback (a fallback has no friendly labels).
     const zhc::PreparedDefinition* def =
-        find_definition(model_id, manufacturer_name);
+        find_definition(model_id, manufacturer_name, ieee ? app_version_of(ieee) : -1);
     if (!def) return false;
     if (vendor_out && vendor_cap > 0) {
         const char* v = def->vendor ? def->vendor : "";

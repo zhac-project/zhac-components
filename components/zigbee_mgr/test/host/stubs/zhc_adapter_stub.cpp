@@ -116,7 +116,7 @@ bool zhac_adapter_try_decode(uint64_t, const char*, const char*, uint16_t,
 }
 
 bool zhac_adapter_resolve_labels(const char*, const char*, char*, size_t,
-                                 char*, size_t) {
+                                 char*, size_t, uint64_t) {
     return false;
 }
 

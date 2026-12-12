@@ -357,10 +357,17 @@ void zhac_adapter_register_node_refill(zhac_node_refill_fn_t fn);
 //
 // Used by the hap_json device encoder to surface "Miboxer / FUT089Z"
 // in the web UI instead of "TS1002 / _TZ3000_xwh1e22x".
+//
+// `ieee` (the device these labels are for; 0 = none) lets the lookup carry the device's kept Basic
+// applicationVersion, as the dispatch, configure and exposes do (resolve_definition): a definition whose
+// fingerprint names a version (TLSR82xx 2 button remote, ZXB3-125, HOBEIAN ZG-101Z/D) is the one that decodes
+// the device, so it is the one whose vendor / model the lists show. Without `ieee`, or without a kept
+// version, the lookup has no version, as before.
 bool zhac_adapter_resolve_labels(const char* model_id,
                                    const char* manufacturer_name,
                                    char* vendor_out, size_t vendor_cap,
-                                   char* model_out,  size_t model_cap);
+                                   char* model_out,  size_t model_cap,
+                                   uint64_t ieee = 0);
 
 // Build a JSON array of the matching device's `exposes` into `buf`
 // (e.g. `[{"name":"state","type":"binary","access":3}, …]`). Returns
