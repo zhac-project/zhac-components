@@ -1170,6 +1170,22 @@ int main() {
     expect("  0.5..3599.5 step 0.5",
            fl.find("\"value_min\":0.5,\"value_max\":3599.5,\"value_step\":0.5") != std::string::npos);
 
+    // Tuya parity Task 65 follow-up: a String expose carries its description (z2m's help text for the schedule
+    // text format), so the web UI can show it next to a plain text field; other types stay without it.
+    static zhc::Expose txt[2] = {
+        {"schedule_monday", zhc::ExposeType::String, zhc::Access::StateSet, nullptr, nullptr, nullptr, 0},
+        {"temperature", zhc::ExposeType::Numeric, zhc::Access::State, "°C", nullptr, nullptr, 0}};
+    txt[0].description = "Schedule for monday, example: \"06:00/20.0 11:30/21.0\"";
+    txt[1].description = "Measured temperature value";
+    zhc::PreparedDefinition txt_def{};
+    txt_def.exposes = txt;
+    txt_def.exposes_count = 2;
+    g_def = &txt_def;
+    const std::string tl(json, zhac_adapter_build_exposes_json(kPlug, "TS0601", "_TZE200_x", json, sizeof(json)));
+    expect("String expose carries its description (quotes escaped)",
+           tl.find("\"description\":\"Schedule for monday, example: \\\"06:00/20.0 11:30/21.0\\\"\"") != std::string::npos);
+    expect("  a Numeric expose does not", tl.find("Measured temperature value") == std::string::npos);
+
     labels_use_the_application_version();   // last: it keeps three device records of its own in the kept-pairs table
 
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);

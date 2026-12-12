@@ -1810,6 +1810,12 @@ extern "C" size_t zhac_adapter_build_exposes_json(uint64_t ieee,
             write(",\"category\":");
             write_quoted(cat);
         }
+        // z2m's help text, only on String exposes (schedule / free-text keys): the web UI shows it beside a
+        // plain text field. ponytail: other types keep the JSON short; widen if the UI ever wants all of them.
+        if (e.type == zhc::ExposeType::String && e.description && e.description[0]) {
+            write(",\"description\":");
+            write_quoted(e.description);
+        }
         if (e.enum_values && e.enum_count > 0) {
             write(",\"values\":[");
             for (std::size_t j = 0; j < e.enum_count; j++) {   // 16-bit count (W6-T1): an 8-bit index never ends
