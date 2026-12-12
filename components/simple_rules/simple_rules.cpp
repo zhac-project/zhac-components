@@ -13,6 +13,7 @@
 #include "esp_log.h"
 #include "device_cmd.h"
 #include <cerrno>    // strtol range check in resolve_action_value
+#include <cctype>    // tolower: an on/off word kept as text
 #include <cstdlib>
 #include "freertos/FreeRTOS.h"
 #include "freertos/timers.h"
@@ -578,10 +579,19 @@ static uint8_t execute_rule(const ParsedRule& rule, const char* event_val,
             // integer, and anything that is not a number goes out as text: an
             // enum or a mode (`effect colorloop`, `alarm_state armed_away`),
             // which used to go out as 0. on/off/true/false in any case are 1/0,
-            // as the cloud's rule compiler writes them. device_cmd does the send
-            // and the optimistic shadow mirror, the same as every other transport.
-            if (!strcasecmp(val_buf, "on") || !strcasecmp(val_buf, "true")) strcpy(val_buf, "1");
-            else if (!strcasecmp(val_buf, "off") || !strcasecmp(val_buf, "false")) strcpy(val_buf, "0");
+            // as the cloud's rule compiler writes them, except for a key whose
+            // expose is an enum or a text (`system_mode off`, `power_on_behavior
+            // on`): 1/0 there is an enum index, so the lower-case word goes to the
+            // converter. device_cmd does the send and the optimistic shadow
+            // mirror, the same as every other transport.
+            const bool on_word  = !strcasecmp(val_buf, "on")  || !strcasecmp(val_buf, "true");
+            const bool off_word = !strcasecmp(val_buf, "off") || !strcasecmp(val_buf, "false");
+            if (on_word || off_word) {
+                const int t = zhac_adapter_key_expose_type(snap.ieee_addr, snap.model_id, snap.manufacturer_name, a.arg1);
+                if (t == ZHAC_EXPOSE_ENUM || t == ZHAC_EXPOSE_STRING)
+                    for (char* p = val_buf; *p; ++p) *p = static_cast<char>(tolower(static_cast<unsigned char>(*p)));
+                else strcpy(val_buf, on_word ? "1" : "0");
+            }
             const bool decimal = strchr(val_buf, '.') != nullptr;
             char* num_end = nullptr;
             const double num = strtod(val_buf, &num_end);

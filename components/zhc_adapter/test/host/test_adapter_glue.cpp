@@ -1186,6 +1186,45 @@ int main() {
            tl.find("\"description\":\"Schedule for monday, example: \\\"06:00/20.0 11:30/21.0\\\"\"") != std::string::npos);
     expect("  a Numeric expose does not", tl.find("Measured temperature value") == std::string::npos);
 
+    // Tuya parity Task 67: the type of a key's expose (a rule's on/off word stays text for an enum or a text key). The
+    // definition's rows, then the datapoint rows (stand-in: temperature numeric, state_l1 binary), then the supplement's.
+    static const zhc::Expose kTyped[] = {
+        {"system_mode", zhc::ExposeType::Enum, zhc::Access::StateSet, nullptr, nullptr, nullptr, 0},
+        {"child_lock", zhc::ExposeType::Binary, zhc::Access::StateSet, nullptr, nullptr, nullptr, 0},
+        {"schedule_monday", zhc::ExposeType::String, zhc::Access::StateSet, nullptr, nullptr, nullptr, 0},
+        {"calibration", zhc::ExposeType::Numeric, zhc::Access::StateSet, nullptr, nullptr, nullptr, 0}};
+    static const zhc::Expose kSuppTyped[] = {
+        {"power_on_behavior", zhc::ExposeType::Enum, zhc::Access::StateSet, nullptr, nullptr, nullptr, 0}};
+    zhc::PreparedDefinition typed_def{}, bare_def{}, typed_supp{};
+    typed_def.exposes       = kTyped;
+    typed_def.exposes_count = 4;
+    typed_supp.exposes       = kSuppTyped;
+    typed_supp.exposes_count = 1;
+    g_def  = &typed_def;
+    g_supp = &typed_supp;
+    expect("key_expose_type: the definition's rows by type",
+           zhac_adapter_key_expose_type(kPlug, "TS0601", "_TZE200_x", "system_mode") == ZHAC_EXPOSE_ENUM &&
+               zhac_adapter_key_expose_type(kPlug, "TS0601", "_TZE200_x", "child_lock") == ZHAC_EXPOSE_BINARY &&
+               zhac_adapter_key_expose_type(kPlug, "TS0601", "_TZE200_x", "schedule_monday") == ZHAC_EXPOSE_STRING &&
+               zhac_adapter_key_expose_type(kPlug, "TS0601", "_TZE200_x", "calibration") == ZHAC_EXPOSE_NUMERIC);
+    expect("  the supplement's row too, a key it has none for: none",
+           zhac_adapter_key_expose_type(kPlug, "TS0601", "_TZE200_x", "power_on_behavior") == ZHAC_EXPOSE_ENUM &&
+               zhac_adapter_key_expose_type(kPlug, "TS0601", "_TZE200_x", "window_detection") == ZHAC_EXPOSE_NONE &&
+               zhac_adapter_key_expose_type(kPlug, "TS0601", "_TZE200_x", nullptr) == ZHAC_EXPOSE_NONE);
+    g_def = &bare_def;   // no expose table: the datapoint map's rows
+    expect("  a datapoint-map definition: its synthesised rows, then the supplement's",
+           zhac_adapter_key_expose_type(kPlug, "TS0601", "_TZE200_x", "state_l1") == ZHAC_EXPOSE_BINARY &&
+               zhac_adapter_key_expose_type(kPlug, "TS0601", "_TZE200_x", "temperature") == ZHAC_EXPOSE_NUMERIC &&
+               zhac_adapter_key_expose_type(kPlug, "TS0601", "_TZE200_x", "power_on_behavior") == ZHAC_EXPOSE_ENUM);
+    g_synth_no_memory = true;
+    expect("  the synthesis out of memory: no type for its rows (the caller keeps today's 1/0)",
+           zhac_adapter_key_expose_type(kPlug, "TS0601", "_TZE200_x", "state_l1") == ZHAC_EXPOSE_NONE);
+    g_synth_no_memory = false;
+    g_def = nullptr;
+    expect("  no definition: none", zhac_adapter_key_expose_type(kPlug, "TS0601", "_TZE200_x", "system_mode") == ZHAC_EXPOSE_NONE);
+    g_def  = nullptr;
+    g_supp = nullptr;
+
     labels_use_the_application_version();   // last: it keeps three device records of its own in the kept-pairs table
 
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);

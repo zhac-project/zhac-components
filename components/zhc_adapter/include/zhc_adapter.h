@@ -599,6 +599,20 @@ bool zhac_adapter_key_is_state(uint64_t ieee,
                                const char* manufacturer_name,
                                const char* key);
 
+// The type of the device's expose for `key`: a row of its exposes list (definition, Tuya datapoint synthesis,
+// supplement; the cluster fallback for a device without a definition). ZHAC_EXPOSE_NONE when it has none. A rule's
+// on/off word is 1/0 for a binary key (and a key without an expose), but stays the word for an enum or a text key:
+// `system_mode off` as 0 is an enum index (auto on one thermostat). The numbers are zhc::ExposeType's.
+#define ZHAC_EXPOSE_NONE    (-1)
+#define ZHAC_EXPOSE_NUMERIC 0
+#define ZHAC_EXPOSE_ENUM    1
+#define ZHAC_EXPOSE_BINARY  2
+#define ZHAC_EXPOSE_STRING  3
+int zhac_adapter_key_expose_type(uint64_t ieee,
+                                 const char* model_id,
+                                 const char* manufacturer_name,
+                                 const char* key);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

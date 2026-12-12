@@ -3295,3 +3295,33 @@ extern "C" bool zhac_adapter_key_is_state(uint64_t ieee, const char* model_id,
             return def->exposes[i].access != zhc::Access::Set;
     return false;
 }
+
+// The type of `key`'s expose, from the rows the exposes list shows (zhac_adapter_build_exposes_json): the definition's,
+// else its Tuya datapoint map's, then the supplement's. ponytail: a datapoint-map device allocates the synthesis for
+// each lookup (a rule firing, not a hot path); a no-memory synthesis gives no type, the caller's old 1/0.
+extern "C" int zhac_adapter_key_expose_type(uint64_t ieee, const char* model_id,
+                                            const char* manufacturer_name, const char* key) {
+    static_assert(static_cast<int>(zhc::ExposeType::Numeric) == ZHAC_EXPOSE_NUMERIC &&
+                      static_cast<int>(zhc::ExposeType::Enum) == ZHAC_EXPOSE_ENUM &&
+                      static_cast<int>(zhc::ExposeType::Binary) == ZHAC_EXPOSE_BINARY &&
+                      static_cast<int>(zhc::ExposeType::String) == ZHAC_EXPOSE_STRING,
+                  "ZHAC_EXPOSE_* are zhc::ExposeType");
+    const zhc::PreparedDefinition* def = key ? resolve_definition(ieee, model_id, manufacturer_name) : nullptr;
+    if (!def) return ZHAC_EXPOSE_NONE;
+    auto type_of = [key](const zhc::Expose* rows, std::size_t n) {
+        for (std::size_t i = 0; rows && i < n; ++i)
+            if (rows[i].name && std::strcmp(rows[i].name, key) == 0) return static_cast<int>(rows[i].type);
+        return ZHAC_EXPOSE_NONE;
+    };
+    int t = type_of(def->exposes, def->exposes_count);
+    if (t == ZHAC_EXPOSE_NONE && !(def->exposes && def->exposes_count > 0)) {
+        std::unique_ptr<zhc::Expose[]> synth;
+        std::unique_ptr<const char*[]> synth_labels;
+        const std::size_t n = synth_tuya_exposes(def, synth, synth_labels);
+        if (n != ZHAC_ADAPTER_NO_MEMORY) t = type_of(synth.get(), n);
+    }
+    if (t == ZHAC_EXPOSE_NONE)
+        if (const zhc::PreparedDefinition* supp = resolve_supplement(ieee, model_id, manufacturer_name, def))
+            t = type_of(supp->exposes, supp->exposes_count);
+    return t;
+}

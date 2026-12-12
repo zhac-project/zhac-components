@@ -14,6 +14,7 @@
 #include "zigbee_pool.h"
 #include "zcl_attribute.h"
 #include "rule_store.h"
+#include "zhc_adapter.h"   // ZHAC_EXPOSE_*
 
 #include <cstdio>
 #include <cstring>
@@ -37,6 +38,7 @@ extern int         stub_keeps(void);
 extern const char* stub_adapter_last_str_key(void);
 extern const char* stub_adapter_last_str(void);
 extern int         stub_adapter_str_sends(void);
+extern void        stub_adapter_expose_type(const char* key, int type);
 extern const char* stub_mqtt_last_payload(void);
 
 static int s_failures = 0;
@@ -184,6 +186,47 @@ int main() {
         CHECK(stub_adapter_str_sends() == 1 && stub_shadow_opt_count() == 1 &&
               strcmp(stub_shadow_opt_key(), "state") == 0 && stub_shadow_opt_val() == w.want,
               "zigbee.set lamp state <on/off/true/false> goes out as 1/0, not text");
+    }
+
+    // ── the words stay words for an enum or a text key: `system_mode off` as 0 is an enum index (auto on
+    //    one thermostat, heating stays on), `power_on_behavior on` as 1 is "off" on another. A binary key and
+    //    a key without an expose are 1/0 as before ──
+    stub_adapter_expose_type("system_mode", ZHAC_EXPOSE_ENUM);
+    stub_adapter_expose_type("power_on_behavior", ZHAC_EXPOSE_ENUM);
+    stub_adapter_expose_type("note", ZHAC_EXPOSE_STRING);
+    stub_adapter_expose_type("child_lock", ZHAC_EXPOSE_BINARY);
+    stub_adapter_expose_type("calibration", ZHAC_EXPOSE_NUMERIC);
+    static const struct { const char* key; const char* word; const char* want; } kEnumWords[] = {
+        {"system_mode", "off", "off"}, {"power_on_behavior", "on", "on"},
+        {"system_mode", "OFF", "off"}, {"note", "True", "true"}, {"note", "false", "false"}};
+    for (const auto& w : kEnumWords) {
+        char rule[128], name[16];
+        snprintf(name, sizeof(name), "r_w%d", (int)trig);
+        snprintf(rule, sizeof(rule), "ON lamp#illuminance=%d DO zigbee.set lamp %s %s ENDON", (int)trig, w.key, w.word);
+        CHECK(simple_rules_add(name, rule, &id), "install an on/off word rule on an enum / text key");
+        const int sends = stub_adapter_str_sends();
+        stub_shadow_opt_reset();
+        publish_attr("illuminance", VAL_INT, trig++);
+        drain();
+        CHECK(stub_adapter_str_sends() == sends + 1 && strcmp(stub_adapter_last_str_key(), w.key) == 0 &&
+                  strcmp(stub_adapter_last_str(), w.want) == 0 && stub_shadow_opt_count() == 0,
+              "zigbee.set <enum / text key> <on/off/true/false> goes out as the lower-case word, not 1/0");
+    }
+    static const struct { const char* key; const char* word; int32_t want; } kNumWords[] = {
+        {"child_lock", "off", 0}, {"child_lock", "on", 1}, {"window_detection", "off", 0},
+        {"window_detection", "True", 1}, {"calibration", "on", 1}};
+    for (const auto& w : kNumWords) {   // binary, no expose, numeric
+        char rule[128], name[16];
+        snprintf(name, sizeof(name), "r_w%d", (int)trig);
+        snprintf(rule, sizeof(rule), "ON lamp#illuminance=%d DO zigbee.set lamp %s %s ENDON", (int)trig, w.key, w.word);
+        CHECK(simple_rules_add(name, rule, &id), "install an on/off word rule on a binary / unlisted key");
+        const int sends = stub_adapter_str_sends();
+        stub_shadow_opt_reset();
+        publish_attr("illuminance", VAL_INT, trig++);
+        drain();
+        CHECK(stub_adapter_str_sends() == sends && stub_shadow_opt_count() == 1 &&
+                  strcmp(stub_shadow_opt_key(), w.key) == 0 && stub_shadow_opt_val() == w.want,
+              "zigbee.set <binary / unlisted key> <on/off/true/false> still goes out as 1/0");
     }
 
     // ── z2m values longer than 19 characters (round 2026-12-07 C4): a value of up

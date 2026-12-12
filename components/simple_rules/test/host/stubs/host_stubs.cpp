@@ -347,6 +347,18 @@ extern "C" bool zhac_adapter_color_state(uint64_t, const char*, const char*, cha
     hex[0] = '\0'; *mode = nullptr; return false;
 }
 extern "C" bool zhac_adapter_key_is_state(uint64_t, const char*, const char*, const char*) { return false; }
+// What the adapter says a key's expose is (ZHAC_EXPOSE_NONE for a key no test names): a rule's on/off word
+// stays text for an enum or a text key.
+static struct { char key[32]; int type; } s_expose_types[8];
+void stub_adapter_expose_type(const char* key, int type) {
+    for (auto& e : s_expose_types)
+        if (!e.key[0] || strcmp(e.key, key) == 0) { snprintf(e.key, sizeof(e.key), "%s", key); e.type = type; return; }
+}
+extern "C" int zhac_adapter_key_expose_type(uint64_t, const char*, const char*, const char* key) {
+    for (const auto& e : s_expose_types)
+        if (e.key[0] && strcmp(e.key, key) == 0) return e.type;
+    return ZHAC_EXPOSE_NONE;
+}
 extern "C" void zhac_adapter_register_rpc_done(zhac_rpc_done_fn_t) {}   // device_cmd's, W6-B fix round 3
 
 // C10 fix round 1 (M1): a state-only write. The adapter's next key comes back kept once after
