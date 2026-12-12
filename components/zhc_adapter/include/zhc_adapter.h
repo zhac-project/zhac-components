@@ -367,7 +367,11 @@ bool zhac_adapter_resolve_labels(const char* model_id,
                                    const char* manufacturer_name,
                                    char* vendor_out, size_t vendor_cap,
                                    char* model_out,  size_t model_cap,
-                                   uint64_t ieee = 0);
+                                   uint64_t ieee
+#ifdef __cplusplus
+                                   = 0
+#endif
+                                   );
 
 // Build a JSON array of the matching device's `exposes` into `buf`
 // (e.g. `[{"name":"state","type":"binary","access":3}, …]`). Returns
