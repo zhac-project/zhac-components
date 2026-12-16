@@ -89,6 +89,7 @@ typedef enum {
     // Accepted, not done: a Shelly RPC setting the hub sends in the background (the adapter's RPC task); the state
     // changes once the device confirms, and stays as it was when it refuses or says nothing (W6-B fix round 4).
     DEVCMD_QUEUED,
+    DEVCMD_NOT_SAVED,      // device timers: an "on for" the hub could not save to flash: nothing sent (review 2026-12-16 R02)
 } DevCmdResult;
 
 // The set was taken: done (DEVCMD_OK) or queued (DEVCMD_QUEUED).

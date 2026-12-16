@@ -33,6 +33,7 @@ const char* device_cmd_result_str(DevCmdResult r) {
         case DEVCMD_NO_MEMORY:    return "the hub is out of memory";
         case DEVCMD_BUSY:         return "the hub is busy sending other device settings: try again in a few seconds";
         case DEVCMD_QUEUED:       return "sent; shown once the device confirms";
+        case DEVCMD_NOT_SAVED:    return "the hub could not save the timer: nothing sent, try again";
     }
     return "failed";
 }

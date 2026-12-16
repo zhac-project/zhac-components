@@ -9,6 +9,9 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 ### Changed
 
+- **device_cmd: `DEVCMD_NOT_SAVED`** (review 2026-12-16 R02): an "On for" device timer the hub could not save to
+  flash; nothing was sent. Text: "the hub could not save the timer: nothing sent, try again".
+
 - **Registry components at exact versions** (review 2026-12-16 R20): `espressif/esp_websocket_client` 1.8.0 and
   `georgik/lua` 5.5.0~7 (were `^1.5` and `^5.5.0~7`), what the firmware builds resolved and were tested with.
 
