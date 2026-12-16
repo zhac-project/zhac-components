@@ -24,7 +24,14 @@ static constexpr size_t WS_SERVER_MAX_URI_HANDLERS = 64;
 using WsRxCallback = void(*)(int fd, const char* data, size_t len);
 
 void             ws_server_init();
+// Copies the frame into a bounded queue and returns; one sender task writes it to every signed-in client, so a slow
+// or dead browser holds up only that task (review 2026-12-16 R16). Full (WS_SERVER_TX_DEPTH frames, or
+// WS_SERVER_TX_BYTES waiting): the oldest waiting frame goes, counted in ws_server_tx_dropped(). Without the task
+// (it did not start) the frame is written on the caller's task, as before.
+static constexpr int    WS_SERVER_TX_DEPTH = 32;
+static constexpr size_t WS_SERVER_TX_BYTES = 128 * 1024;
 void             ws_server_broadcast(const char* json, size_t len);
+uint32_t         ws_server_tx_dropped();
 // Send `json` to a single client identified by its httpd socket fd.
 // Intended for command responses correlated by `id` back to the sender.
 // It takes turns with every other sender, so it can block behind a frame that is

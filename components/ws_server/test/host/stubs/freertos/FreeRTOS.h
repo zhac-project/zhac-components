@@ -11,6 +11,10 @@ typedef int      BaseType_t;
 typedef uint32_t TickType_t;
 #define pdTRUE  1
 #define pdFALSE 0
+#define pdPASS  1
+#define pdFAIL  0
+typedef unsigned UBaseType_t;
+#define pdMS_TO_TICKS(ms) (ms)
 #define portMAX_DELAY 0xffffffffu
 // configASSERT aborts, as on the device. A test can turn the abort off to observe an assert:
 // the failure is counted either way.

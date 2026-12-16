@@ -3,5 +3,5 @@
 idf_component_register(
     SRCS "ws_server.cpp"
     INCLUDE_DIRS "include"
-    REQUIRES esp_http_server freertos
+    REQUIRES esp_http_server freertos zap_common   # zap_common: zhac_task_create (the broadcast sender, R16)
 )

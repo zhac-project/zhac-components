@@ -9,6 +9,13 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 ### Changed
 
+- **ws_server: broadcasts through a queue and one sender task** (review 2026-12-16 R16): `ws_server_broadcast`
+  wrote every socket on the caller's task, up to 3 s per send to a stalled browser; on the wired hub that is the
+  event pump (rules, alarm, timers), the status tick and any task that logs. It now copies the frame into a bounded
+  queue (32 frames, 128 KB) and returns; the `ws_tx` task writes it as before (same lock, UTF-8 guard, eviction).
+  Full: the oldest waiting frame goes, counted (`ws_server_tx_dropped()`). Replies stay synchronous. Needs
+  `zap_common` (zhac_task_create). Host test `ws_server_async`.
+
 - **event_bus: `event_bus_pump_rounds()`** (review 2026-12-16 R15): rounds the pump has begun, at least one a
   second; the hub's supervisor treats a count that stops for 3 minutes as a stalled handler.
 

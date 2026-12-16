@@ -19,7 +19,8 @@ add_executable(ws_server_host_test
     ${CMAKE_CURRENT_SOURCE_DIR}/../../ws_server.cpp)
 target_include_directories(ws_server_host_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/stubs
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../zap_common/include)
 target_link_libraries(ws_server_host_test PRIVATE Threads::Threads)
 target_compile_options(ws_server_host_test PRIVATE -Wall -Wextra -Werror)
 
@@ -29,7 +30,8 @@ target_compile_options(ws_server_host_test PRIVATE -Wall -Wextra -Werror)
 add_library(ws_server_blocking_probe OBJECT EXCLUDE_FROM_ALL ${CMAKE_CURRENT_SOURCE_DIR}/../../ws_server.cpp)
 target_include_directories(ws_server_blocking_probe PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/stubs
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../zap_common/include)
 target_compile_definitions(ws_server_blocking_probe PRIVATE CONFIG_HTTPD_QUEUE_WORK_BLOCKING=1)
 
 # Review 2026-10-24 HS-03/HS-04 (request deadline, sign-in deadline, full table): its own process,
@@ -39,13 +41,25 @@ add_executable(ws_server_limits_test
     ${CMAKE_CURRENT_SOURCE_DIR}/../../ws_server.cpp)
 target_include_directories(ws_server_limits_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/stubs
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../include)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../zap_common/include)
 target_link_libraries(ws_server_limits_test PRIVATE Threads::Threads)
 target_compile_options(ws_server_limits_test PRIVATE -Wall -Wextra -Werror)
+
+add_executable(ws_server_async_test
+    test_ws_async.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../ws_server.cpp)
+target_include_directories(ws_server_async_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/stubs
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../zap_common/include)
+target_link_libraries(ws_server_async_test PRIVATE Threads::Threads)
+target_compile_options(ws_server_async_test PRIVATE -Wall -Wextra -Werror)
 
 enable_testing()
 add_test(NAME ws_server_host COMMAND ws_server_host_test)
 add_test(NAME ws_server_limits COMMAND ws_server_limits_test)
+add_test(NAME ws_server_async COMMAND ws_server_async_test)
 add_test(NAME ws_server_rejects_blocking_queue_work
          COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target ws_server_blocking_probe)
 set_tests_properties(ws_server_rejects_blocking_queue_work PROPERTIES

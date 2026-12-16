@@ -8,8 +8,10 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "zhac_task.h"
 #include <atomic>
 #include <cerrno>
 #include <cstring>
@@ -39,7 +41,14 @@
 static const char*       TAG      = "ws_server";
 static httpd_handle_t    s_server = nullptr;
 static SemaphoreHandle_t s_mutex  = nullptr;
-static SemaphoreHandle_t s_tx_mutex = nullptr;  // one frame write at a time (broadcast or reply); taken before s_mutex, never after
+static SemaphoreHandle_t s_tx_mutex = nullptr;
+// The broadcast queue (R16): frames copied in by ws_server_broadcast, written by tx_task. s_tx_bytes counts the
+// frames waiting (not the one being sent).
+struct TxFrame { char* json; size_t len; };
+static QueueHandle_t         s_txq = nullptr;
+static std::atomic<size_t>   s_tx_bytes{0};
+static std::atomic<uint32_t> s_tx_dropped{0};
+static void tx_task(void*);  // one frame write at a time (broadcast or reply); taken before s_mutex, never after
 static WsRxCallback      s_rx_cb  = nullptr;
 static char              s_api_token[33] = {};
 
@@ -553,6 +562,13 @@ void ws_server_init() {
     configASSERT(s_mutex);
     s_tx_mutex = xSemaphoreCreateMutex();
     configASSERT(s_tx_mutex);
+    // R16: the broadcast sender. 4 KB, priority 2 (the event pump's); without it, the callers write as before.
+    s_txq = xQueueCreate(WS_SERVER_TX_DEPTH, sizeof(TxFrame));
+    if (s_txq && zhac_task_create(tx_task, "ws_tx", 4096, nullptr, 2, nullptr) != pdPASS) {
+        vQueueDelete(s_txq);
+        s_txq = nullptr;
+    }
+    if (!s_txq) ESP_LOGW(TAG, "no broadcast sender task: broadcasts are written by their callers");
 
     httpd_config_t cfg      = HTTPD_DEFAULT_CONFIG();
     cfg.server_port         = 80;
@@ -793,13 +809,62 @@ static esp_err_t send_control(int fd, httpd_ws_frame_t* pkt) {
     return err;
 }
 
+uint32_t ws_server_tx_dropped() { return s_tx_dropped.load(std::memory_order_relaxed); }
+
+// Would a broadcast reach anyone? The table only, no httpd call: the WS log sink broadcasts every log line, and with
+// nobody signed in none of them is worth a copy.
+static bool any_receiver() {
+    const bool auth_on = (s_api_token[0] != '\0');
+    bool any = false;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    for (int i = 0; i < s_fd_count && !any; i++) any = !auth_on || s_fd_authed[i];
+    xSemaphoreGive(s_mutex);
+    return any;
+}
+
+static void broadcast_now(const char* json, size_t len);
+
+static void tx_task(void*) {
+    for (;;) {
+        TxFrame f;
+        if (xQueueReceive(s_txq, &f, portMAX_DELAY) != pdTRUE) continue;
+        s_tx_bytes -= f.len;
+        broadcast_now(f.json, f.len);
+        free(f.json);
+    }
+}
+
 void ws_server_broadcast(const char* json, size_t len) {
     if (!s_server || !s_mutex || !s_tx_mutex) return;
     // A line logged from inside our own send loop would come back here on the
     // same task; the log sink drops it already, and taking s_tx_mutex again
     // would deadlock.
     if (ws_server_in_broadcast()) return;
+    if (!s_txq) { broadcast_now(json, len); return; }
+    if (!any_receiver()) return;
+    // The copy: PSRAM, internal RAM only for a small frame (as the UTF-8 guard's copy in send_locked).
+    char* copy = static_cast<char*>(heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!copy && len <= WS_RX_INTERNAL_MAX) copy = static_cast<char*>(heap_caps_malloc(len, MALLOC_CAP_DEFAULT | MALLOC_CAP_INTERNAL));
+    if (!copy) { s_tx_dropped++; return; }
+    memcpy(copy, json, len);
+    const TxFrame f{copy, len};
+    // Full by count or by bytes: the oldest waiting frame goes (pushes are state; the next one or a reload catches
+    // up). A frame bigger than the byte cap still goes when nothing else waits. Silent: a log line would come back.
+    for (;;) {
+        if (s_tx_bytes + len <= WS_SERVER_TX_BYTES || uxQueueMessagesWaiting(s_txq) == 0) {
+            s_tx_bytes += len;
+            if (xQueueSend(s_txq, &f, 0) == pdTRUE) return;
+            s_tx_bytes -= len;
+        }
+        TxFrame old;
+        if (xQueueReceive(s_txq, &old, 0) != pdTRUE) continue;   // the sender took it meanwhile: try again
+        s_tx_bytes -= old.len;
+        free(old.json);
+        s_tx_dropped++;
+    }
+}
 
+static void broadcast_now(const char* json, size_t len) {
     // Snapshot fd list outside the send loop so we don't hold the mutex
     // while calling potentially blocking httpd API.
     //
