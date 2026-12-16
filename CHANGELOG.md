@@ -7,6 +7,11 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 ## [Unreleased]
 
+### Changed
+
+- **Registry components at exact versions** (review 2026-12-16 R20): `espressif/esp_websocket_client` 1.8.0 and
+  `georgik/lua` 5.5.0~7 (were `^1.5` and `^5.5.0~7`), what the firmware builds resolved and were tested with.
+
 ### Fixed
 
 - **Lua `os.clock()` stood still on the P4 boards** (review 2026-12-16 R21): newlib's `clock()` needs `times()`,

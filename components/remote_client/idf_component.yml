@@ -2,4 +2,4 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 dependencies:
-  espressif/esp_websocket_client: "^1.5"
+  espressif/esp_websocket_client: "==1.8.0"   # exact: what was tested (review 2026-12-16 R20)

@@ -3,4 +3,4 @@
 # `lua` (REQUIRES above) comes from the registry. Declared here, not only in a firmware's main, because ESP-IDF resolves
 # the requirements of every component it discovers: any project that scans zhac-components needs it.
 dependencies:
-  georgik/lua: "^5.5.0~7"
+  georgik/lua: "==5.5.0~7"   # exact: what was tested (review 2026-12-16 R20)
