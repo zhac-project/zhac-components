@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // components/event_bus/event_bus.cpp
 #include "event_bus.h"
+
+#include <atomic>
+
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -407,6 +410,10 @@ uint8_t event_bus_drain(EventType type, uint32_t timeout_ms) {
     return count;
 }
 
+static std::atomic<uint32_t> s_pump_rounds{0};
+
+uint32_t event_bus_pump_rounds() { return s_pump_rounds.load(std::memory_order_relaxed); }
+
 void event_bus_pump_run(void (*tick)(void)) {
     s_pump = xTaskGetCurrentTaskHandle();
     for (;;) {
@@ -414,6 +421,7 @@ void event_bus_pump_run(void (*tick)(void)) {
         if (tick) tick();
         uint8_t processed;
         do {
+            s_pump_rounds.fetch_add(1, std::memory_order_relaxed);   // a flood drains here: it is no stall
             processed = 0;
             for (uint8_t t = 1; t < EVENT_TYPE_COUNT; t++) {
                 processed += event_bus_drain(static_cast<EventType>(t), 0);

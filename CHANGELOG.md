@@ -9,6 +9,9 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 ### Changed
 
+- **event_bus: `event_bus_pump_rounds()`** (review 2026-12-16 R15): rounds the pump has begun, at least one a
+  second; the hub's supervisor treats a count that stops for 3 minutes as a stalled handler.
+
 - **device_cmd: `DEVCMD_NOT_SAVED`** (review 2026-12-16 R02): an "On for" device timer the hub could not save to
   flash; nothing was sent. Text: "the hub could not save the timer: nothing sent, try again".
 

@@ -202,3 +202,7 @@ uint8_t event_bus_drain(EventType type, uint32_t timeout_ms);
 // when given, runs once per wake (the P4 feeds its task watchdog there).
 // Publish is task-context only (no ISR publishers exist).
 void event_bus_pump_run(void (*tick)(void));
+
+// Rounds the pump has begun; 0 before event_bus_pump_run starts. It begins one at least every second, so a count
+// that stops for minutes means a handler that never returns: the hub's supervisor watches it (review 2026-12-16 R15).
+uint32_t event_bus_pump_rounds();
