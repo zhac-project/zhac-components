@@ -96,6 +96,8 @@ void ntp_cfg_start(void) {
     apply();
 }
 
+bool ntp_cfg_server_ok(const char* host) { return !host || !host[0] || zap_ntp_host_ok(host); }
+
 bool ntp_cfg_set_server(const char* host) {
     char clean[kZapNtpHostMax] = {};
     if (host && host[0]) {

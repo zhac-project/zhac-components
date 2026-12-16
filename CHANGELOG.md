@@ -9,6 +9,10 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 ### Changed
 
+- **mqtt_gw / ntp_cfg: settings checked before they apply** (review 2026-12-16 R19): `mqtt_gw_cfg_check` (broker
+  URL, root topic without `+`/`#`, client id: printable ASCII and short enough; a pin of 64 hex digits or ""),
+  `mqtt_gw_cfg_apply` returns false when NVS did not keep a value (was silent), `ntp_cfg_server_ok`.
+
 - **ws_server: broadcasts through a queue and one sender task** (review 2026-12-16 R16): `ws_server_broadcast`
   wrote every socket on the caller's task, up to 3 s per send to a stalled browser; on the wired hub that is the
   event pump (rules, alarm, timers), the status tick and any task that logs. It now copies the frame into a bounded

@@ -29,6 +29,9 @@ bool ntp_cfg_dhcp_server(char* out, size_t cap);
 // host clears the setting, which restores the public default. Returns false
 // when the host is not acceptable (zap_ntp_host_ok) or NVS refuses it.
 bool ntp_cfg_set_server(const char* host);
+// What ntp_cfg_set_server takes: "" (the default servers) or a host zap_ntp_host_ok accepts (review 2026-12-16 R19:
+// the settings request checks every field before it applies one).
+bool ntp_cfg_server_ok(const char* host);
 
 // The server in use: the configured one, else the public default. Stable
 // pointer, safe to hand to the status encoders.

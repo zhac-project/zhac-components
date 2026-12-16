@@ -53,20 +53,23 @@ Cfg read_cfg() {
     return c;
 }
 
-void write_str(const char* key, const char* v) {
+// False when NVS did not keep it (R19: the request then answers an error, not OK).
+bool write_str(const char* key, const char* v) {
     nvs_handle_t h;
-    if (nvs_open(kNs, NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_str(h, key, v);
-    nvs_commit(h);
+    if (nvs_open(kNs, NVS_READWRITE, &h) != ESP_OK) return false;
+    esp_err_t e = nvs_set_str(h, key, v);
+    if (e == ESP_OK) e = nvs_commit(h);
     nvs_close(h);
+    return e == ESP_OK;
 }
 
-void write_u8(const char* key, uint8_t v) {
+bool write_u8(const char* key, uint8_t v) {
     nvs_handle_t h;
-    if (nvs_open(kNs, NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_u8(h, key, v);
-    nvs_commit(h);
+    if (nvs_open(kNs, NVS_READWRITE, &h) != ESP_OK) return false;
+    esp_err_t e = nvs_set_u8(h, key, v);
+    if (e == ESP_OK) e = nvs_commit(h);
     nvs_close(h);
+    return e == ESP_OK;
 }
 
 }  // namespace
@@ -83,31 +86,42 @@ void mqtt_gw_cfg_boot(void) {
              safe[0] ? safe : "(none)", mqtt_gw_get_root_topic());
 }
 
-void mqtt_gw_cfg_apply(JsonDocument& doc) {
+bool mqtt_gw_cfg_check(JsonDocument& doc) {
     const char* url  = doc["broker_url"]      | (const char*)nullptr;
     const char* root = doc["mqtt_root_topic"] | (const char*)nullptr;
     const char* cid  = doc["mqtt_client_id"]  | (const char*)nullptr;
-    if (root && root[0] && strlen(root) < 32) { write_str("root_topic", root); mqtt_gw_set_root_topic(root); }
-    // The broker certificate pin (HS-13), before a URL change restarts the client; "" removes it.
+    const char* pin  = doc["mqtt_tls_pin"]    | (const char*)nullptr;
+    uint8_t raw[32];
+    return (!url || !url[0] || mqtt_cfg_text_ok(url, 127, false)) &&
+           (!root || !root[0] || mqtt_cfg_text_ok(root, 32, true)) &&
+           (!cid || !cid[0] || mqtt_cfg_text_ok(cid, 32, false)) && (!pin || !pin[0] || zap_tls_pin_parse(pin, raw));
+}
+
+bool mqtt_gw_cfg_apply(JsonDocument& doc) {
+    const char* url  = doc["broker_url"]      | (const char*)nullptr;
+    const char* root = doc["mqtt_root_topic"] | (const char*)nullptr;
+    const char* cid  = doc["mqtt_client_id"]  | (const char*)nullptr;
+    bool saved = true;
+    if (root && root[0] && strlen(root) < 32) { saved = write_str("root_topic", root) && saved; mqtt_gw_set_root_topic(root); }
+    // The broker certificate pin (HS-13), before a URL change restarts the client; "" removes it. A pin that is no
+    // fingerprint never gets here: mqtt_gw_cfg_check refuses the request first (R19).
     if (const char* pin = doc["mqtt_tls_pin"] | (const char*)nullptr) {
         uint8_t raw[32];
         char hex[65] = "";
-        if (pin[0] && !zap_tls_pin_parse(pin, raw)) {
-            ESP_LOGW(TAG, "mqtt_tls_pin refused: not a SHA-256 fingerprint (64 hex digits)");
-        } else {
+        if (!pin[0] || zap_tls_pin_parse(pin, raw)) {
             if (pin[0]) zap_tls_pin_format(raw, hex);
-            write_str("tls_pin", hex);
+            saved = write_str("tls_pin", hex) && saved;
             mqtt_gw_set_tls_pin(hex);
         }
     }
-    if (cid && cid[0] && strlen(cid) < 32)    { write_str("client_id", cid);   mqtt_gw_set_client_id(cid); }
+    if (cid && cid[0] && strlen(cid) < 32)    { saved = write_str("client_id", cid) && saved;   mqtt_gw_set_client_id(cid); }
     if (url && url[0] && strlen(url) < 127) {
         const Cfg stored = read_cfg();
         // The address the status showed, without its user name and password,
         // sent back: the broker is unchanged, so the stored URL with them stays
         // (review LOW M6). Otherwise a Save of any other field lost them.
         const bool echo = mqtt_url_is_echo(url, stored.url);
-        if (!echo) write_str("broker_url", url);
+        if (!echo) saved = write_str("broker_url", url) && saved;
         // Only a running client picks it up now; a disabled one gets it from
         // NVS when enabled (mqtt_gw_configure would arm it). A save of the
         // same address reconnects, as it always did.
@@ -115,7 +129,7 @@ void mqtt_gw_cfg_apply(JsonDocument& doc) {
     }
     if (doc["mqtt_enabled"].is<bool>()) {
         const bool en = doc["mqtt_enabled"].as<bool>();
-        write_u8("enabled", en ? 1 : 0);
+        saved = write_u8("enabled", en ? 1 : 0) && saved;
         if (en) {
             const Cfg c = read_cfg();
             if (c.url[0]) { mqtt_gw_configure(c.url, c.root, c.cid); mqtt_gw_on_sta_up(); }
@@ -123,6 +137,8 @@ void mqtt_gw_cfg_apply(JsonDocument& doc) {
             mqtt_gw_stop();
         }
     }
+    if (!saved) ESP_LOGE(TAG, "MQTT settings applied but not all saved: a restart brings the old ones back");
+    return saved;
 }
 
 void mqtt_gw_cfg_fill_status(JsonObject d) {

@@ -10,6 +10,17 @@
 #include <cstring>
 
 // mqtt://user:pass@host:1883 -> mqtt://host:1883, for status and logs.
+// A broker URL, root topic or client id a settings request may carry (review 2026-12-16 R19): shorter than `cap`,
+// printable ASCII, and for a root topic no MQTT wildcard (a publish under it would be dropped).
+inline bool mqtt_cfg_text_ok(const char* s, size_t cap, bool topic) {
+    if (std::strlen(s) >= cap) return false;
+    for (const char* p = s; *p; p++) {
+        const unsigned char c = static_cast<unsigned char>(*p);
+        if (c < 0x20 || c > 0x7E || (topic && (c == '+' || c == '#'))) return false;
+    }
+    return true;
+}
+
 inline void mqtt_url_strip_userinfo(const char* in, char* out, size_t cap) {
     out[0] = '\0';
     if (!in || !in[0]) return;

@@ -12,6 +12,13 @@ static int g_fail = 0;
 #define CHECK(c, m) do { if (c) std::printf("PASS: %s\n", m); else { std::printf("FAIL: %s\n", m); g_fail++; } } while (0)
 
 int main() {
+    // R19 (review 2026-12-16): what a settings request may carry for the broker URL, root topic and client id.
+    CHECK(mqtt_cfg_text_ok("zhac", 32, true) && mqtt_cfg_text_ok("home/hub-1", 32, true), "a plain root topic");
+    CHECK(!mqtt_cfg_text_ok("home/#", 32, true) && !mqtt_cfg_text_ok("a+b", 32, true), "a wildcard is no root topic");
+    CHECK(mqtt_cfg_text_ok("id+#", 32, false), "a client id may hold + and #");
+    CHECK(!mqtt_cfg_text_ok("0123456789012345678901234567890123", 32, false), "32 bytes or more: refused");
+    CHECK(mqtt_cfg_text_ok("0123456789012345678901234567890", 32, false), "31 bytes: fits");
+    CHECK(!mqtt_cfg_text_ok("caf\xc3\xa9", 32, false) && !mqtt_cfg_text_ok("a\tb", 127, false), "printable ASCII only");
     char safe[128];
     mqtt_url_strip_userinfo("mqtt://user:pass@192.168.1.10:1883", safe, sizeof(safe));
     CHECK(std::strcmp(safe, "mqtt://192.168.1.10:1883") == 0, "user:pass@ is stripped for the status");
