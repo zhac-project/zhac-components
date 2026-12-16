@@ -9,6 +9,10 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 ### Changed
 
+- **mqtt_gw: `mqtt_gw_connections()`; a full queue drops before copying** (review 2026-12-16 R18): a count of
+  connections since boot (a caller sees each reconnect), and `mqtt_gw_publish` checks the queue's room before it
+  allocates and copies the message.
+
 - **mqtt_gw / ntp_cfg: settings checked before they apply** (review 2026-12-16 R19): `mqtt_gw_cfg_check` (broker
   URL, root topic without `+`/`#`, client id: printable ASCII and short enough; a pin of 64 hex digits or ""),
   `mqtt_gw_cfg_apply` returns false when NVS did not keep a value (was silent), `ntp_cfg_server_ok`.

@@ -16,6 +16,7 @@
 #include "esp_timer.h"
 #include <cstdio>
 #include <cstdlib>
+#include <atomic>
 #include <cstring>
 #include "task_stacks.h"
 #include "metrics/metrics_macros.h"
@@ -243,6 +244,9 @@ struct PubItem {
 };
 static constexpr int MQTT_PUBQ_DEPTH = 16;
 static QueueHandle_t s_pubq = nullptr;
+static std::atomic<uint32_t> s_connections{0};   // MQTT_EVENT_CONNECTED since boot (R18)
+
+uint32_t mqtt_gw_connections() { return s_connections.load(std::memory_order_relaxed); }
 
 void mqtt_event_handler(void* arg, esp_event_base_t base,
                                 int32_t event_id, void* event_data) {
@@ -258,6 +262,7 @@ void mqtt_event_handler(void* arg, esp_event_base_t base,
             // op holding the mutex while joining this task that is blocked on
             // the same mutex.
             s_connected = true;
+            s_connections.fetch_add(1, std::memory_order_relaxed);
             s_fail_count = 0;
             ESP_LOGI(TAG, "MQTT connected");
             if (s_sub_filter[0]) {
@@ -693,6 +698,14 @@ bool mqtt_gw_publish(const char* topic, const char* payload, size_t payload_len,
     // topic = reconnect churn for the whole gateway. Validate the
     // effective (post-prefix) name and drop on failure.
     if (!mqtt_topic_ok(eff)) {
+        _METRIC_COUNTER_INC(METRIC_MQTT_DROPPED_MSGS, 1);
+        return false;
+    }
+
+    // A full queue drops before anything is copied (review 2026-12-16 R18): a
+    // stalled broker no longer costs a malloc and a copy per message dropped.
+    // The send below still fails if another task took the last slot meanwhile.
+    if (uxQueueSpacesAvailable(s_pubq) == 0) {
         _METRIC_COUNTER_INC(METRIC_MQTT_DROPPED_MSGS, 1);
         return false;
     }

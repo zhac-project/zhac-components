@@ -3,6 +3,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 typedef void (*mqtt_rx_cb_t)(const char* topic,   int topic_len,
                               const char* payload, int payload_len);
@@ -55,6 +56,10 @@ void mqtt_gw_on_sta_up();
 
 /* S3 only — no-ops on P4 */
 bool mqtt_gw_is_connected();
+/* How many times the client has connected since boot (MQTT_EVENT_CONNECTED). A
+ * caller that remembers it sees each reconnect: what went out at QoS 0 while
+ * the broker was away is gone (review 2026-12-16 R18). */
+uint32_t mqtt_gw_connections();
 bool mqtt_gw_is_active();  // true if client exists (not auto-disabled)
 /* True only when the configured broker URL is a verified-TLS scheme
  * (mqtts:// / wss://). Used to gate cleartext-sensitive publishes (e.g. the
