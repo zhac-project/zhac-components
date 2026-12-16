@@ -18,6 +18,7 @@
 #include "remote_backoff.h"
 #include "remote_frame.h"
 #include "remote_nvs.h"
+#include "remote_txq.h"
 #include "utf8_seq.h"   // utf8_valid / utf8_scrub: the send guard (the header lives in ws_server)
 #include "sdkconfig.h"
 
@@ -71,7 +72,9 @@ static uint32_t                    s_auth_enter_ms = 0;    // F22: tick (ms) we 
 static esp_websocket_client_handle_t s_ws = nullptr;
 static TaskHandle_t                s_task = nullptr;
 static QueueHandle_t               s_tx_queue = nullptr;
+static QueueHandle_t               s_alert_queue = nullptr;   // alerts only (remote_txq.h, review 2026-12-16 R17)
 static QueueHandle_t               s_rx_queue = nullptr;
+static constexpr UBaseType_t       kAlertQueueDepth = 8;
 
 // NOTE: deliberately NOT `static`. Task 11 needs to reference this from
 // app_main via an `extern EventGroupHandle_t s_remote_evt;` declaration
@@ -116,12 +119,6 @@ struct RemoteCfg {
 };
 static RemoteCfg s_cfg = {};
 
-// TX queue item — caller-allocated PSRAM blob, ownership transferred.
-struct TxItem {
-    char*  json;
-    size_t len;
-};
-
 // RX queue item — esp_websocket_client gives us frames as raw bytes
 // up to its configured buffer size; we copy to PSRAM and post.
 struct RxItem {
@@ -143,7 +140,9 @@ extern "C" void remote_client_publish_event(const char* name,
     // While a linked hub's link is down an alert waits in the queue, which is sent on READY (an
     // alarm that goes off during an outage or right after a power cut still reaches the app).
     if (!ready && (st == REMOTE_STATE_DISABLED || !remote_event_held_offline(name))) return;
-    if (!remote_event_allowed(name) || !s_tx_queue) return;
+    // Alerts have their own queue (R17): a burst of state pushes must not push one out before it is sent.
+    QueueHandle_t q = remote_event_held_offline(name) ? s_alert_queue : s_tx_queue;
+    if (!remote_event_allowed(name) || !q) return;
 
     // Format the full envelope into a PSRAM blob — transfer ownership
     // to the queue. Bound: 8 KB matches inbound RX cap.
@@ -166,14 +165,14 @@ extern "C" void remote_client_publish_event(const char* name,
     utf8_scrub(buf, n);
 
     TxItem item{ buf, n };
-    if (xQueueSend(s_tx_queue, &item, 0) != pdTRUE) {
+    if (xQueueSend(q, &item, 0) != pdTRUE) {
         // Queue full — drop oldest, free, enqueue this.
         TxItem old{};
-        if (xQueueReceive(s_tx_queue, &old, 0) == pdTRUE) {
+        if (xQueueReceive(q, &old, 0) == pdTRUE) {
             heap_caps_free(old.json);
             s_tx_drops.fetch_add(1);
         }
-        if (xQueueSend(s_tx_queue, &item, 0) != pdTRUE) {
+        if (xQueueSend(q, &item, 0) != pdTRUE) {
             heap_caps_free(buf);
             s_tx_drops.fetch_add(1);
         }
@@ -523,9 +522,25 @@ static void stop_ws_client() {
 
 static void drain_tx_queue() {
     TxItem item{};
-    while (xQueueReceive(s_tx_queue, &item, 0) == pdTRUE) {
-        heap_caps_free(item.json);
-    }
+    while (xQueueReceive(s_tx_queue, &item, 0) == pdTRUE) heap_caps_free(item.json);
+    while (xQueueReceive(s_alert_queue, &item, 0) == pdTRUE) heap_caps_free(item.json);
+}
+
+// One TX queue sent over the link (remote_txq.h): false when a send failed. esp_websocket_client_send_text answers
+// the whole length or nothing usable (<= 0, a timeout included).
+static bool send_queued(QueueHandle_t q, bool keep) {
+    struct RtosQ {
+        QueueHandle_t h;
+        bool pop(TxItem* t) { return xQueueReceive(h, t, 0) == pdTRUE; }
+        bool push_front(const TxItem& t) { return xQueueSendToFront(h, &t, 0) == pdTRUE; }
+    } rq{q};
+    return remote_txq_send(
+        rq, keep,
+        [](const TxItem& t) {
+            return s_ws && esp_websocket_client_send_text(s_ws, t.json, (int)t.len, pdMS_TO_TICKS(2000)) == (int)t.len;
+        },
+        [](const TxItem& t) { heap_caps_free(t.json); },
+        [] { s_tx_drops.fetch_add(1); });
 }
 
 // True when an uplink -- the Wi-Fi STA or the Ethernet port -- is up and holds a non-zero IPv4
@@ -681,13 +696,12 @@ static void task_remote_body(void*) {
                 if (s_connected_since.load() == 0) {
                     s_connected_since.store((uint32_t)(esp_log_timestamp() / 1000));
                 }
-                // Drain TX queue.
-                TxItem tx{};
-                while (xQueueReceive(s_tx_queue, &tx, 0) == pdTRUE) {
-                    if (s_ws) {
-                        esp_websocket_client_send_text(s_ws, tx.json, tx.len, pdMS_TO_TICKS(2000));
-                    }
-                    heap_caps_free(tx.json);
+                // Alerts first, then the rest. A failed send means the link is going: reconnect, and an alert waits
+                // at the front of its queue for the next connection (R17); a state push is dropped, as the
+                // reconnect sends the state again.
+                if (!send_queued(s_alert_queue, true) || !send_queued(s_tx_queue, false)) {
+                    ESP_LOGW(TAG, "send failed: reconnecting");
+                    step(REMOTE_EV_WSS_ERROR);
                 }
                 break;
             }
@@ -751,6 +765,7 @@ static bool s_objects_ready = false;
 static void remote_objects_init_once(void) {
     if (s_objects_ready) return;
     s_tx_queue   = xQueueCreate(CONFIG_ZHAC_REMOTE_TX_QUEUE_DEPTH, sizeof(TxItem));
+    s_alert_queue = xQueueCreate(kAlertQueueDepth, sizeof(TxItem));
     s_rx_queue   = xQueueCreate(4, sizeof(RxItem));
     s_remote_evt = xEventGroupCreate();
 
@@ -759,7 +774,7 @@ static void remote_objects_init_once(void) {
     // but registered once alongside the objects regardless.)
     ws_server_register_reply_hook(REMOTE_VIRTUAL_FD, &remote_client_send_reply);
 
-    s_objects_ready = (s_tx_queue && s_rx_queue && s_remote_evt);
+    s_objects_ready = (s_tx_queue && s_alert_queue && s_rx_queue && s_remote_evt);
 }
 
 // Spawn task_remote if it is not already alive. Respawnable: the DISABLED

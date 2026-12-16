@@ -70,3 +70,8 @@ add_executable(remote_frame_tests
 )
 target_include_directories(remote_frame_tests PRIVATE ../include ${CMAKE_CURRENT_SOURCE_DIR}/../../arduinojson/src)
 add_test(NAME remote_frame COMMAND remote_frame_tests)
+
+# The send loop's queue rules (review 2026-12-16 R17): header only.
+add_executable(remote_txq_tests remote_txq_test.cpp)
+target_include_directories(remote_txq_tests PRIVATE ../include)
+add_test(NAME remote_txq COMMAND remote_txq_tests)

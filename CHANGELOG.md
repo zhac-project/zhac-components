@@ -9,6 +9,12 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 ### Fixed
 
+- **Cloud link: an alarm notice is not lost to a failed send or a burst** (review 2026-12-16 R17): the send loop
+  freed every item after `esp_websocket_client_send_text` whatever it answered, and a full queue pushed out its
+  oldest item, alerts included. Alerts now have a queue of their own (8), sent first; a failed send (anything but
+  the whole length) stops the loop and reconnects, the alert going back to the front of its queue for the next
+  connection, a state push dropped and counted in `tx_drops` (the reconnect sends the state again). The queue rules
+  live in `remote_txq.h`, tested on the host (`remote_txq`).
 - **`simple_rules_init()` says whether it started** (review 2026-12-16 R13): it returns false when an event
   subscription (its type's table full, no memory) or the cron task did not start, with a log line, instead of
   leaving some rules quietly deaf. Every subscription is still tried.
