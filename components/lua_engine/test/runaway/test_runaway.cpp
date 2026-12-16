@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstring>
 #include <pthread.h>
+#include <ctime>
 #include <string>
 
 extern "C" {
@@ -174,7 +175,27 @@ static void test_runaway_pcall_killed_e2e() {
     delete g_e2e;
 }
 
+// ── Case 6: os.clock() is the monotonic clock in seconds (review 2026-12-16 R21). The C library's clock() needs
+//    times(), which the P4 builds lack: it answered -1 for ever there, so a script timing itself saw no time pass.
+//    The firmware's Lua is LUA_32BITS: a float, rounded to its 24-bit significand at this host's uptime.
+static void test_os_clock_is_monotonic() {
+    lua_State* L = new_sandboxed_state();
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    const double before = ts.tv_sec + ts.tv_nsec / 1e9;
+    std::string out;
+    const int st = run_chunk(L, "return string.format('%.6f', os.clock())", out);
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    const double after = ts.tv_sec + ts.tv_nsec / 1e9;
+    const double c = std::strtod(out.c_str(), nullptr);
+    const double tol = after * 1.2e-7 + 1e-5;   // half a float step, and the %.6f rounding
+    assert(st == LUA_OK && c >= before - tol && c <= after + tol);
+    lua_close(L);
+    std::printf("  ok: os.clock() is the monotonic clock (%s s)\n", out.c_str());
+}
+
 int main() {
+    test_os_clock_is_monotonic();
     test_ordinary_pcall();
     test_pcall_cannot_swallow_kill();
     test_xpcall_cannot_swallow_kill();

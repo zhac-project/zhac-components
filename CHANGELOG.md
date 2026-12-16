@@ -9,6 +9,10 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 ### Fixed
 
+- **Lua `os.clock()` stood still on the P4 boards** (review 2026-12-16 R21): newlib's `clock()` needs `times()`,
+  which the P4 builds lack, so it answered -1 for ever (the S31 had one). The sandbox's `os.clock` is now seconds
+  since boot on the monotonic clock, on both boards. The hub's Lua is `LUA_32BITS`, so it is a float whose steps grow
+  with uptime; LUA_API.md points to `zhac.millis()` for intervals.
 - **Cloud link: an alarm notice is not lost to a failed send or a burst** (review 2026-12-16 R17): the send loop
   freed every item after `esp_websocket_client_send_text` whatever it answered, and a full queue pushed out its
   oldest item, alerts included. Alerts now have a queue of their own (8), sent first; a failed send (anything but

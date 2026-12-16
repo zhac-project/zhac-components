@@ -13,6 +13,7 @@
 
 #include <stdarg.h>
 #include <string.h>
+#include <time.h>
 
 #include "esp_log.h"
 
@@ -27,6 +28,16 @@ static void redact(lua_State* L, const char* tbl, const char* name) {
     lua_pushnil(L);
     lua_setfield(L, -2, name);
     lua_pop(L, 1);
+}
+
+// os.clock(): seconds on the monotonic clock (since boot on the hub), not CPU time (review 2026-12-16 R21). The C
+// library's clock() needs times(), which the P4 builds lack: it answered -1 for ever there, and a script timing
+// itself with two calls saw no time pass. The S31 had one. Now both answer the same.
+static int sandboxed_clock(lua_State* L) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return luaL_error(L, "os.clock: no clock");
+    lua_pushnumber(L, (lua_Number)ts.tv_sec + (lua_Number)ts.tv_nsec / 1e9);
+    return 1;
 }
 
 // ── LU-02: pcall / xpcall that cannot swallow the CPU-runaway kill ─────
@@ -106,7 +117,13 @@ bool lua_engine_sandbox_apply(lua_State* L) {
     }
     lua_pop(L, 1);       // package
 
-    // os.* — keep time/clock/date/difftime; remove shell escapes.
+    // os.* — keep time/clock/date/difftime; remove shell escapes. os.clock is the monotonic one (above).
+    lua_getglobal(L, "os");
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, sandboxed_clock);
+        lua_setfield(L, -2, "clock");
+    }
+    lua_pop(L, 1);
     redact(L, "os", "execute");
     redact(L, "os", "exit");
     redact(L, "os", "getenv");
