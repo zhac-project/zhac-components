@@ -20,7 +20,7 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
   with uptime; LUA_API.md points to `zhac.millis()` for intervals.
 - **Cloud link: an alarm notice is not lost to a failed send or a burst** (review 2026-12-16 R17): the send loop
   freed every item after `esp_websocket_client_send_text` whatever it answered, and a full queue pushed out its
-  oldest item, alerts included. Alerts now have a queue of their own (8), sent first; a failed send (anything but
+  oldest item, alerts included. Alerts now have a queue of their own (as deep as the shared one), sent first; a failed send (anything but
   the whole length) stops the loop and reconnects, the alert going back to the front of its queue for the next
   connection, a state push dropped and counted in `tx_drops` (the reconnect sends the state again). The queue rules
   live in `remote_txq.h`, tested on the host (`remote_txq`).

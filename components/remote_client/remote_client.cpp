@@ -74,7 +74,6 @@ static TaskHandle_t                s_task = nullptr;
 static QueueHandle_t               s_tx_queue = nullptr;
 static QueueHandle_t               s_alert_queue = nullptr;   // alerts only (remote_txq.h, review 2026-12-16 R17)
 static QueueHandle_t               s_rx_queue = nullptr;
-static constexpr UBaseType_t       kAlertQueueDepth = 8;
 
 // NOTE: deliberately NOT `static`. Task 11 needs to reference this from
 // app_main via an `extern EventGroupHandle_t s_remote_evt;` declaration
@@ -765,7 +764,8 @@ static bool s_objects_ready = false;
 static void remote_objects_init_once(void) {
     if (s_objects_ready) return;
     s_tx_queue   = xQueueCreate(CONFIG_ZHAC_REMOTE_TX_QUEUE_DEPTH, sizeof(TxItem));
-    s_alert_queue = xQueueCreate(kAlertQueueDepth, sizeof(TxItem));
+    // As deep as the shared queue was: during an outage it held only alerts (nothing else waits offline).
+    s_alert_queue = xQueueCreate(CONFIG_ZHAC_REMOTE_TX_QUEUE_DEPTH, sizeof(TxItem));
     s_rx_queue   = xQueueCreate(4, sizeof(RxItem));
     s_remote_evt = xEventGroupCreate();
 
