@@ -1098,7 +1098,7 @@ static void on_pool_change(const Event&) {
 
 // ── Public API ────────────────────────────────────────────────────────────
 
-void simple_rules_init() {
+bool simple_rules_init() {
     s_rules = static_cast<ParsedRule*>(
         heap_caps_calloc(MAX_CACHED_RULES, sizeof(ParsedRule), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     configASSERT(s_rules);
@@ -1106,22 +1106,27 @@ void simple_rules_init() {
 
     // Queue depths (research 2026-11-18 A8): boot comes once; a slot per timer, as all may fire before the pump runs.
     // ZCL_ATTR: depth 32 -- ~20 reports queue at boot between this subscribe (~3.9 s) and the pump start (~6.25 s).
-    event_bus_subscribe(EventType::ZCL_ATTR,       dispatch_event, nullptr, 32);
-    event_bus_subscribe(EventType::CTRL_BOOT,       dispatch_event, nullptr, 1);
-    event_bus_subscribe(EventType::RULE_EVENT,      dispatch_event);
-    event_bus_subscribe(EventType::RULE_TIMER_FIRE, dispatch_event, nullptr, sizeof s_timers / sizeof s_timers[0]);
-    event_bus_subscribe(EventType::MQTT_MSG,        dispatch_event);
-    event_bus_subscribe(EventType::DEVICE_OFFLINE,  dispatch_event, nullptr, 4);   // at most 4 per ping tick
+    // Every one is tried (the call before `&& ok`); a refused one (its type's table full, no memory) leaves the rules
+    // deaf to that event, and the caller says so (R13).
+    constexpr EventSubHandle kNo = EVENT_SUB_INVALID;
+    bool ok = event_bus_subscribe(EventType::ZCL_ATTR, dispatch_event, nullptr, 32) != kNo;
+    ok = event_bus_subscribe(EventType::CTRL_BOOT,       dispatch_event, nullptr, 1) != kNo && ok;
+    ok = event_bus_subscribe(EventType::RULE_EVENT,      dispatch_event) != kNo && ok;
+    ok = event_bus_subscribe(EventType::RULE_TIMER_FIRE, dispatch_event, nullptr, sizeof s_timers / sizeof s_timers[0]) != kNo && ok;
+    ok = event_bus_subscribe(EventType::MQTT_MSG,        dispatch_event) != kNo && ok;
+    ok = event_bus_subscribe(EventType::DEVICE_OFFLINE,  dispatch_event, nullptr, 4) != kNo && ok;   // at most 4 per ping tick
     // CODEX H-03: re-resolve friendly-name triggers when the device pool changes. The handler re-scans every rule
     // and reads nothing from the event, so one queued event covers any number of joins and leaves.
-    event_bus_subscribe(EventType::DEVICE_JOIN,     on_pool_change, nullptr, 1);
-    event_bus_subscribe(EventType::DEVICE_LEAVE,    on_pool_change, nullptr, 1);
+    ok = event_bus_subscribe(EventType::DEVICE_JOIN,     on_pool_change, nullptr, 1) != kNo && ok;
+    ok = event_bus_subscribe(EventType::DEVICE_LEAVE,    on_pool_change, nullptr, 1) != kNo && ok;
 
     xSemaphoreTakeRecursive(s_mutex, portMAX_DELAY);
     reload_locked();
     xSemaphoreGiveRecursive(s_mutex);
 
-    zhac_task_create(task_cron, "rule_cron", zhac::stack::kRuleCron, nullptr, 2, nullptr);
+    ok = zhac_task_create(task_cron, "rule_cron", zhac::stack::kRuleCron, nullptr, 2, nullptr) == pdPASS && ok;
+    if (!ok) ESP_LOGE(TAG, "an event subscription or the cron task did not start: some rules will not run");
+    return ok;
 }
 
 static void publish_changed(uint16_t rule_id, uint8_t change) {

@@ -271,6 +271,33 @@ target_compile_options(simple_rules_expr_test PRIVATE
 target_link_options(simple_rules_expr_test PRIVATE
     -fsanitize=address,undefined)
 
+# simple_rules_init reports a subscription or task that did not start (review 2026-12-16 R13).
+add_executable(simple_rules_init_test
+    test_init.cpp
+    stubs/host_stubs.cpp
+    ${COMPONENTS_DIR}/simple_rules/simple_rules.cpp
+    ${COMPONENTS_DIR}/simple_rules/dsl_parser.cpp
+    ${COMPONENTS_DIR}/simple_rules/expr_eval.cpp
+    ${COMPONENTS_DIR}/device_cmd/device_cmd.cpp
+    ${COMPONENTS_DIR}/event_bus/event_bus.cpp
+)
+
+target_include_directories(simple_rules_init_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/stubs
+    ${COMPONENTS_DIR}/simple_rules/include
+    ${COMPONENTS_DIR}/event_bus/include
+    ${COMPONENTS_DIR}/rule_store/include
+    ${COMPONENTS_DIR}/zap_common/include
+    ${COMPONENTS_DIR}/zigbee_mgr/include
+    ${COMPONENTS_DIR}/device_shadow/include
+    ${COMPONENTS_DIR}/zhc_adapter/include
+    ${COMPONENTS_DIR}/device_cmd/include
+    ${COMPONENTS_DIR}/mqtt_gw/include
+    ${COMPONENTS_DIR}/cron_parser/include
+)
+
+target_compile_options(simple_rules_init_test PRIVATE -Wall -Wextra -Werror)
+
 # rule.check: a parse without a save (remote rules editing, spec 2026-10-05 §3.3).
 add_executable(simple_rules_check_test
     test_check.cpp
@@ -364,5 +391,6 @@ add_test(NAME simple_rules_action_matrix COMMAND simple_rules_action_matrix_test
 add_test(NAME simple_rules_dsl_structure COMMAND simple_rules_dsl_structure_test)
 add_test(NAME simple_rules_edge_status COMMAND simple_rules_edge_status_test)
 add_test(NAME simple_rules_check COMMAND simple_rules_check_test)
+add_test(NAME simple_rules_init COMMAND simple_rules_init_test)
 add_test(NAME simple_rules_gpio_actions COMMAND simple_rules_gpio_actions_test)
 add_test(NAME simple_rules_sound_strip_actions COMMAND simple_rules_sound_strip_actions_test)

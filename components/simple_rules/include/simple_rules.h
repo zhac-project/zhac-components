@@ -216,7 +216,9 @@ void dsl_set_sound_check(simple_rules_sound_check_t check);
 void simple_rules_resolve_names(ParsedRule* rules, uint16_t count);
 
 // ── Public API ────────────────────────────────────────────────────────────
-void     simple_rules_init();
+// false: an event subscription or the cron task did not start (logged), so some rules will not run; the firmware
+// shows it on its status page and fails the post-update health check with it (review 2026-12-16 R13).
+bool     simple_rules_init();
 void     simple_rules_reload();
 
 // `name` is an optional friendly label ≤ 23 chars; pass nullptr or "" to

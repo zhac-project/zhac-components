@@ -26,7 +26,7 @@ static int s_changed = 0;
 int main() {
     event_bus_init();
     stub_rule_store_reset();
-    simple_rules_init();
+    CHECK(simple_rules_init(), "init: every subscription and the cron task started");
     event_bus_subscribe(EventType::RULE_CHANGED, [](const Event&) { s_changed++; });
 
     char err[96];
