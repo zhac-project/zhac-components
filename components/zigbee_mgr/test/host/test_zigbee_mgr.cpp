@@ -1497,14 +1497,51 @@ int main() {
         CHECK(zb_diag_device_snapshot(A, dv, 16) == 0 && ring_n(ring) == 4,
               "device_log_skips_plumbing: A's log is empty, the ring holds all 4");
         rec(0x0402, Bytes{0x18, 0x06, 0x01, 0x00, 0x00, 0x00, 0x29, 0x10, 0x09}, A);   // a Read Attributes Response on a sensor cluster
-        n = zb_diag_device_snapshot(A, dv, 16);
-        CHECK(n == 1 && !dv[0].f.is_cmd && dv[0].f.id == 0x0000, "device_log: a Read Attributes Response off a housekeeping cluster is logged (attr)");
+        CHECK(zb_diag_device_snapshot(A, dv, 16) == 0 && ring_n(ring) == 5,
+              "device_log: a Read Attributes Response answers a read the hub sent, so it is not logged (the ring keeps it)");
         rec(0x0003, Bytes{0x11, 0x0A, 0x40}, A);   // a cluster command on an input-housekeeping cluster (Identify)
-        CHECK(zb_diag_device_snapshot(A, dv, 16) == 1, "device_log: a cluster command on a housekeeping cluster is not logged");
+        CHECK(zb_diag_device_snapshot(A, dv, 16) == 0, "device_log: a cluster command on a housekeeping cluster is not logged");
         rec(0x0006, Bytes{0x11, 0x0B, 0x40}, A);   // a remote's cluster command is a real gap
         n = zb_diag_device_snapshot(A, dv, 16);
-        CHECK(n == 2 && dv[1].cluster_id == 0x0006 && dv[1].f.is_cmd && dv[1].f.cluster_specific && dv[1].f.id == 0x40,
+        CHECK(n == 1 && dv[0].cluster_id == 0x0006 && dv[0].f.is_cmd && dv[0].f.cluster_specific && dv[0].f.id == 0x40,
               "device_log: a cluster-specific command off a housekeeping cluster is logged (cmd)");
+        rec(0x0402, Bytes{0x18, 0x07, 0x0A, 0x00, 0x00, 0x29, 0x10, 0x09}, A);   // a global Report Attributes is the device's own data
+        CHECK(zb_diag_device_snapshot(A, dv, 16) == 2, "device_log: a global Report Attributes is logged (attr)");
+
+        // device_log_skips_read_responses: the IAS interview reads 0x0500 0x0010; its answer is in the ring only
+        zb_diag_reset();
+        const Bytes kIasRead = {0x18, 0x08, 0x01, 0x10, 0x00, 0x00, 0xF0, 1, 2, 3, 4, 5, 6, 7, 8};   // Read Attributes Response: 0x0010 = an IEEE address
+        rec(0x0500, kIasRead, A);
+        n = ring_n(ring);
+        CHECK(n == 1 && ring[0].cluster_id == 0x0500 && ring[0].attr_or_cmd_id == 0x0010 && ring[0].is_cmd == 0,
+              "device_log_skips_read_responses: the ring holds the 0x0500 read response under attribute 0x0010");
+        CHECK(zb_diag_device_snapshot(A, dv, 16) == 0, "device_log_skips_read_responses: the device log does not");
+        rec(0x0500, Bytes{0x18, 0x09, 0x01, 0x10}, A);   // cut after the command id: still a read response
+        CHECK(zb_diag_device_snapshot(A, dv, 16) == 0, "device_log_skips_read_responses: a read response cut before its id is not logged either");
+
+        // device_log_skips_tuya_mcu_housekeeping: the hub answers or handles 0x11 / 0x24 / 0x25 itself
+        zb_diag_reset();
+        rec(0xEF00, Bytes{0x19, 0x0A, 0x11, 0x00, 0x00}, A);   // MCU version request
+        rec(0xEF00, Bytes{0x19, 0x0B, 0x24, 0x00, 0x00}, A);   // time sync request
+        rec(0xEF00, Bytes{0x19, 0x0C, 0x25, 0x00, 0x01, 0x00}, A);
+        CHECK(ring_n(ring) == 3 && zb_diag_device_snapshot(A, dv, 16) == 0,
+              "device_log_skips_tuya_mcu_housekeeping: 0xEF00 commands 0x11, 0x24, 0x25 are in the ring, not in the device log");
+
+        // device_log_keeps_tuya_data_reports: the rest of 0xEF00 is the device's data
+        rec(0xEF00, Bytes{0x19, 0x0D, 0x02, 0x00, 0x01, 0x01, 0x01, 0x00, 0x01, 0x01}, A);   // dp report (cmd 0x02)
+        n = zb_diag_device_snapshot(A, dv, 16);
+        CHECK(n == 1 && dv[0].cluster_id == 0xEF00 && dv[0].f.is_cmd && dv[0].f.cluster_specific && dv[0].f.id == 0x02,
+              "device_log_keeps_tuya_data_reports: 0xEF00 command 0x02 is in the device log");
+        rec(0x0006, Bytes{0x19, 0x0E, 0x11, 0x00}, A);   // 0x11 is Tuya housekeeping on 0xEF00 only
+        CHECK(zb_diag_device_snapshot(A, dv, 16) == 2, "device_log: command 0x11 off 0xEF00 is a real command, logged");
+
+        // device_log_keeps_mfr_reports: a manufacturer-specific Report Attributes on 0xFCC0
+        zb_diag_reset();
+        rec(0xFCC0, kXiaomi, A);
+        n = zb_diag_device_snapshot(A, dv, 16);
+        CHECK(n == 1 && dv[0].cluster_id == 0xFCC0 && !dv[0].f.is_cmd && dv[0].f.id == 0xFFF7 && dv[0].f.has_mfr && dv[0].f.mfr == 0x115F,
+              "device_log_keeps_mfr_reports: the Xiaomi report on 0xFCC0 is in the device log (attr 0xFFF7, mfr 0x115F)");
+
         // a frame too short for its header has no command id: it may be a real report, so it is logged (no id) and counted
         zb_diag_reset();
         rec(0x0402, Bytes{0x1C, 0x5F}, A);

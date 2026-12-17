@@ -45,8 +45,11 @@ struct ZbUnhandledFrame {
 void zb_diag_init();
 
 // A frame no converter took. It always goes to the global ring (with id 0 when the frame has none). It also goes to the
-// device's own log when ieee != 0, unless it is ZCL plumbing: a global command other than 0x0A / 0x01 (with a known
-// command id), or any frame on an input-housekeeping cluster.
+// device's own log when ieee != 0, unless it is ZCL plumbing. The log keeps what the device itself sends: a global
+// Report Attributes (0x0A) and cluster-specific commands. Left out: every other global command (Read Attributes
+// Response, Default / Configure Reporting / Write responses ... answer something the hub asked), any frame on an
+// input-housekeeping cluster, and the Tuya MCU housekeeping commands 0x11 / 0x24 / 0x25 on cluster 0xEF00 (the hub
+// handles them). A frame shorter than its header is kept (no id).
 void zb_diag_record_unhandled(uint16_t cluster_id, const uint8_t* zcl, size_t len, uint64_t ieee);
 
 // Snapshot the current ring (caller-provided buffer). Returns count copied.

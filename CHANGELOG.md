@@ -24,8 +24,11 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
   goes to the hub-wide list; it now also goes to a log of its own device (`zb_diag_device_snapshot`): the first 8
   kinds of frame (cluster, attribute or command id, manufacturer code) with a count each, in RAM only (about 22 KB of
   PSRAM), kept by IEEE so a reused slot never shows another device's frames, and dropped when the device is removed
-  (`zb_diag_forget`, called by `device_cmd_remove`). ZCL plumbing is left out (a Default, Configure Reporting or
-  Write response, anything on a housekeeping cluster), so replies the interview asked for do not fill the 8 entries.
+  (`zb_diag_forget`, called by `device_cmd_remove`). The log keeps only what the device itself sends: global Report
+  Attributes and cluster-specific commands. Every other global command is left out (a Read Attributes, Default,
+  Configure Reporting or Write response answers something the hub asked), and so is anything on a housekeeping
+  cluster and the Tuya MCU housekeeping commands 0x11, 0x24 and 0x25 on cluster 0xEF00 (the hub answers or handles
+  them itself), so the interview's own reads and replies do not fill the 8 entries.
   `zb_diag_frame_id()` is the one parse of a raw frame's header and first id; it never reads past the frame.
 
 Not tested on hardware yet.
@@ -61,11 +64,11 @@ Not tested on hardware yet.
 - **The list of unhandled frames filed an attribute report under the wrong id** (`zigbee_mgr`): the hub used the
   third byte of the frame, which is the command id (0x0A for every report, so all reports of a cluster shared one
   entry), or a byte of the manufacturer code on a manufacturer-specific frame (Xiaomi reports); the older ZNP path
-  read the first two payload bytes of any global command (a Default Response was filed under its status). It now
-  files a report under the first attribute id it carries, any other frame under its command id, and a short frame
-  under no id. `zb_diag_record_unhandled` takes the raw frame instead of an id, and the list's `cluster_specific`
-  field is `is_cmd` (0 = attribute, 1 = command); zhac-wired-core changes its two callers with this. Host tests
-  `zigbee_mgr_host`, `device_cmd_host`. Not tested on hardware yet.
+  read the first two payload bytes of any global command (a Default Response was filed under the answered command id
+  with its status in the high byte). It now files a report under the first attribute id it carries, any other frame
+  under its command id, and a short frame under no id. `zb_diag_record_unhandled` takes the raw frame instead of an
+  id, and the list's `cluster_specific` field is `is_cmd` (0 = attribute, 1 = command); zhac-wired-core changes its
+  two callers with this. Host tests `zigbee_mgr_host`, `device_cmd_host`. Not tested on hardware yet.
 - **Lua `os.clock()` stood still on the P4 boards** (review 2026-12-16 R21): newlib's `clock()` needs `times()`,
   which the P4 builds lack, so it answered -1 for ever (the S31 had one). The sandbox's `os.clock` is now seconds
   since boot on the monotonic clock, on both boards. The hub's Lua is `LUA_32BITS`, so it is a float whose steps grow

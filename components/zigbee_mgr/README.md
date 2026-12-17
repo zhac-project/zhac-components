@@ -266,9 +266,12 @@ code needs the 5-byte header. A frame shorter than its header has no id and no c
 Each device also has a log of its first 8 distinct frames (`ZB_DIAG_DEVICE_MAX`),
 `(cluster, id, kind, manufacturer code)` with a count that saturates at 65535, in
 PSRAM (`ZAP_MAX_DEVICES` blocks found by IEEE, RAM only, same lock as the ring).
-ZCL plumbing is left out of it: a global command other than 0x0A / 0x01, and every
-frame on an input-housekeeping cluster (`zcl_cluster_is_housekeeping_in`); the ring
-keeps everything. `device_cmd_remove` calls `zb_diag_forget`.
+It keeps what the device itself sends: a global Report Attributes (0x0A) and
+cluster-specific commands. ZCL plumbing is left out of it: every other global command
+(a Read Attributes Response answers a read the hub sent), every frame on an
+input-housekeeping cluster (`zcl_cluster_is_housekeeping_in`), and the Tuya MCU
+housekeeping commands 0x11 / 0x24 / 0x25 on cluster 0xEF00; the ring keeps everything.
+`device_cmd_remove` calls `zb_diag_forget`.
 
 Backs `/api/diagnostics/unhandled` so an operator can decide whether a
 miss is a genuine pipeline gap or a benign ZCL housekeeping frame.

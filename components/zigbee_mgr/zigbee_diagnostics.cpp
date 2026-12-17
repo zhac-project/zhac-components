@@ -83,13 +83,22 @@ bool same_frame(const ZbFrameId& a, const ZbFrameId& b) {
            a.has_mfr == b.has_mfr && a.cluster_specific == b.cluster_specific;
 }
 
-// ZCL plumbing, not a gap: a global command other than Report Attributes / Read Attributes Response (a header that
-// parsed, so its command id is known: Default / Configure Reporting / Write responses, Discover ...), or any frame
-// on a cluster every device serves for housekeeping (the interview's Basic reads, OTA queries, Poll Control check-ins).
+// ZCL plumbing, not a gap, for the device log: it keeps what the device itself sends, a global Report Attributes (0x0A)
+// and cluster-specific commands. Every other global command is plumbing (Read Attributes Response, Default /
+// Configure Reporting / Write responses, Discover ...: replies to something the hub asked), and so is any frame on a
+// cluster every device serves for housekeeping (the interview's Basic reads, OTA queries, Poll Control check-ins). On
+// the Tuya cluster the MCU housekeeping commands 0x11 / 0x24 / 0x25 are plumbing too: the hub answers them itself.
+// A frame shorter than its header has no command id and may be a real report, so it is kept.
 // ponytail: a remote's Scenes / Groups commands are not logged per device (input housekeeping); the static
-// `output_clusters` gap names them for a generic device.
-bool is_plumbing(uint16_t cluster_id, const ZbFrameId& f) {
-    return zcl_cluster_is_housekeeping_in(cluster_id) || (f.is_cmd && !f.cluster_specific && f.has_id);
+// `output_clusters` gap names them for a generic device. Tuya 0x11 / 0x24 / 0x25 are hardcoded; a table if more
+// clusters get their own housekeeping.
+bool is_plumbing(uint16_t cluster_id, const uint8_t* zcl, size_t len) {
+    if (zcl_cluster_is_housekeeping_in(cluster_id)) return true;
+    zhc::ZclHeader h{};
+    size_t hl = 0;
+    if (!zhc::parse_zcl_header({zcl, zcl ? len : 0}, h, hl)) return false;
+    if (!h.cluster_specific) return h.command_id != 0x0A;
+    return cluster_id == 0xEF00 && (h.command_id == 0x11 || h.command_id == 0x24 || h.command_id == 0x25);
 }
 
 DevBlock* find_block_locked(uint64_t ieee) {
@@ -176,7 +185,7 @@ void zb_diag_record_unhandled(uint16_t cluster_id, const uint8_t* zcl, size_t le
     s_ring[idx].count++;
     s_ring[idx].last_seen_s = now_s();
     s_ring[idx].last_ieee   = ieee;
-    if (ieee && s_dev && !is_plumbing(cluster_id, f)) log_device_locked(ieee, cluster_id, f);
+    if (ieee && s_dev && !is_plumbing(cluster_id, zcl, len)) log_device_locked(ieee, cluster_id, f);
     xSemaphoreGive(s_mtx);
 }
 
