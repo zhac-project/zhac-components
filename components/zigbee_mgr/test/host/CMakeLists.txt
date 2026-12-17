@@ -43,6 +43,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(COMPONENTS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../..)
 
+# zigbee_diagnostics.cpp parses the ZCL header with embedded-zhc's zhc::parse_zcl_header (src/zcl/header.cpp, which zhc_adapter
+# compiles into the firmware). The root: $EMBEDDED_ZHC_PATH, else the sibling checkout (as in the zhc_adapter host CMake).
+if(DEFINED ENV{EMBEDDED_ZHC_PATH})
+    set(EZHC_ROOT $ENV{EMBEDDED_ZHC_PATH})
+else()
+    get_filename_component(EZHC_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../embedded-zhc ABSOLUTE)
+endif()
+
 set(ZIGBEE_MGR_SRCS
     ${COMPONENTS_DIR}/zigbee_mgr/zigbee_mgr.cpp
     ${COMPONENTS_DIR}/zigbee_mgr/zigbee_interview.cpp
@@ -73,6 +81,7 @@ add_executable(zigbee_mgr_host_test
     stubs/nvs_stub.cpp
     stubs/nvs_u8_stub.cpp
     stubs/zap_store_platform_stub.cpp
+    ${EZHC_ROOT}/src/zcl/header.cpp
     ${ZIGBEE_MGR_SRCS}
     ${SUPPORT_SRCS}
 )
@@ -82,6 +91,7 @@ target_include_directories(zigbee_mgr_host_test PRIVATE
     ${COMPONENTS_DIR}/zigbee_mgr/include
     ${COMPONENTS_DIR}/znp_driver/include      # REAL znp_driver.h / znp_confirm.h (impl mocked)
     ${COMPONENTS_DIR}/zhc_adapter/include      # REAL zhc_adapter.h (impl stubbed)
+    ${EZHC_ROOT}/include                       # zhc/zcl/header.hpp (zigbee_diagnostics.cpp)
     ${COMPONENTS_DIR}/device_shadow/include
     ${COMPONENTS_DIR}/event_bus/include
     ${COMPONENTS_DIR}/zap_store/include

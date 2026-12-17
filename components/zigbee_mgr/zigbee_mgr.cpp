@@ -702,12 +702,7 @@ static void zcl_publish_raw_fallback(const AfRawFrame& frame,
     const uint8_t fc  = zcl[0];
     const uint8_t cmd = zcl[2];
     const bool cs = (fc & 0x03) == 0x01;
-    uint16_t ac = cmd;
-    if (!cs && data_len >= 5) {
-        ac = static_cast<uint16_t>(zcl[3]) |
-             (static_cast<uint16_t>(zcl[4]) << 8);
-    }
-    zb_diag_record_unhandled(frame.cluster_id, ac, cs,
+    zb_diag_record_unhandled(frame.cluster_id, zcl, data_len,
                               dev ? dev->ieee_addr : 0);
 
     Event raw_ev{};

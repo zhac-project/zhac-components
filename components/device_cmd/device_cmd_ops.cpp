@@ -17,6 +17,7 @@
 #include "zap_common.h"
 #include "zap_store.h"
 #include "zhc_adapter.h"
+#include "zigbee_diagnostics.h"
 #include "zigbee_mgr.h"
 #include "zigbee_pool.h"
 
@@ -119,6 +120,7 @@ DevCmdResult device_cmd_remove(uint64_t ieee, bool hard) {
         if (s_removed) s_removed(ieee);   // the core's own records: options, group mirror (PB-08)
         ESP_LOGI(TAG, "removed 0x%016llX (hard)", static_cast<unsigned long long>(ieee));
     }
+    zb_diag_forget(ieee);   // its unhandled-frame log goes with it (R4); a device paired under this IEEE again starts empty
     // Gone from this hub, soft or hard: the web UI drops the row, Home
     // Assistant retracts the entities, the rules re-resolve. A backend that
     // owns removal may have published this already; every listener is

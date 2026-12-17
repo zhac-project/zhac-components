@@ -558,6 +558,25 @@ int main() {
     arm(); stub_pool_set(IEEE, 0, 1, "m", "n");
     CHECK(device_cmd_remove(IEEE, false) == DEVCMD_OK && g_store.leave_reqs == 0, "no leave request to nwk 0 (that is the coordinator)");
 
+    // ── remove_forgets_the_device_log: every path that returns OK drops the device's unhandled-frame log (R4 D5) ──
+    arm();
+    CHECK(device_cmd_remove(IEEE, false) == DEVCMD_OK && g_store.diag_forgets == 1 && g_store.diag_forget_ieee == IEEE,
+          "remove_forgets_the_device_log: soft remove forgets the log, with the IEEE");
+    arm();
+    CHECK(device_cmd_remove(IEEE, true) == DEVCMD_OK && g_store.diag_forgets == 1 && g_store.diag_forget_ieee == IEEE,
+          "remove_forgets_the_device_log: hard remove forgets the log");
+    arm(); g_have_backend = true;
+    CHECK(device_cmd_remove(IEEE, true) == DEVCMD_OK && g_store.diag_forgets == 1,
+          "remove_forgets_the_device_log: hard remove through a backend forgets the log once");
+    stub_reset(); stub_pool_clear();
+    CHECK(device_cmd_remove(IEEE, true) == DEVCMD_OK && g_store.diag_forgets == 1 && g_store.diag_forget_ieee == IEEE,
+          "remove_forgets_the_device_log: hard remove of an unknown device forgets the log");
+    stub_reset(); stub_pool_clear();
+    CHECK(device_cmd_remove(IEEE, false) == DEVCMD_NOT_FOUND && g_store.diag_forgets == 0,
+          "remove_forgets_the_device_log: soft remove of an unknown device (not found) forgets nothing");
+    CHECK(device_cmd_remove(0, true) == DEVCMD_BAD_ARGS && g_store.diag_forgets == 0,
+          "remove_forgets_the_device_log: ieee 0 (bad args) forgets nothing");
+
     // ── remove: the core's own per-device records (options, group mirror) go with a hard remove only (PB-08) ──
     device_cmd_set_removed_hook([](uint64_t ieee) { g_removed_calls++; g_removed_ieee = ieee; });
     arm(); g_removed_calls = 0;
@@ -585,6 +604,7 @@ int main() {
     CHECK(device_cmd_remove(IEEE, false) == DEVCMD_LOCAL && device_cmd_remove(IEEE, true) == DEVCMD_LOCAL &&
           stub_pool_has_device() && !stub_pool_removed_flag() && g_store.deletes == 0 && g_store.leave_reqs == 0,
           "local device: soft and hard remove refused, nothing touched");
+    CHECK(g_store.diag_forgets == 0, "local device: a refused remove forgets no log");
 
     // ── pre-hook: the hub consumes its own keys (timers) before the pool lookup and the radio ──
     CHECK(std::strcmp(device_cmd_result_str(DEVCMD_TIMER_ORDER), "Turn-off time is before turn-on time") == 0 &&
