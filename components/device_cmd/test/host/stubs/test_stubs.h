@@ -28,6 +28,7 @@ struct StubStore {
     bool pool_had_device_at_delete = false;   // R-11: the record must go after the pool entry
     int changed_calls = 0; uint64_t changed_ieee = 0;
     int leave_events = 0; uint64_t leave_event_ieee = 0;
+    int diag_forgets = 0; uint64_t diag_forget_ieee = 0;   // zb_diag_forget: the device's unhandled-frame log dropped (R4)
 };
 extern bool g_keep_result;   // what device_shadow_keep answers (true by default; false = table full)
 extern int g_text_puts;   // device_shadow_text_put calls since stub_reset

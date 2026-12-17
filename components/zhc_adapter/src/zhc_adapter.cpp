@@ -1505,6 +1505,20 @@ extern "C" bool zhac_adapter_has_def(uint64_t ieee,
             != nullptr;
 }
 
+// The device's support level and its static gaps (R4, D3): "a registry definition resolves" is the lookup the device
+// page's exposes use (the kept applicationVersion included); everything else is zhc_fallback::classify's.
+extern "C" zhac_support_t zhac_adapter_support(const ZapDevice* dev, zhac_support_gap_t gaps[ZHAC_SUPPORT_GAPS_MAX],
+                                               size_t* n_gaps) {
+    if (!n_gaps) return ZHAC_SUPPORT_UNKNOWN;
+    if (!dev || !gaps) {
+        *n_gaps = 0;
+        return ZHAC_SUPPORT_UNKNOWN;
+    }
+    const bool registry_def = dev->model_id[0] != '\0' &&
+        find_definition(dev->model_id, dev->manufacturer_name, app_version_of(dev->ieee_addr)) != nullptr;
+    return zhc_fallback::classify(*dev, registry_def, gaps, n_gaps);
+}
+
 extern "C" uint8_t zhac_adapter_power_source_override(const char* model_id,
                                                        const char* manufacturer_name) {
     if (!model_id || !model_id[0]) return 0;

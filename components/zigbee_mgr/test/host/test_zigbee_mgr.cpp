@@ -45,6 +45,7 @@
 #include "zigbee_pool.h"
 #include "zigbee_configure_queue.h"
 #include "zigbee_interview_utils.h"   // zigbee_parse_basic_identity (G14)
+#include "zigbee_diagnostics.h"        // the unhandled-frame ring and the per-device log (G20)
 #include "zap_common.h"
 #include "zap_store.h"
 #include "zhc_adapter.h"   // zhac_shadow_update_fn_t (G12 battery mirroring)
@@ -1381,6 +1382,229 @@ int main() {
         CHECK(!zigbee_apply_power_source_when_unknown(nullptr, 0x01), "no device: nothing");
         CHECK(!zigbee_apply_power_source_when_unknown(plug, 0) && plug->power_source == 0x01, "value 0 changes nothing");
         pool_clear();
+    }
+
+    // ── G20: unhandled frames — one id parse, and a log per device (R4 D5) ──
+    // The ring used to file a frame under zcl[2]: the command id (0x0A for every report), or a byte of the
+    // manufacturer code on a manufacturer-specific frame. zb_diag_frame_id is the one parse; the device log is
+    // keyed by IEEE, so a reused pool slot never shows another device's frames.
+    {
+        printf("\nG20 unhandled frames: id parse and per-device log\n");
+        using Bytes = std::vector<uint8_t>;
+        const Bytes kReport  = {0x18, 0x01, 0x0A, 0x00, 0x00, 0x29, 0x10, 0x09};
+        const Bytes kXiaomi  = {0x1C, 0x5F, 0x11, 0x01, 0x0A, 0xF7, 0xFF, 0x41};
+        const Bytes kDefRsp  = {0x18, 0x03, 0x0B, 0x01, 0x00};
+        auto rec = [](uint16_t cluster, const Bytes& f, uint64_t ieee) {
+            zb_diag_record_unhandled(cluster, f.data(), f.size(), ieee);
+        };
+        auto report_of = [](uint16_t attr) {   // a global Report Attributes frame for one attribute
+            return Bytes{0x18, 0x01, 0x0A, uint8_t(attr & 0xFF), uint8_t(attr >> 8), 0x29, 0x10, 0x09};
+        };
+        auto ring_n = [](ZbUnhandledFrame* out) { return zb_diag_snapshot(out, 40); };
+        const uint64_t A = 0x00124B00AAAA0001ULL, B = 0x00124B00BBBB0002ULL, C = 0x00124B00CCCC0003ULL;
+        ZbDevUnhandled dv[16];
+        ZbUnhandledFrame ring[40];
+        zb_diag_init();
+        zb_diag_reset();
+
+        // frame_id_*: the parse
+        ZbFrameId f = zb_diag_frame_id(kReport.data(), kReport.size());
+        CHECK(!f.is_cmd && f.has_id && f.id == 0x0000 && !f.has_mfr && !f.cluster_specific,
+              "frame_id_report_first_attr: a global report -> attr, the first attribute id, no mfr");
+        f = zb_diag_frame_id(kXiaomi.data(), kXiaomi.size());
+        CHECK(!f.is_cmd && f.has_id && f.id == 0xFFF7 && f.has_mfr && f.mfr == 0x115F,
+              "frame_id_mfr_specific_report: the Xiaomi report -> attr 0xFFF7, mfr 0x115F (not 0x5F / 0x11)");
+        const Bytes cc = {0x11, 0x07, 0x02};
+        f = zb_diag_frame_id(cc.data(), cc.size());
+        CHECK(f.is_cmd && f.has_id && f.id == 0x02 && !f.has_mfr && f.cluster_specific,
+              "frame_id_cluster_command: a cluster command -> cmd 0x02, cluster_specific");
+        const Bytes mc = {0x05, 0x02, 0x10, 0x33, 0x07};
+        f = zb_diag_frame_id(mc.data(), mc.size());
+        CHECK(f.is_cmd && f.has_id && f.id == 0x07 && f.has_mfr && f.mfr == 0x1002 && f.cluster_specific,
+              "frame_id_mfr_cluster_command: a mfr-specific cluster command -> cmd 0x07, mfr 0x1002");
+        f = zb_diag_frame_id(kDefRsp.data(), kDefRsp.size());
+        CHECK(f.is_cmd && f.has_id && f.id == 0x0B && !f.cluster_specific,
+              "frame_id_default_response: a Default Response -> cmd 0x0B, not cluster_specific");
+        f = zb_diag_frame_id(nullptr, 5);
+        CHECK(f.is_cmd && !f.has_id && !f.has_mfr && f.id == 0 && f.mfr == 0, "frame_id: a null frame counts as length 0");
+
+        // frame_id_every_prefix: cut each frame to every length, with 0xEE after it; nothing may read past `len`
+        for (const Bytes* fr : {&kXiaomi, &kReport}) {
+            const bool mfr = fr == &kXiaomi;
+            for (size_t n = 0; n <= fr->size(); n++) {
+                uint8_t buf[16];
+                std::memset(buf, 0xEE, sizeof buf);
+                std::memcpy(buf, fr->data(), n);
+                f = zb_diag_frame_id(buf, n);
+                const size_t hdr = mfr ? 5 : 3;
+                bool ok = (f.id & 0xFF) != 0xEE && (f.id >> 8) != 0xEE && (f.mfr & 0xFF) != 0xEE && (f.mfr >> 8) != 0xEE;
+                if (n < hdr)            ok = ok && f.is_cmd && !f.has_mfr && !f.has_id && f.id == 0 && f.mfr == 0;
+                else if (n < hdr + 2)   ok = ok && !f.is_cmd && f.has_mfr == mfr && f.mfr == (mfr ? 0x115F : 0) && !f.has_id;
+                else                    ok = ok && !f.is_cmd && f.has_mfr == mfr && f.has_id && f.id == (mfr ? 0xFFF7 : 0x0000);
+                char msg[96];
+                std::snprintf(msg, sizeof msg, "frame_id_every_prefix: %s frame cut to %zu bytes",
+                              mfr ? "mfr-specific" : "plain", n);
+                CHECK(ok, msg);
+            }
+        }
+
+        // the ring files a report under its attribute id, a manufacturer-specific one under the right id
+        zb_diag_reset();
+        rec(0x0402, kReport, A);
+        uint16_t n = ring_n(ring);
+        CHECK(n == 1 && ring[0].cluster_id == 0x0402 && ring[0].attr_or_cmd_id == 0x0000 && ring[0].is_cmd == 0,
+              "ring_files_report_by_attr_id: a 0x0402 report of attribute 0 -> id 0x0000, attr (was 0x0A)");
+        zb_diag_reset();
+        rec(0xFCC0, kXiaomi, A);
+        n = ring_n(ring);
+        CHECK(n == 1 && ring[0].attr_or_cmd_id == 0xFFF7 && ring[0].is_cmd == 0,
+              "ring_files_report_by_attr_id: the Xiaomi report -> id 0xFFF7, attr (was a mfr-code byte)");
+        zb_diag_reset();
+        rec(0x0402, report_of(1), A);
+        rec(0x0402, Bytes{0x11, 0x08, 0x01}, A);   // cluster command 1 and attribute 1
+        n = ring_n(ring);
+        CHECK(n == 2, "ring: the key is (cluster, id, is_cmd): attribute 1 and command 1 are two entries");
+
+        // device_log_keyed_by_ieee
+        zb_diag_reset();
+        rec(0x0402, report_of(1), A);
+        rec(0x0402, report_of(2), A);
+        rec(0x0402, report_of(1), B);
+        CHECK(zb_diag_device_snapshot(A, dv, 16) == 2 && zb_diag_device_snapshot(B, dv, 16) == 1,
+              "device_log_keyed_by_ieee: A holds 2, B holds 1");
+        zb_diag_forget(A);
+        CHECK(zb_diag_device_snapshot(A, dv, 16) == 0 && zb_diag_device_snapshot(B, dv, 16) == 1,
+              "device_log_keyed_by_ieee: forget(A) leaves A empty and B with 1");
+        rec(0x0006, Bytes{0x11, 0x09, 0x02}, C);
+        n = zb_diag_device_snapshot(C, dv, 16);
+        CHECK(n == 1 && dv[0].cluster_id == 0x0006 && dv[0].f.id == 0x02 && dv[0].f.is_cmd && dv[0].count == 1,
+              "device_log_keyed_by_ieee: a new device takes the freed block and holds only its own frame");
+        CHECK(zb_diag_device_snapshot(A, dv, 16) == 0, "device_log_keyed_by_ieee: the freed block shows nothing of A");
+        rec(0x0402, report_of(7), A);   // the same IEEE paired again
+        n = zb_diag_device_snapshot(A, dv, 16);
+        CHECK(n == 1 && dv[0].f.id == 7 && dv[0].count == 1, "device_log_keyed_by_ieee: a re-paired IEEE starts with an empty log");
+        CHECK(zb_diag_device_snapshot(A, dv, 0) == 0 && zb_diag_device_snapshot(A, nullptr, 16) == 0 && zb_diag_device_snapshot(0, dv, 16) == 0,
+              "device_log: max 0, no buffer, ieee 0 -> 0");
+        zb_diag_forget(0);   // no device: a no-op
+        zb_diag_forget(0x00124B00DDDD0004ULL);   // a device with no log: a no-op
+
+        // device_log_skips_plumbing: ZCL's own housekeeping never fills the 8 entries
+        zb_diag_reset();
+        rec(0x0006, kDefRsp, A);                                              // a Default Response
+        rec(0x0402, Bytes{0x18, 0x04, 0x07, 0x00}, A);                        // a Configure Reporting Response
+        rec(0x0000, Bytes{0x18, 0x05, 0x01, 0x05, 0x00, 0x00, 0x42, 0x01, 0x41}, A);   // a Read Attributes Response on Basic
+        rec(0x0019, Bytes{0x01, 0x05, 0x01, 0x00, 0x7C, 0x11}, A);             // an OTA Query Next Image
+        CHECK(zb_diag_device_snapshot(A, dv, 16) == 0 && ring_n(ring) == 4,
+              "device_log_skips_plumbing: A's log is empty, the ring holds all 4");
+        rec(0x0402, Bytes{0x18, 0x06, 0x01, 0x00, 0x00, 0x00, 0x29, 0x10, 0x09}, A);   // a Read Attributes Response on a sensor cluster
+        CHECK(zb_diag_device_snapshot(A, dv, 16) == 0 && ring_n(ring) == 5,
+              "device_log: a Read Attributes Response answers a read the hub sent, so it is not logged (the ring keeps it)");
+        rec(0x0003, Bytes{0x11, 0x0A, 0x40}, A);   // a cluster command on an input-housekeeping cluster (Identify)
+        CHECK(zb_diag_device_snapshot(A, dv, 16) == 0, "device_log: a cluster command on a housekeeping cluster is not logged");
+        rec(0x0006, Bytes{0x11, 0x0B, 0x40}, A);   // a remote's cluster command is a real gap
+        n = zb_diag_device_snapshot(A, dv, 16);
+        CHECK(n == 1 && dv[0].cluster_id == 0x0006 && dv[0].f.is_cmd && dv[0].f.cluster_specific && dv[0].f.id == 0x40,
+              "device_log: a cluster-specific command off a housekeeping cluster is logged (cmd)");
+        rec(0x0402, Bytes{0x18, 0x07, 0x0A, 0x00, 0x00, 0x29, 0x10, 0x09}, A);   // a global Report Attributes is the device's own data
+        CHECK(zb_diag_device_snapshot(A, dv, 16) == 2, "device_log: a global Report Attributes is logged (attr)");
+
+        // device_log_skips_read_responses: the IAS interview reads 0x0500 0x0010; its answer is in the ring only
+        zb_diag_reset();
+        const Bytes kIasRead = {0x18, 0x08, 0x01, 0x10, 0x00, 0x00, 0xF0, 1, 2, 3, 4, 5, 6, 7, 8};   // Read Attributes Response: 0x0010 = an IEEE address
+        rec(0x0500, kIasRead, A);
+        n = ring_n(ring);
+        CHECK(n == 1 && ring[0].cluster_id == 0x0500 && ring[0].attr_or_cmd_id == 0x0010 && ring[0].is_cmd == 0,
+              "device_log_skips_read_responses: the ring holds the 0x0500 read response under attribute 0x0010");
+        CHECK(zb_diag_device_snapshot(A, dv, 16) == 0, "device_log_skips_read_responses: the device log does not");
+        rec(0x0500, Bytes{0x18, 0x09, 0x01, 0x10}, A);   // cut after the command id: still a read response
+        CHECK(zb_diag_device_snapshot(A, dv, 16) == 0, "device_log_skips_read_responses: a read response cut before its id is not logged either");
+
+        // device_log_skips_tuya_mcu_housekeeping: the hub answers or handles 0x11 / 0x24 / 0x25 itself
+        zb_diag_reset();
+        rec(0xEF00, Bytes{0x19, 0x0A, 0x11, 0x00, 0x00}, A);   // MCU version request
+        rec(0xEF00, Bytes{0x19, 0x0B, 0x24, 0x00, 0x00}, A);   // time sync request
+        rec(0xEF00, Bytes{0x19, 0x0C, 0x25, 0x00, 0x01, 0x00}, A);
+        CHECK(ring_n(ring) == 3 && zb_diag_device_snapshot(A, dv, 16) == 0,
+              "device_log_skips_tuya_mcu_housekeeping: 0xEF00 commands 0x11, 0x24, 0x25 are in the ring, not in the device log");
+
+        // device_log_keeps_tuya_data_reports: the rest of 0xEF00 is the device's data
+        rec(0xEF00, Bytes{0x19, 0x0D, 0x02, 0x00, 0x01, 0x01, 0x01, 0x00, 0x01, 0x01}, A);   // dp report (cmd 0x02)
+        n = zb_diag_device_snapshot(A, dv, 16);
+        CHECK(n == 1 && dv[0].cluster_id == 0xEF00 && dv[0].f.is_cmd && dv[0].f.cluster_specific && dv[0].f.id == 0x02,
+              "device_log_keeps_tuya_data_reports: 0xEF00 command 0x02 is in the device log");
+        rec(0x0006, Bytes{0x19, 0x0E, 0x11, 0x00}, A);   // 0x11 is Tuya housekeeping on 0xEF00 only
+        CHECK(zb_diag_device_snapshot(A, dv, 16) == 2, "device_log: command 0x11 off 0xEF00 is a real command, logged");
+
+        // device_log_keeps_mfr_reports: a manufacturer-specific Report Attributes on 0xFCC0
+        zb_diag_reset();
+        rec(0xFCC0, kXiaomi, A);
+        n = zb_diag_device_snapshot(A, dv, 16);
+        CHECK(n == 1 && dv[0].cluster_id == 0xFCC0 && !dv[0].f.is_cmd && dv[0].f.id == 0xFFF7 && dv[0].f.has_mfr && dv[0].f.mfr == 0x115F,
+              "device_log_keeps_mfr_reports: the Xiaomi report on 0xFCC0 is in the device log (attr 0xFFF7, mfr 0x115F)");
+
+        // a frame too short for its header has no command id: it may be a real report, so it is logged (no id) and counted
+        zb_diag_reset();
+        rec(0x0402, Bytes{0x1C, 0x5F}, A);
+        rec(0x0402, Bytes{0x1C, 0x5F, 0x11}, A);
+        n = zb_diag_device_snapshot(A, dv, 16);
+        CHECK(n == 1 && dv[0].count == 2 && dv[0].f.is_cmd && !dv[0].f.has_id && !dv[0].f.has_mfr,
+              "device_log: a frame shorter than its header is logged once, with no id, and counted");
+        n = ring_n(ring);
+        CHECK(n == 1 && ring[0].attr_or_cmd_id == 0 && ring[0].is_cmd == 1 && ring[0].count == 2,
+              "ring: a frame with no id is filed under id 0, cmd");
+
+        // device_log_counts_and_keeps_first_8
+        zb_diag_reset();
+        for (int i = 0; i < 3; i++) rec(0x0402, kReport, A);
+        n = zb_diag_device_snapshot(A, dv, 16);
+        CHECK(n == 1 && dv[0].count == 3, "device_log_counts_and_keeps_first_8: one frame 3 times -> one entry, count 3");
+        zb_diag_reset();
+        for (uint16_t a = 1; a <= 9; a++) rec(0x0402, report_of(a), A);
+        n = zb_diag_device_snapshot(A, dv, 16);
+        bool in_order = n == ZB_DIAG_DEVICE_MAX;
+        for (uint16_t i = 0; in_order && i < n; i++) in_order = dv[i].f.id == i + 1 && dv[i].count == 1;
+        CHECK(in_order, "device_log_counts_and_keeps_first_8: 9 distinct reports -> 8 entries, attributes 1-8 in order");
+        CHECK(zb_diag_device_snapshot(A, dv, 3) == 3 && dv[2].f.id == 3, "device_log: the snapshot honours max (first seen first)");
+        rec(0x0402, report_of(2), A);
+        n = zb_diag_device_snapshot(A, dv, 16);
+        CHECK(n == 8 && dv[1].count == 2, "device_log: a frame already held still counts once the 8 are full");
+        // the same attribute on another cluster, or as a command, or with another mfr code, is another entry
+        zb_diag_reset();
+        rec(0x0402, report_of(1), A);
+        rec(0x0405, report_of(1), A);
+        rec(0x0402, Bytes{0x11, 0x01, 0x01}, A);
+        rec(0x0402, Bytes{0x1C, 0x5F, 0x11, 0x01, 0x0A, 0x01, 0x00, 0x41}, A);
+        rec(0x0402, Bytes{0x1C, 0x60, 0x11, 0x01, 0x0A, 0x01, 0x00, 0x41}, A);
+        CHECK(zb_diag_device_snapshot(A, dv, 16) == 5, "device_log: cluster, kind and manufacturer code each make a new entry");
+        // count saturates
+        zb_diag_reset();
+        for (int i = 0; i < 65540; i++) rec(0x0402, kReport, A);
+        n = zb_diag_device_snapshot(A, dv, 16);
+        CHECK(n == 1 && dv[0].count == 65535, "device_log: count saturates at 65535");
+
+        // unknown_source_ring_only
+        zb_diag_reset();
+        rec(0x0402, kReport, 0);
+        CHECK(ring_n(ring) == 1 && zb_diag_device_snapshot(0, dv, 16) == 0, "unknown_source_ring_only: ieee 0 -> a ring entry, no device log");
+
+        // the pool of blocks: ZAP_MAX_DEVICES devices fit; one more is not logged until a block is freed (the ring still has it)
+        zb_diag_reset();
+        for (uint32_t i = 1; i <= ZAP_MAX_DEVICES; i++) rec(0x0402, kReport, 0x00124B0100000000ULL + i);
+        const uint64_t extra = 0x00124B01FFFFFFFFULL;
+        rec(0x0402, kReport, extra);
+        CHECK(zb_diag_device_snapshot(extra, dv, 16) == 0 && zb_diag_device_snapshot(0x00124B0100000000ULL + ZAP_MAX_DEVICES, dv, 16) == 1,
+              "device_log: with every block taken, a new IEEE is not logged");
+        zb_diag_forget(0x00124B0100000000ULL + 5);
+        rec(0x0402, kReport, extra);
+        CHECK(zb_diag_device_snapshot(extra, dv, 16) == 1, "device_log: a forgotten device frees its block for the next IEEE");
+
+        // zb_diag_reset clears both
+        zb_diag_reset();
+        CHECK(ring_n(ring) == 0 && zb_diag_device_snapshot(extra, dv, 16) == 0, "zb_diag_reset clears the ring and the device log");
+        rec(0x0402, report_of(1), A);
+        n = zb_diag_device_snapshot(A, dv, 16);
+        CHECK(n == 1, "a recorded frame after the reset is held again");
+        zb_diag_reset();
     }
 
     printf("\n%s (failures=%d)\n", s_failures ? "FAILED" : "OK", s_failures);

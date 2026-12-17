@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "zhc_adapter_fallback.hpp"
 #include "zhc_adapter_internal.hpp"
@@ -327,6 +328,180 @@ static void empty_builds_do_not_evict_a_supplement() {
     g_watch = nullptr;
 }
 
+// ─── R4: the device's support level and static gaps (zhc_fallback::classify) ───────────────────────────────────────
+//
+// A device is filled in as the hub does it: the stored record (endpoints, input and output clusters), and the same
+// endpoints registered with the fallback pool, skipping an endpoint with no cluster at all, as zhc_node_refill does.
+struct EpSpec { std::uint8_t ep; std::vector<std::uint16_t> in, out; };
+struct Classified {
+    zhac_support_t       level;
+    zhac_support_gap_t   gaps[ZHAC_SUPPORT_GAPS_MAX];
+    std::size_t          n;
+};
+static Classified classify_dev(const std::vector<EpSpec>& eps, bool registry_def, const char* model = "m") {
+    ZapDevice d{};
+    d.ieee_addr = ++g_ieee;
+    std::snprintf(d.model_id, sizeof d.model_id, "%s", model);
+    std::snprintf(d.manufacturer_name, sizeof d.manufacturer_name, "%s", "mfr");
+    for (const EpSpec& e : eps) {
+        if (d.endpoint_count >= 8) break;
+        const std::size_t i = d.endpoint_count++;
+        d.endpoints[i] = e.ep;
+        for (std::size_t c = 0; c < e.in.size() && c < ZAP_CLUSTERS_PER_EP; c++)  d.clusters[i][c] = e.in[c];
+        for (std::size_t c = 0; c < e.out.size() && c < ZAP_CLUSTERS_PER_EP; c++) d.clusters_out[i][c] = e.out[c];
+        if (!e.in.empty() || !e.out.empty())
+            zhc_fallback::register_endpoint(d.ieee_addr, e.ep, 0, 0, e.in.data(), e.in.size(), e.out.data(), e.out.size());
+    }
+    Classified r{};
+    r.level = zhc_fallback::classify(d, registry_def, r.gaps, &r.n);
+    return r;
+}
+static bool gap_is(const zhac_support_gap_t& g, zhac_gap_reason_t reason, std::uint8_t ep, std::uint16_t cluster) {
+    return g.reason == reason && g.ep == ep && g.cluster == cluster;
+}
+static bool gap_outputs(const zhac_support_gap_t& g, std::uint8_t ep, std::vector<std::uint16_t> ids) {
+    if (g.reason != ZHAC_GAP_OUTPUT_CLUSTERS || g.ep != ep || g.count != ids.size()) return false;
+    for (std::size_t i = 0; i < ids.size(); i++) if (g.clusters[i] != ids[i]) return false;
+    return true;
+}
+
+static void unknown_without_model() {
+    const Classified r = classify_dev({{1, {0x0006}, {}}}, false, "");
+    expect("unknown_without_model: UNKNOWN", r.level == ZHAC_SUPPORT_UNKNOWN);
+    expect("  one gap, interview_incomplete", r.n == 1 && r.gaps[0].reason == ZHAC_GAP_INTERVIEW_INCOMPLETE &&
+           r.gaps[0].ep == 0 && r.gaps[0].cluster == 0 && r.gaps[0].count == 0);
+    const Classified d = classify_dev({{1, {0x0006}, {}}}, true, "");
+    expect("  a definition does not make it known: still UNKNOWN", d.level == ZHAC_SUPPORT_UNKNOWN && d.n == 1);
+}
+
+static void definition_has_no_static_gaps() {
+    const Classified r = classify_dev({{1, {0x0006, 0x0702, 0xEF00}, {0x0006}}}, true);
+    expect("definition_has_no_static_gaps: DEFINITION, no gap", r.level == ZHAC_SUPPORT_DEFINITION && r.n == 0);
+}
+
+static void generic_complete_light() {
+    const Classified r = classify_dev({{1, {0x0000, 0x0003, 0x0004, 0x0005, 0x0006, 0x0008, 0x0300, 0x1000}, {0x0019}}}, false);
+    expect("generic_complete_light: GENERIC_COMPLETE, no gap", r.level == ZHAC_SUPPORT_GENERIC_COMPLETE && r.n == 0);
+}
+
+static void generic_partial_metering_plug() {
+    const Classified r = classify_dev({{1, {0x0000, 0x0006, 0x0B04, 0x0702}, {0x000A, 0x0019}}}, false);
+    expect("generic_partial_metering_plug: GENERIC_PARTIAL", r.level == ZHAC_SUPPORT_GENERIC_PARTIAL);
+    expect("  gaps: unmapped 0x0702, unmapped 0x0B04 (ep 1)", r.n == 2 &&
+           gap_is(r.gaps[0], ZHAC_GAP_UNMAPPED_CLUSTER, 1, 0x0702) && gap_is(r.gaps[1], ZHAC_GAP_UNMAPPED_CLUSTER, 1, 0x0B04));
+}
+
+static void remote_is_none_with_output_clusters() {
+    const Classified r = classify_dev({{1, {0x0000, 0x0003, 0x1000},
+                                        {0x0003, 0x0004, 0x0005, 0x0006, 0x0008, 0x0019, 0x1000}}}, false);
+    expect("remote_is_none_with_output_clusters: NONE", r.level == ZHAC_SUPPORT_NONE);
+    expect("  one gap: output_clusters 0004 0005 0006 0008 on ep 1", r.n == 1 &&
+           gap_outputs(r.gaps[0], 1, {0x0004, 0x0005, 0x0006, 0x0008}));
+}
+
+static void tuya_mcu_none_and_gp_endpoint_ignored() {
+    const Classified r = classify_dev({{1, {0x0000, 0x0004, 0x0005, 0xEF00}, {0x000A, 0x0019}}, {242, {}, {0x0021}}}, false);
+    expect("tuya_mcu_none_and_gp_endpoint_ignored: NONE", r.level == ZHAC_SUPPORT_NONE);
+    expect("  one gap: mfr_cluster 0xEF00 on ep 1 (the Green Power endpoint says nothing)", r.n == 1 &&
+           gap_is(r.gaps[0], ZHAC_GAP_MFR_CLUSTER, 1, 0xEF00));
+}
+
+static void second_gang_is_synth_limit() {
+    const Classified r = classify_dev({{1, {0x0006}, {}}, {2, {0x0006}, {}}}, false);
+    expect("second_gang_is_synth_limit: GENERIC_PARTIAL", r.level == ZHAC_SUPPORT_GENERIC_PARTIAL);
+    expect("  one gap: synth_limit 0x0006 on ep 2", r.n == 1 && gap_is(r.gaps[0], ZHAC_GAP_SYNTH_LIMIT, 2, 0x0006));
+}
+
+static void fifth_endpoint_is_synth_limit() {
+    const Classified r = classify_dev({{1, {0x0006}, {}}, {2, {0x0008}, {}}, {3, {}, {}}, {4, {0x0402}, {}},
+                                       {5, {0x0405}, {}}, {6, {0x0403}, {}}}, false);
+    expect("fifth_endpoint_is_synth_limit: GENERIC_PARTIAL", r.level == ZHAC_SUPPORT_GENERIC_PARTIAL);
+    expect("  one gap: synth_limit 0x0403 on ep 6 (the empty endpoint 3 takes no place in the pool)", r.n == 1 &&
+           gap_is(r.gaps[0], ZHAC_GAP_SYNTH_LIMIT, 6, 0x0403));
+}
+
+static void output_after_inputs() {
+    const Classified r = classify_dev({{1, {0x0006, 0x0702}, {0x0006, 0x0019}}}, false);
+    expect("output_after_inputs: GENERIC_PARTIAL", r.level == ZHAC_SUPPORT_GENERIC_PARTIAL);
+    expect("  gaps: unmapped 0x0702, then output_clusters [0x0006]", r.n == 2 &&
+           gap_is(r.gaps[0], ZHAC_GAP_UNMAPPED_CLUSTER, 1, 0x0702) && gap_outputs(r.gaps[1], 1, {0x0006}));
+}
+
+// Endpoints 8 down to 1, each with 12 unmapped input clusters (0x010B down to 0x0100): 96 gaps, 16 kept in ep / cluster
+// order, then "more" with the 80 left out.
+static void gaps_sorted_and_capped() {
+    std::vector<EpSpec> eps;
+    for (std::uint8_t ep = 8; ep >= 1; ep--) {
+        EpSpec e{ep, {}, {}};
+        for (std::uint16_t c = 0x010B;; c--) { e.in.push_back(c); if (c == 0x0100) break; }
+        eps.push_back(e);
+    }
+    const Classified r = classify_dev(eps, false);
+    expect("gaps_sorted_and_capped: NONE, 17 entries", r.level == ZHAC_SUPPORT_NONE && r.n == 17);
+    bool order = r.n == 17;
+    for (std::size_t i = 0; order && i < 12; i++) order = gap_is(r.gaps[i], ZHAC_GAP_UNMAPPED_CLUSTER, 1, static_cast<std::uint16_t>(0x0100 + i));
+    for (std::size_t i = 0; order && i < 4; i++) order = gap_is(r.gaps[12 + i], ZHAC_GAP_UNMAPPED_CLUSTER, 2, static_cast<std::uint16_t>(0x0100 + i));
+    expect("  gaps 0-11: ep 1 0x0100..0x010B; gaps 12-15: ep 2 0x0100..0x0103", order);
+    expect("  gaps[16]: more, count 80", r.n == 17 && r.gaps[16].reason == ZHAC_GAP_MORE && r.gaps[16].count == 80 &&
+           r.gaps[16].ep == 0 && r.gaps[16].cluster == 0);
+}
+
+// The classifier's mapped set is the synth's: a device with only ep 1 {c} has a synth exactly when maps_cluster(c).
+static void mapped_set_matches_synth() {
+    static const std::uint16_t kProbe[] = {0x0006, 0x0008, 0x0300, 0x0001, 0x0402, 0x0405, 0x0403, 0x0400,
+                                           0x0000, 0x0003, 0x0004, 0x0005, 0x0101, 0x0102, 0x0201, 0x0500,
+                                           0x0702, 0x0B04, 0xEF00, 0xFC00};
+    bool agree = true, first_eight = true;
+    for (std::size_t i = 0; i < sizeof kProbe / sizeof kProbe[0]; i++) {
+        const std::uint16_t c = kProbe[i];
+        const std::uint64_t ieee = ++g_ieee;
+        zhc_fallback::register_endpoint(ieee, 1, 0, 0, &c, 1, nullptr, 0);
+        const bool synth = zhc_fallback::synth_definition(ieee, "m", "mfr") != nullptr;
+        agree &= synth == zhc_fallback::maps_cluster(c);
+        first_eight &= zhc_fallback::maps_cluster(c) == (i < 8);
+    }
+    expect("mapped_set_matches_synth: the synth builds exposes for exactly the clusters maps_cluster names", agree);
+    expect("  and those are the eight in the emitter table", first_eight);
+}
+
+static void housekeeping_lists() {
+    static const std::uint16_t kIn[]  = {0x0000, 0x0003, 0x0004, 0x0005, 0x000A, 0x0019, 0x0020, 0x0021, 0x0B05, 0x1000};
+    static const std::uint16_t kOut[] = {0x0000, 0x0003, 0x000A, 0x0019, 0x0020, 0x1000};
+    bool in_ok = true, out_ok = true;
+    for (std::uint32_t c = 0; c <= 0xFFFF; c++) {
+        bool in = false, out = false;
+        for (std::uint16_t k : kIn)  in  |= k == c;
+        for (std::uint16_t k : kOut) out |= k == c;
+        in_ok  &= zcl_cluster_is_housekeeping_in(static_cast<std::uint16_t>(c)) == in;
+        out_ok &= zcl_cluster_is_housekeeping_out(static_cast<std::uint16_t>(c)) == out;
+    }
+    expect("housekeeping_lists: input housekeeping is exactly the ten listed clusters", in_ok);
+    expect("  output housekeeping is exactly the six listed clusters", out_ok);
+}
+
+static void names() {
+    expect("names: support levels", !std::strcmp(zhac_support_name(ZHAC_SUPPORT_UNKNOWN), "unknown") &&
+           !std::strcmp(zhac_support_name(ZHAC_SUPPORT_DEFINITION), "definition") &&
+           !std::strcmp(zhac_support_name(ZHAC_SUPPORT_GENERIC_COMPLETE), "generic_complete") &&
+           !std::strcmp(zhac_support_name(ZHAC_SUPPORT_GENERIC_PARTIAL), "generic_partial") &&
+           !std::strcmp(zhac_support_name(ZHAC_SUPPORT_NONE), "none"));
+    const char* want[] = {"interview_incomplete", "unmapped_cluster", "mfr_cluster", "output_clusters",
+                          "synth_limit", "more", "tuya_dp", "unhandled"};
+    bool ok = true;
+    for (std::uint8_t i = 0; i < 8; i++) ok &= !std::strcmp(zhac_gap_reason_name(i), want[i]);
+    expect("names: gap reasons", ok);
+    expect("  out of range is empty", !std::strcmp(zhac_gap_reason_name(8), "") && !std::strcmp(zhac_gap_reason_name(255), ""));
+}
+
+static void raw_dp_id() {
+    expect("raw_dp_id: dp_0 -> 0, dp_255 -> 255, dp_101 -> 101", zhac_adapter_raw_dp_id("dp_0") == 0 &&
+           zhac_adapter_raw_dp_id("dp_255") == 255 && zhac_adapter_raw_dp_id("dp_101") == 101);
+    expect("  dp_256, dp_, dp_1a, dp_1_l1, xdp_1, dp_1234, null -> -1", zhac_adapter_raw_dp_id("dp_256") == -1 &&
+           zhac_adapter_raw_dp_id("dp_") == -1 && zhac_adapter_raw_dp_id("dp_1a") == -1 &&
+           zhac_adapter_raw_dp_id("dp_1_l1") == -1 && zhac_adapter_raw_dp_id("xdp_1") == -1 &&
+           zhac_adapter_raw_dp_id("dp_1234") == -1 && zhac_adapter_raw_dp_id(nullptr) == -1);
+}
+
 int main() {
     three_hundred_exposes();
     refilled_after_reboot();
@@ -337,6 +512,20 @@ int main() {
     datapoint_map_keys();
     untouched_cluster_still_supplemented();
     empty_builds_do_not_evict_a_supplement();
+    unknown_without_model();
+    definition_has_no_static_gaps();
+    generic_complete_light();
+    generic_partial_metering_plug();
+    remote_is_none_with_output_clusters();
+    tuya_mcu_none_and_gp_endpoint_ignored();
+    second_gang_is_synth_limit();
+    fifth_endpoint_is_synth_limit();
+    output_after_inputs();
+    gaps_sorted_and_capped();
+    mapped_set_matches_synth();
+    housekeeping_lists();
+    names();
+    raw_dp_id();
     if (g_fail) std::printf("%d FAILED\n", g_fail);
     return g_fail ? 1 : 0;
 }

@@ -483,6 +483,28 @@ void emit_illuminance(const FallbackSlot& s, BuiltDef& b,
     push_read_step(b, ep, 0x0400, kReadL, 1);
 }
 
+// The clusters the synth maps, with the emitter for each, in the order rebuild() runs them. The one list: rebuild()
+// calls it, and maps_cluster() (so the support classifier) reads it; a cluster gets an emitter here or it is not mapped.
+using Emitter = void (*)(const FallbackSlot&, BuiltDef&, const zhc::PreparedDefinition*);
+struct EmitterRow { std::uint16_t cluster; Emitter emit; };
+constexpr EmitterRow kEmitters[] = {
+    {0x0006, emit_on_off},
+    {0x0008, emit_level_ctrl},
+    {0x0300, emit_color_ctrl},
+    {0x0001, emit_power_cfg},
+    {0x0402, emit_temp_meas},
+    {0x0405, emit_hum_meas},
+    {0x0403, emit_pressure_meas},
+    {0x0400, emit_illuminance},
+};
+constexpr std::size_t kEmitterCount = sizeof(kEmitters) / sizeof(kEmitters[0]);
+
+// Row of `cluster` in kEmitters, kEmitterCount when it is not mapped.
+std::size_t emitter_row(std::uint16_t cluster) {
+    for (std::size_t i = 0; i < kEmitterCount; ++i) if (kEmitters[i].cluster == cluster) return i;
+    return kEmitterCount;
+}
+
 // Build a complete synthetic definition into `b` — which MUST be the
 // slot's inactive half. Never writes the slot itself; the caller
 // publishes by flipping `s.active` afterwards.
@@ -497,14 +519,7 @@ void rebuild(const FallbackSlot& s, BuiltDef& b,
     b.n_steps = 0;
     b.n_scratch = 0;
 
-    emit_on_off(s, b, base);
-    emit_level_ctrl(s, b, base);
-    emit_color_ctrl(s, b, base);
-    emit_power_cfg(s, b, base);
-    emit_temp_meas(s, b, base);
-    emit_hum_meas(s, b, base);
-    emit_pressure_meas(s, b, base);
-    emit_illuminance(s, b, base);
+    for (const EmitterRow& row : kEmitters) row.emit(s, b, base);
 
     // Stash the model / manufacturer so registry-style log messages
     // don't show "-/-" for generic devices.
@@ -635,6 +650,8 @@ bool owns(std::uint64_t ieee, const void* def_ptr) {
     return true;   // not pool storage (registry def) — ownership n/a
 }
 
+bool maps_cluster(std::uint16_t cluster) { return emitter_row(cluster) < kEmitterCount; }
+
 const zhc::PreparedDefinition* synth_definition(std::uint64_t ieee,
                                                  const char* model,
                                                  const char* manufacturer,
@@ -718,6 +735,90 @@ const zhc::PreparedDefinition* synth_definition(std::uint64_t ieee,
         }
     }
     return result;
+}
+
+// What the generic fallback cannot give a device, from its stored record, read as the synth sees it. The synth takes
+// the first kMaxEndpoints endpoints that have a cluster (register_endpoint drops the rest; an endpoint with no cluster
+// at all is not registered, nor are 0 and 0xF2, the Green Power endpoint), and each mapped cluster once, from its
+// first endpoint (first_endpoint_with_cluster); it reads input clusters only. So, per input cluster:
+//   housekeeping (zcl_cluster_is_housekeeping_in)    no gap
+//   0xEF00 or >= 0xFC00                              mfr_cluster
+//   not mapped (maps_cluster)                        unmapped_cluster
+//   mapped, but on an endpoint past the pool, or a   synth_limit
+//     cluster an earlier endpoint already supplies
+// and per endpoint, one output_clusters for the outputs that are not output housekeeping (a remote's commands).
+// The record is read by value (it is packed); the gaps come out by endpoint, input clusters by id, then the outputs.
+zhac_support_t classify(const ZapDevice& dev, bool registry_def,
+                        zhac_support_gap_t gaps[ZHAC_SUPPORT_GAPS_MAX], std::size_t* n_gaps) {
+    *n_gaps = 0;
+    if (!dev.model_id[0]) {
+        gaps[0] = {};
+        gaps[0].reason = ZHAC_GAP_INTERVIEW_INCOMPLETE;
+        *n_gaps = 1;
+        return ZHAC_SUPPORT_UNKNOWN;
+    }
+    if (registry_def) return ZHAC_SUPPORT_DEFINITION;
+
+    struct Raw { std::uint8_t ep, reason, idx; std::uint16_t cluster; };   // idx: the endpoint's index in the record
+    constexpr std::size_t kRecordEndpoints = 8;                            // sizeof ZapDevice::endpoints
+    Raw raw[kRecordEndpoints * (ZAP_CLUSTERS_PER_EP + 1)];                 // an input gap each, and one output gap
+    std::size_t total = 0, kept = 0;
+    unsigned taken = 0;                                                    // bit per kEmitters row already supplied
+    std::size_t n_ep = dev.endpoint_count;
+    if (n_ep > kRecordEndpoints) n_ep = kRecordEndpoints;
+    for (std::size_t e = 0; e < n_ep; ++e) {
+        const std::uint8_t ep = dev.endpoints[e];
+        if (ep == 0 || ep == 0xF2) continue;
+        bool any = false, outputs = false;
+        for (std::uint8_t c = 0; c < ZAP_CLUSTERS_PER_EP; ++c) {
+            const std::uint16_t in = dev.clusters[e][c], out = dev.clusters_out[e][c];
+            any |= in != 0 || out != 0;
+            outputs |= out != 0 && !zcl_cluster_is_housekeeping_out(out);
+        }
+        if (!any) continue;
+        const bool in_pool = ++kept <= kMaxEndpoints;
+        for (std::uint8_t c = 0; c < ZAP_CLUSTERS_PER_EP; ++c) {
+            const std::uint16_t cl = dev.clusters[e][c];
+            if (cl == 0 || zcl_cluster_is_housekeeping_in(cl)) continue;
+            const std::size_t row = emitter_row(cl);
+            std::uint8_t reason;
+            if (cl == 0xEF00 || cl >= 0xFC00)                  reason = ZHAC_GAP_MFR_CLUSTER;
+            else if (row == kEmitterCount)                     reason = ZHAC_GAP_UNMAPPED_CLUSTER;
+            else if (!in_pool || (taken & (1u << row)) != 0)   reason = ZHAC_GAP_SYNTH_LIMIT;
+            else { taken |= 1u << row; continue; }
+            raw[total++] = {ep, reason, static_cast<std::uint8_t>(e), cl};
+        }
+        if (outputs) raw[total++] = {ep, ZHAC_GAP_OUTPUT_CLUSTERS, static_cast<std::uint8_t>(e), 0};
+    }
+    std::sort(raw, raw + total, [](const Raw& a, const Raw& b) {
+        if (a.ep != b.ep) return a.ep < b.ep;
+        const bool ao = a.reason == ZHAC_GAP_OUTPUT_CLUSTERS, bo = b.reason == ZHAC_GAP_OUTPUT_CLUSTERS;
+        return ao != bo ? bo : a.cluster < b.cluster;   // the outputs after the inputs
+    });
+
+    const std::size_t shown = std::min<std::size_t>(total, ZHAC_SUPPORT_GAPS_MAX - 1);
+    for (std::size_t i = 0; i < shown; ++i) {
+        gaps[i] = {};
+        gaps[i].reason  = raw[i].reason;
+        gaps[i].ep      = raw[i].ep;
+        gaps[i].cluster = raw[i].cluster;
+        if (raw[i].reason != ZHAC_GAP_OUTPUT_CLUSTERS) continue;
+        for (std::uint8_t c = 0; c < ZAP_CLUSTERS_PER_EP; ++c) {
+            const std::uint16_t out = dev.clusters_out[raw[i].idx][c];
+            if (out != 0 && !zcl_cluster_is_housekeeping_out(out)) gaps[i].clusters[gaps[i].count++] = out;
+        }
+        std::sort(gaps[i].clusters, gaps[i].clusters + gaps[i].count);
+    }
+    *n_gaps = shown;
+    if (total > shown) {
+        gaps[shown] = {};
+        gaps[shown].reason = ZHAC_GAP_MORE;
+        gaps[shown].count  = static_cast<std::uint16_t>(total - shown);
+        *n_gaps = shown + 1;
+    }
+
+    if (synth_definition(dev.ieee_addr, dev.model_id, dev.manufacturer_name) == nullptr) return ZHAC_SUPPORT_NONE;
+    return total == 0 ? ZHAC_SUPPORT_GENERIC_COMPLETE : ZHAC_SUPPORT_GENERIC_PARTIAL;
 }
 
 }  // namespace zhc_fallback

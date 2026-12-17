@@ -154,6 +154,28 @@ inline int zcl_attr_key_channel(const char* key, const char* base) {
     return ch;
 }
 
+// ZCL plumbing every device carries, never a support gap (the support level, R4): Basic, Identify, Groups, Scenes,
+// Time, OTA, Poll Control, Green Power, Diagnostics, Touchlink on a device's input side (it serves them) ...
+inline bool zcl_cluster_is_housekeeping_in(uint16_t c) {
+    switch (c) {
+        case 0x0000: case 0x0003: case 0x0004: case 0x0005: case 0x000A:
+        case 0x0019: case 0x0020: case 0x0021: case 0x0B05: case 0x1000:
+            return true;
+        default:
+            return false;
+    }
+}
+// ... and the ones it only asks of the hub on its output side (Basic, Identify, Time, OTA, Poll Control, Touchlink). An
+// output cluster beyond these is a command the device sends, which the generic fallback does not read.
+inline bool zcl_cluster_is_housekeeping_out(uint16_t c) {
+    switch (c) {
+        case 0x0000: case 0x0003: case 0x000A: case 0x0019: case 0x0020: case 0x1000:
+            return true;
+        default:
+            return false;
+    }
+}
+
 // Defense in depth — packed-struct rearrangements that preserve sizeof
 // would silently shift the union and corrupt every NVS-loaded blob
 // (SHA-F11). These fail the build the moment the layout drifts.

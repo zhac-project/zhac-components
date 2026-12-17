@@ -84,7 +84,7 @@ synchronization).
 
 `zcl_attr_task` runs four decoders against every frame in `s_zcl_queue`.
 **First non-empty result wins.** If all miss, the frame is published as
-`ZCL_RAW` and recorded in the `zb_diag` ring.
+`ZCL_RAW` and recorded in the `zb_diag` ring (and the device's own log).
 
 ```
                      ┌── 1 Tuya cluster 0xEF00  → tuya_dp dispatch (zhc_adapter)
@@ -236,25 +236,42 @@ void zigbee_configure_enqueue(uint64_t ieee); // idempotent
 
 ## Diagnostics (`include/zigbee_diagnostics.h`)
 
-32-slot LRU ring keyed by `(cluster, attr_or_cmd, cluster_specific)`.
+32-slot LRU ring keyed by `(cluster, attr_or_cmd, is_cmd)`.
 Repeats bump a counter rather than flooding the ring.
 
 ```cpp
 struct ZbUnhandledFrame {
     uint16_t cluster_id;
-    uint16_t attr_or_cmd_id;
-    uint8_t  cluster_specific;
+    uint16_t attr_or_cmd_id;   // is_cmd == 0: the first attribute id of a report / read response; else the command id
+    uint8_t  is_cmd;           // 0 = attr, 1 = cmd
     uint8_t  _pad;
     uint32_t count;
     uint32_t last_seen_s;
     uint64_t last_ieee;
 };
 
-void     zb_diag_init();
-void     zb_diag_record_unhandled(uint16_t cluster, uint16_t ac, bool cluster_specific, uint64_t ieee);
-uint16_t zb_diag_snapshot         (ZbUnhandledFrame* out, uint16_t max);   // most-recent first
-void     zb_diag_reset();
+void      zb_diag_init();
+ZbFrameId zb_diag_frame_id(const uint8_t* zcl, size_t len);   // the one id parse; never reads past len
+void      zb_diag_record_unhandled(uint16_t cluster, const uint8_t* zcl, size_t len, uint64_t ieee);
+uint16_t  zb_diag_snapshot         (ZbUnhandledFrame* out, uint16_t max);   // most-recent first
+uint16_t  zb_diag_device_snapshot(uint64_t ieee, ZbDevUnhandled* out, uint16_t max);   // one device's log, first seen first
+void      zb_diag_forget(uint64_t ieee);   // the device was removed
+void      zb_diag_reset();                 // the ring and every device log
 ```
+
+The id is the header's own: for a global Report Attributes (0x0A) or Read Attributes
+Response (0x01) the first attribute id, otherwise the command id; the manufacturer
+code needs the 5-byte header. A frame shorter than its header has no id and no code.
+
+Each device also has a log of its first 8 distinct frames (`ZB_DIAG_DEVICE_MAX`),
+`(cluster, id, kind, manufacturer code)` with a count that saturates at 65535, in
+PSRAM (`ZAP_MAX_DEVICES` blocks found by IEEE, RAM only, same lock as the ring).
+It keeps what the device itself sends: a global Report Attributes (0x0A) and
+cluster-specific commands. ZCL plumbing is left out of it: every other global command
+(a Read Attributes Response answers a read the hub sent), every frame on an
+input-housekeeping cluster (`zcl_cluster_is_housekeeping_in`), and the Tuya MCU
+housekeeping commands 0x11 / 0x24 / 0x25 on cluster 0xEF00; the ring keeps everything.
+`device_cmd_remove` calls `zb_diag_forget`.
 
 Backs `/api/diagnostics/unhandled` so an operator can decide whether a
 miss is a genuine pipeline gap or a benign ZCL housekeeping frame.

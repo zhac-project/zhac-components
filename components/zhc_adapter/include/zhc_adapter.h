@@ -22,6 +22,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "zap_common.h"      // ZapDevice, ZAP_CLUSTERS_PER_EP
 #include "zcl_attribute.h"   // ATTR_KEY_MAX
 
 #ifdef __cplusplus
@@ -41,6 +42,79 @@ void zhac_adapter_init(void);
 bool zhac_adapter_has_def(uint64_t ieee,
                            const char* model_id,
                            const char* manufacturer_name);
+
+// ── Support status: how well the hub understands a device (R4) ──────────────────────────────────
+//
+// Computed when asked and never stored (ZapDevice.support_state, the MATCHED / UNMATCHED the configure queue and
+// repair paths read, is untouched).
+typedef enum {
+    ZHAC_SUPPORT_UNKNOWN,            // identity not ready: no model id yet
+    ZHAC_SUPPORT_DEFINITION,         // a registry definition resolves
+    ZHAC_SUPPORT_GENERIC_COMPLETE,   // no definition; the cluster fallback covers every cluster the device serves
+    ZHAC_SUPPORT_GENERIC_PARTIAL,    // no definition; the fallback gives exposes but leaves clusters out
+    ZHAC_SUPPORT_NONE,               // no definition and the fallback gives no exposes
+} zhac_support_t;
+
+typedef enum {
+    ZHAC_GAP_INTERVIEW_INCOMPLETE,   // no model id yet
+    ZHAC_GAP_UNMAPPED_CLUSTER,       // an input cluster the fallback does not map
+    ZHAC_GAP_MFR_CLUSTER,            // an input cluster 0xEF00 or >= 0xFC00
+    ZHAC_GAP_OUTPUT_CLUSTERS,        // output clusters (commands the device sends) the fallback ignores
+    ZHAC_GAP_SYNTH_LIMIT,            // data the fallback's pool shape cannot take
+    ZHAC_GAP_MORE,                   // the gaps left out of the list
+    ZHAC_GAP_TUYA_DP,                // runtime: unclaimed Tuya datapoints (filled by the caller)
+    ZHAC_GAP_UNHANDLED,              // runtime: frames no converter took (filled by the caller)
+} zhac_gap_reason_t;
+
+typedef struct {
+    uint8_t  reason;                          // zhac_gap_reason_t
+    uint8_t  ep;                              // 0 for interview_incomplete and more
+    uint16_t cluster;                         // unmapped_cluster, mfr_cluster, synth_limit
+    uint16_t count;                           // more: the gaps left out; output_clusters: the ids in `clusters`
+    uint16_t clusters[ZAP_CLUSTERS_PER_EP];   // output_clusters, ascending
+} zhac_support_gap_t;
+#define ZHAC_SUPPORT_GAPS_MAX 17              // 16 static gaps and a final "more"
+
+// The device's support level and static gaps, from a copy of its record taken under the pool lock. Call it with the
+// lock released: the synth may refill from the pool. Nothing is stored (D1). A definition has no static gap;
+// otherwise the gaps are by endpoint, then input clusters by id, then that endpoint's output clusters, the first 16
+// and a final ZHAC_GAP_MORE with the count left out. `*n_gaps` is the number written to `gaps`.
+zhac_support_t zhac_adapter_support(const ZapDevice* dev, zhac_support_gap_t gaps[ZHAC_SUPPORT_GAPS_MAX], size_t* n_gaps);
+
+inline const char* zhac_support_name(zhac_support_t s) {
+    switch (s) {
+        case ZHAC_SUPPORT_DEFINITION:       return "definition";
+        case ZHAC_SUPPORT_GENERIC_COMPLETE: return "generic_complete";
+        case ZHAC_SUPPORT_GENERIC_PARTIAL:  return "generic_partial";
+        case ZHAC_SUPPORT_NONE:             return "none";
+        case ZHAC_SUPPORT_UNKNOWN:
+        default:                            return "unknown";
+    }
+}
+inline const char* zhac_gap_reason_name(uint8_t r) {
+    switch (r) {
+        case ZHAC_GAP_INTERVIEW_INCOMPLETE: return "interview_incomplete";
+        case ZHAC_GAP_UNMAPPED_CLUSTER:     return "unmapped_cluster";
+        case ZHAC_GAP_MFR_CLUSTER:          return "mfr_cluster";
+        case ZHAC_GAP_OUTPUT_CLUSTERS:      return "output_clusters";
+        case ZHAC_GAP_SYNTH_LIMIT:          return "synth_limit";
+        case ZHAC_GAP_MORE:                 return "more";
+        case ZHAC_GAP_TUYA_DP:              return "tuya_dp";
+        case ZHAC_GAP_UNHANDLED:            return "unhandled";
+        default:                            return "";
+    }
+}
+// The datapoint id of a shadow key the hub publishes for an unclaimed Tuya datapoint, "dp_<n>" (1 to 3 digits, n <= 255,
+// nothing after): n. -1 for any other key (dp_256, dp_1_l1, a name) and for null.
+inline int zhac_adapter_raw_dp_id(const char* key) {
+    if (!key || key[0] != 'd' || key[1] != 'p' || key[2] != '_') return -1;
+    int n = 0, digits = 0;
+    for (const char* p = key + 3; *p; p++, digits++) {
+        if (*p < '0' || *p > '9' || digits == 3) return -1;
+        n = n * 10 + (*p - '0');
+    }
+    return digits >= 1 && n <= 255 ? n : -1;
+}
 
 // Return the matched definition's `power_source_override` byte (ZCL
 // Basic 0x0007 enum value: 0x01 Mains, 0x03 Battery, etc.), or 0 if
