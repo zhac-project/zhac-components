@@ -17,6 +17,8 @@
 #include <cstdint>
 #include <cstddef>
 
+#include "zhc_adapter.h"   // ZapDevice, zhac_support_t, zhac_support_gap_t
+
 namespace zhc { struct PreparedDefinition; }
 
 namespace zhc_fallback {
@@ -94,5 +96,19 @@ const zhc::PreparedDefinition* synth_definition(std::uint64_t ieee,
                                                  const char* model,
                                                  const char* manufacturer,
                                                  const zhc::PreparedDefinition* base = nullptr);
+
+// Whether the synth maps an input cluster to exposes: the emitter table in zhc_adapter_fallback.cpp, the one list
+// `synth_definition` builds from and `classify` judges by (0006 0008 0300 0001 0402 0405 0403 0400).
+bool maps_cluster(std::uint16_t cluster);
+
+// The device's support level (zhac_adapter_support's work, split out so it runs without the adapter's registry):
+// `registry_def` says a registry definition resolves for it. An empty model id is UNKNOWN with the gap
+// interview_incomplete; a registry definition is DEFINITION with no gap. Otherwise the static gaps are worked out
+// from the stored record (what the generic fallback leaves out: clusters it does not map, manufacturer clusters,
+// output clusters, what its pool cannot hold: see the table in the .cpp) and the synth is asked: a synth
+// definition and no gap is GENERIC_COMPLETE, one with gaps GENERIC_PARTIAL, none NONE. `gaps` gets at most
+// ZHAC_SUPPORT_GAPS_MAX entries, `*n_gaps` how many. Call it without the pool lock: the synth may refill from the pool.
+zhac_support_t classify(const ZapDevice& dev, bool registry_def,
+                        zhac_support_gap_t gaps[ZHAC_SUPPORT_GAPS_MAX], std::size_t* n_gaps);
 
 }  // namespace zhc_fallback

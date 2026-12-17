@@ -108,6 +108,7 @@ static zhc::PreparedDefinition g_lbl_remote{}, g_lbl_eglo{};
 static const zhc::PreparedDefinition* find_definition(const char* model_id, const char* manu, int app_version = -1) {
     if (!model_id) return nullptr;
     if (std::strcmp(model_id, "TLSR82xx") == 0 && manu && std::strcmp(manu, "TELINK") == 0) return app_version == 0 ? &g_lbl_remote : &g_lbl_eglo;
+    if (std::strcmp(model_id, "R4VER") == 0 && manu && std::strcmp(manu, "TELINK") == 0) return app_version == 0 ? &g_lbl_remote : nullptr;   // R4: only at version 0
     if (std::strcmp(model_id, "TS011F") == 0 && manu && std::strcmp(manu, "_TZ3000_okaz9tjs") == 0) return &g_ps_plug;
     if (std::strcmp(model_id, "TS0012") == 0) return &g_ps_forced;
     return nullptr;
@@ -257,6 +258,20 @@ static int g_settles = 0;   // the RPC task's pauses after a failed RPC (W6-B fi
 static void rpc_settle() { g_settles++; }
 #include "zhc/zcl/header.hpp"   // write_rsp_heard: parse_zcl_header
 static void write_rsp_heard(uint64_t ieee, uint16_t cluster_id, const uint8_t* zcl, size_t zcl_len);
+
+// The classifier behind zhac_adapter_support (src/zhc_adapter_fallback.cpp, tested in its own suite): here it only
+// records whether the adapter found a registry definition.
+#include "zhc_adapter_fallback.hpp"
+static int  g_classify_calls = 0;
+static bool g_classify_registry_def = false;
+namespace zhc_fallback {
+zhac_support_t classify(const ZapDevice&, bool registry_def, zhac_support_gap_t[], std::size_t* n_gaps) {
+    g_classify_calls++;
+    g_classify_registry_def = registry_def;
+    *n_gaps = 0;
+    return registry_def ? ZHAC_SUPPORT_DEFINITION : ZHAC_SUPPORT_NONE;
+}
+}  // namespace zhc_fallback
 
 #include "adapter_glue.inc"
 
@@ -915,6 +930,40 @@ static void labels_use_the_application_version() {
     g_announce_idx = saved_idx;
 }
 
+// R4: the support level asks for a registry definition the way the device page does for its exposes: with the device's
+// kept Basic applicationVersion (D3). Model R4VER / TELINK resolves only at version 0.
+static void support_uses_kept_app_version() {
+    constexpr std::uint64_t kWithVersion = 0xAB00000000000007ULL, kNoVersion = 0xAB00000000000004ULL;   // bridge_addr_for(7), (4)
+    const std::uint16_t saved_idx = g_announce_idx;
+    attr_save_bridge(7, 0, 0x0000, 0x0001, 0);   // the interview kept applicationVersion 0 for slot 7, nothing for slot 4
+    auto support = [&](std::uint64_t ieee, std::uint16_t idx, const char* model = "R4VER") {
+        ZapDevice d{};
+        d.ieee_addr = ieee;
+        std::snprintf(d.model_id, sizeof d.model_id, "%s", model);
+        std::snprintf(d.manufacturer_name, sizeof d.manufacturer_name, "TELINK");
+        g_announce_idx = idx;
+        g_classify_calls = 0;
+        g_classify_registry_def = !g_classify_registry_def;   // so a call that never reaches classify shows
+        zhac_support_gap_t gaps[ZHAC_SUPPORT_GAPS_MAX];
+        std::size_t n = 99;
+        const zhac_support_t level = zhac_adapter_support(&d, gaps, &n);
+        return std::make_pair(level, n);
+    };
+    const auto kept = support(kWithVersion, 7);
+    expect("support: a device whose kept applicationVersion is 0 finds the version-0 definition", g_classify_calls == 1 &&
+           g_classify_registry_def && kept.first == ZHAC_SUPPORT_DEFINITION && kept.second == 0);
+    support(kNoVersion, 4);
+    expect("  a device with no kept version is looked up without one: no definition", g_classify_calls == 1 && !g_classify_registry_def);
+    support(kWithVersion, 7, "");
+    expect("  an empty model id reaches the classifier with no definition", g_classify_calls == 1 && !g_classify_registry_def);
+    zhac_support_gap_t gaps[ZHAC_SUPPORT_GAPS_MAX];
+    std::size_t n = 99;
+    g_classify_calls = 0;
+    expect("  a null device is unknown, no gap, and never reaches the classifier",
+           zhac_adapter_support(nullptr, gaps, &n) == ZHAC_SUPPORT_UNKNOWN && n == 0 && g_classify_calls == 0);
+    g_announce_idx = saved_idx;
+}
+
 int main() {
     g_seen_cb = seen;
     reply_path();
@@ -1225,7 +1274,8 @@ int main() {
     g_def  = nullptr;
     g_supp = nullptr;
 
-    labels_use_the_application_version();   // last: it keeps three device records of its own in the kept-pairs table
+    labels_use_the_application_version();   // it keeps three device records of its own in the kept-pairs table
+    support_uses_kept_app_version();         // last: slots 7 and 4, as labels_use_the_application_version above
 
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail;

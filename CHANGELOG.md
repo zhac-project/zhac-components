@@ -7,6 +7,22 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 ## [Unreleased]
 
+### Added
+
+- **zhc_adapter: `zhac_adapter_support()`, how well the hub understands a device.** From a copy of the device's
+  record it gives a support level (unknown, definition, generic complete, generic partial, none) and the static
+  gaps behind it: input clusters the generic fallback does not map, manufacturer-specific clusters, output
+  clusters (the commands a remote sends), and data the fallback's pool cannot take (a second gang, a fifth
+  endpoint). A device with a registry definition has no static gap. It is worked out when asked and never
+  stored, so nothing in the device record changes. The Green Power endpoint and the housekeeping clusters are
+  not gaps. Also `zhac_support_name`, `zhac_gap_reason_name` and `zhac_adapter_raw_dp_id` ("dp_<n>" shadow keys).
+- **zhc_adapter: the generic fallback's mapped clusters are one table**, which the synth builds from and the
+  support check reads (`zhc_fallback::maps_cluster`), so the two cannot disagree.
+- **zap_common: `zcl_cluster_is_housekeeping_in` / `_out`**, the ZCL plumbing every device carries (Basic, Identify,
+  Groups, Scenes, Time, OTA, Poll Control, Green Power, Diagnostics, Touchlink), in one place.
+
+Not tested on hardware yet.
+
 ### Changed
 
 - **mqtt_gw: `mqtt_gw_connections()`; a full queue drops before copying** (review 2026-12-16 R18): a count of
