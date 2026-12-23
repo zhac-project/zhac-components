@@ -757,9 +757,9 @@ bool dsl_check_new(const char* dsl, const ParsedRule& r) {
         }
     }
     if (r.trigger.type == TriggerType::TIMER) {
-        char idx[4];
-        copy_token(r.trigger.key, '\0', idx, sizeof(idx));   // "1 " is 1: the spaces before DO
-        if (strlen(r.trigger.key) >= sizeof(idx) || !is_timer_index(idx)) {
+        char idx[sizeof(r.trigger.key)];
+        copy_token(r.trigger.key, '\0', idx, sizeof(idx));   // "1   " is 1: the spaces before DO
+        if (!is_timer_index(idx)) {
             dsl_set_err("Rules#Timer: the timer must be 1-8");
             return false;
         }

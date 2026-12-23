@@ -105,6 +105,7 @@ int main() {
         "ON Time#Cron=0 30 22 * * *  DO log x ENDON",
         "ON Rules#Timer=8 DO timer 8 0 ENDON",
         "ON Rules#Timer=1  DO timer 1 4294967295 ENDON",
+        "ON Rules#Timer=1            DO log x                    ENDON",   // columns lined up, as in the docs
         "ON Event#go DO log many words are fine here   ENDON  \n",
         "ON Event#go DO zigbee.set lamp color rgb( 1 , 2 , 3 ) ; event a  ; publish t/x %value% / 4 ENDON",
         "ON Event#go DO script.run \"hall\"  ; zigbee.toggle lamp state  ENDON",
