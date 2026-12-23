@@ -36,10 +36,11 @@ static inline BaseType_t xTimerReset(TimerHandle_t, TickType_t) { return pdPASS;
 // interval armed it.
 inline int        g_stub_change_period_calls = 0;
 inline TickType_t g_stub_last_period         = 0;
+inline bool       g_stub_change_period_fails = false;   // the timer command queue is full
 static inline BaseType_t xTimerChangePeriod(TimerHandle_t, TickType_t period, TickType_t) {
     g_stub_change_period_calls++;
     g_stub_last_period = period;
-    return pdPASS;
+    return g_stub_change_period_fails ? pdFALSE : pdPASS;
 }
 static inline BaseType_t xTimerDelete(TimerHandle_t, TickType_t) { return pdPASS; }
 inline int g_stub_stop_calls = 0;   // W6-H4: running = false stops the reset

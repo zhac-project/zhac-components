@@ -73,6 +73,13 @@ Not tested on hardware yet.
 
 ### Fixed
 
+- **Report throttle no longer loses values** (`device_shadow`, option `throttle_ms`). Every report inside the window was
+  dropped, so a sensor that sends one value per message, 40 ms apart (air monitor `_TZE200_mja3fuja`), kept almost only
+  the first: with 500 ms, 2 % of its CO2 readings got through. The first report still passes at once; the later ones wait,
+  the last value of each key, and go out together when the window ends. A command sent meanwhile is not undone by an older
+  report. Not tested on hardware yet.
+- **A new debounce time counts at once** (`device_shadow`): after a change from one time to another the old one stayed in
+  use until a restart.
 - **A remote rule change that touches the alarm always raises the alert** (`remote_client`), also when the hub's storage
   is full and the change works only until a restart: the hub answers "Not saved", but the rule is in effect.
 - **"No motion" after more than 71 minutes comes on time** (`device_shadow`): `occupancy_timeout` and
