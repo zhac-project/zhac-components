@@ -726,18 +726,20 @@ static uint8_t execute_rule(const ParsedRule& rule, const char* event_val,
                 if (tmr && xTimerStop(tmr, 0) != pdPASS) fail();
                 break;
             }
+            // Not pdMS_TO_TICKS: it multiplies in 32 bits, so 2 h came out as 48 minutes.
+            const TickType_t ticks = (TickType_t)((uint64_t)ms * configTICK_RATE_HZ / 1000);
             // P1-T8: block-time-0 timer commands return pdFAIL on a full
             // timer command queue — previously ignored, so the rule's
             // timer action was silently lost. Warn (once per boot, this
             // can fire per event under a storm) so it's visible.
             bool armed = true;
             if (tmr) {
-                if (xTimerChangePeriod(tmr, pdMS_TO_TICKS(ms), 0) != pdPASS)
+                if (xTimerChangePeriod(tmr, ticks, 0) != pdPASS)
                     armed = false;
                 if (xTimerReset(tmr, 0) != pdPASS)
                     armed = false;
             } else {
-                tmr = xTimerCreate("rule_tmr", pdMS_TO_TICKS(ms),
+                tmr = xTimerCreate("rule_tmr", ticks,
                                    pdFALSE, (void*)(uintptr_t)(uint8_t)idx, timer_cb);
                 if (!tmr || xTimerStart(tmr, 0) != pdPASS)
                     armed = false;

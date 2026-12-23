@@ -73,6 +73,8 @@ Not tested on hardware yet.
 
 ### Fixed
 
+- **A rule timer over 71 minutes fired far too early** (`simple_rules`): `timer 1 7200000` (2 hours) ran for 48 minutes.
+  Every length up to 4294967295 ms is now counted right.
 - **"Rule saved" is said only once the rule is in flash** (`simple_rules`, `rule_store`): add, edit, On/Off and delete
   answered at once and wrote 5 seconds later, so with full storage a new rule was gone after the next restart and a
   deleted one was back, and only the log knew. They now wait for the write (2 s at most) and return false with a

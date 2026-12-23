@@ -331,6 +331,15 @@ int main() {
         CHECK(stub_timer_running(t3, &period) && period == pdMS_TO_TICKS(60000),
               "a stopped timer arms again");
 
+        // Two hours, for a timer made before and for a new one: longer than pdMS_TO_TICKS can count.
+        void* const t5 = reinterpret_cast<void*>(static_cast<uintptr_t>(5));
+        const uint16_t l3 = add("t_long3", "ON s1#lux=903 DO timer 3 7200000 ENDON");
+        const uint16_t l5 = add("t_long5", "ON s1#lux=904 DO timer 5 7200000 ENDON");
+        publish_attr("lux", VAL_INT, 903); drain_attr();
+        CHECK(stub_timer_running(t3, &period) && period == 7200000, "timer 3 7200000 changes timer 3 to two hours");
+        publish_attr("lux", VAL_INT, 904); drain_attr();
+        CHECK(stub_timer_running(t5, &period) && period == 7200000, "timer 5 7200000 starts at two hours");
+        simple_rules_delete(l3); simple_rules_delete(l5);
         // Stopping a timer that never ran: nothing to stop, and no action error.
         const uint16_t idle = add("t_idle", "ON s1#lux=902 DO timer 4 0 ENDON");
         publish_attr("lux", VAL_INT, 902); drain_attr();
