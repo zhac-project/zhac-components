@@ -78,3 +78,15 @@ add_test(NAME remote_frame COMMAND remote_frame_tests)
 add_executable(remote_txq_tests remote_txq_test.cpp)
 target_include_directories(remote_txq_tests PRIVATE ../include)
 add_test(NAME remote_txq COMMAND remote_txq_tests)
+
+# The task's receive loop, cut out of remote_client.cpp (which needs the whole IDF), with the state machine it steps.
+set(RX_LOOP ${CMAKE_CURRENT_BINARY_DIR}/remote_rx_loop.inc)
+set(REMOTE_CLIENT_CPP ${CMAKE_CURRENT_SOURCE_DIR}/../remote_client.cpp)
+add_custom_command(
+    OUTPUT ${RX_LOOP}
+    COMMAND sh -c "sed -n '/^        RxItem rx{};/,/^        }/p' \"$0\" > \"$1\" && test -s \"$1\"" ${REMOTE_CLIENT_CPP} ${RX_LOOP}
+    DEPENDS ${REMOTE_CLIENT_CPP}
+    VERBATIM)
+add_executable(remote_rx_loop_tests remote_rx_loop_test.cpp ${RX_LOOP} ../remote_state.cpp)
+target_include_directories(remote_rx_loop_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ../include)
+add_test(NAME remote_rx_loop COMMAND remote_rx_loop_tests)

@@ -80,7 +80,8 @@ Not tested on hardware yet.
 - **Six hub pages can be open at once** (`ws_server`, was three): the fourth browser was closed and reconnected every
   second for as long as the other three stayed open.
 - **A burst of remote commands is not lost** (`remote_client`): 32 commands wait for their turn on the hub (was 4, and
-  the rest vanished without an answer or a log line); if the queue still fills up, the log says so once.
+  the rest vanished without an answer or a log line); if the queue still fills up, the log says so once. An alarm
+  alert goes out between two of them.
 - **A setting for a sleeping device survives the device's old value** (`zhc_adapter`): a write to a battery device is
   kept and sent again at its next wake-up, but any report of that key ended it, so a radiator valve that woke with its
   hourly "17" lost the 21 it had not heard. A report now ends the write only when it says something new: the written

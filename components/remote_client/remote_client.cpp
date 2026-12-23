@@ -615,6 +615,12 @@ static void task_remote_body(void*) {
         // event handler may have posted data without setting a bit).
         RxItem rx{};
         while (xQueueReceive(s_rx_queue, &rx, 0) == pdTRUE) {
+            // An alert does not wait behind them: up to kRxDepth, and a bind alone can take 10 s. A failed send
+            // leaves READY (as below), so it is tried once, not before every command.
+            if (s_state.load(std::memory_order_acquire) == REMOTE_STATE_READY && !send_queued(s_alert_queue, true)) {
+                ESP_LOGW(TAG, "send failed: reconnecting");
+                step(REMOTE_EV_WSS_ERROR);
+            }
             handle_rx_frame(rx.json, rx.len);
             heap_caps_free(rx.json);
         }
