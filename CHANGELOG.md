@@ -77,7 +77,7 @@ Not tested on hardware yet.
   dropped, so a sensor that sends one value per message, 40 ms apart (air monitor `_TZE200_mja3fuja`), kept almost only
   the first: with 500 ms, 2 % of its CO2 readings got through. The first report still passes at once; the later ones wait,
   the last value of each key, and go out together when the window ends. A command sent meanwhile is not undone by an older
-  report. Not tested on hardware yet.
+  report.
 - **A new debounce time counts at once** (`device_shadow`): after a change from one time to another the old one stayed in
   use until a restart.
 - **A remote rule change that touches the alarm always raises the alert** (`remote_client`), also when the hub's storage
