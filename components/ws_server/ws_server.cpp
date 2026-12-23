@@ -583,14 +583,9 @@ void ws_server_init() {
     // REST/WS keep working. ws_server.h has the count it must stay above.
     cfg.max_uri_handlers    = WS_SERVER_MAX_URI_HANDLERS;
     cfg.uri_match_fn        = httpd_uri_match_wildcard;
-    cfg.stack_size          = 12288; // 8 K was tight: api_rule_list -> hap_roundtrip ->
-                                     // SPI exchange -> peer-dispatch BULK callback ->
-                                     // ws_event_broadcast -> ws_server_broadcast ->
-                                     // lwip_send chain trips the canary on a single
-                                     // WS request. 12 K covers the worst observed
-                                     // path (httpd thread tracing through master_send
-                                     // and back into ws send) plus headroom for
-                                     // future handler additions.
+    cfg.stack_size          = 12288; // 8 K was tight: a request handler that also
+                                     // broadcasts to the clients (ws_event_broadcast ->
+                                     // ws_server_broadcast -> lwip_send) trips the canary.
 #if defined(CONFIG_SPIRAM_XIP_FROM_PSRAM) && defined(CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM)
     // Firmware runs from PSRAM (S31 wired build): the 12 K httpd stack lives
     // there too and stays off the tight internal DRAM. Other builds keep the

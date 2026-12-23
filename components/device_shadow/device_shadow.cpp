@@ -1663,9 +1663,9 @@ void device_shadow_update_optimistic(uint64_t ieee, const char* key,
     // event reaches MQTT, Home Assistant and every hub page (secret-keys review I2).
     if (!key || zcl_attr_key_is_secret(key)) return;
     // Update the cache AND publish a SHADOW_OPTIMISTIC event so the value
-    // reaches the HAP forwarder → S3 gateway → local webui + cloud. A no-report
+    // reaches the local webui + cloud. A no-report
     // device (Tuya LED driver) sends no attribute report after a command, so
-    // without this the optimistic value stays trapped in the P4 cache and the
+    // without this the optimistic value stays trapped in the cache and the
     // cloud webUI never reflects the change. The event type is
     // SHADOW_OPTIMISTIC, not ZCL_ATTR, so the rule engine (ZCL_ATTR-only) never
     // fires on an unconfirmed value. Emit protocol (see the s_emit_mutex note

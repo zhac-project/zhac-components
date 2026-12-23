@@ -18,17 +18,12 @@ device_shadow_process()           ← cache write + pipeline entry
         ▼ debounce / throttle / occupancy
         │
         ├──► EventBus.publish(ZCL_ATTR)   ← downstream consumers
-        ├──► hap_master broadcast          (S3 mirror)
         └──► NVS (debounced persist)       (zap_shadow namespace)
 ```
 
-P4 only. The S3 holds a mirror populated from HAP `BULK_STATE_UPDATE`
-frames and reads via REST/WS — it never imports this header.
-
 ### Dependencies (`CMakeLists.txt` REQUIRES)
 
-`zap_common` `zap_store` `event_bus` `nvs_flash` `freertos` `metrics`
-`hap_protocol`. Header `device_shadow.h` pulls
+`zap_common` `zap_store` `event_bus` `nvs_flash` `freertos` `metrics`. Header `device_shadow.h` pulls
 `zcl_attribute.h` + `freertos/timers.h`.
 
 ## Public API (`include/device_shadow.h`)
@@ -37,7 +32,7 @@ frames and reads via REST/WS — it never imports this header.
 
 | Symbol | Notes |
 |---|---|
-| `void device_shadow_init()` | Mounts NVS namespace `zap_shadow`, allocates the `DeviceShadowEntry[ZAP_MAX_DEVICES]` array in PSRAM, starts `task_shadow`. Idempotent. Call once from `zigbee_mgr_init` after `zap_store_init`. NVS open failure is non-fatal — logs `"cache will run without persistence"` and continues. |
+| `void device_shadow_init()` | Mounts NVS namespace `zap_shadow`, allocates the `DeviceShadowEntry[ZAP_MAX_DEVICES]` array in PSRAM, starts `task_shadow`. Idempotent. Call once at boot after `zap_store_init`. NVS open failure is non-fatal — logs `"cache will run without persistence"` and continues. |
 
 ### Main entry (from zigbee_mgr / zhc_adapter)
 
@@ -225,4 +220,3 @@ uint8_t n = device_shadow_get_attrs(ieee, buf, 32);
 - `components/event_bus/README.md` — `ZCL_ATTR` event format
 - `components/zhc_adapter/` — the upstream that calls
   `device_shadow_process`
-- `zhac-main-core/main/zigbee_mgr.cpp` — wires the init

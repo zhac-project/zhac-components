@@ -6,7 +6,7 @@
 // Before this file each transport had its own copy of the same twenty lines
 // (pool lookup, value dispatch, optimistic shadow) and they drifted: REST
 // truncated decimals the WebSocket accepted, group fan-out skipped the shadow,
-// the P4's HAP handler had its own rules. Now REST, WebSocket, MQTT, HAP, Lua
+// and so on. Now REST, WebSocket, MQTT, Lua
 // and the rule engine call one function and get one set of results: a message
 // of one key or several (device_cmd_set_many), the same path either way.
 //

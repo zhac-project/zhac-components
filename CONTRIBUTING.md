@@ -1,6 +1,7 @@
 # Contributing to zhac-components
 
-This repo holds ten shared ESP-IDF components — two Apache-2.0, eight
+This repo holds the shared ESP-IDF components of the ZHAC hub: `zap_common`
+and `metrics` under Apache-2.0, two vendored MIT libraries, the rest
 AGPL-3.0-or-later. Per-file SPDX headers are the authoritative
 license marker.
 
@@ -21,10 +22,9 @@ See `CONTRIBUTORS.md` for the signup mechanism.
 |-------------|-----------|
 | New attribute type, cluster constant, `ZclAttribute` layout | `zap_common` |
 | New metric counter, histogram, exporter format | `metrics` |
-| New HAP message type | `hap_protocol` + `hap_json` (encoder/decoder) |
 | Shadow persistence / debounce / throttle | `device_shadow` |
 | ZHC library ↔ firmware shim | `zhc_adapter` |
-| Chip-specific component (P4-only or S3-only) | **NOT HERE** — goes in the respective firmware repo |
+| Radio, board or chip code | **NOT HERE** — goes in `zhac-wired-core` |
 
 If your change touches `zap_common` or `metrics`, review whether it
 should stay Apache-2.0-clean (portable) or whether the added dependency
@@ -53,7 +53,7 @@ Everywhere else:
   `std::vector` for persistent state).
 - 4-space indent. `snake_case` for funcs/vars. `UPPER_CASE` for macros.
 - `static_assert` on struct sizes for ABI stability — the ZclAttribute
-  layout is relied on by both firmware cores and NVS persistence.
+  layout is relied on by the firmware and NVS persistence.
 - Prefer callback-registration hooks over cross-component includes
   (see `device_shadow`'s shadow-hook pattern for reference).
 
@@ -62,7 +62,7 @@ Everywhere else:
 Each component ships a `test/` directory where applicable. Host tests:
 
 ```sh
-cd components/zap_common/test
+cd components/zap_common/test/host
 cmake -B build -S . && cmake --build build && ctest --test-dir build
 ```
 
@@ -78,7 +78,7 @@ idf.py -B build build   # ESP32-P4; for the ESP32-S31 see its README, "Building 
 
 ## NVS schema versioning
 
-Any change to the on-disk layout of `ShadowAttr` (52 B today), `ZapDevice`
+Any change to the on-disk layout of `ShadowAttr` (152 B today), `ZapDevice`
 (522 B today), or any other NVS-persisted struct requires bumping the
 schema version constant **in the same PR**. Missed bumps will brick
 existing devices on upgrade. The relevant version macros:

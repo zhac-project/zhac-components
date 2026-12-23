@@ -120,7 +120,7 @@ static void reap_locked() {
 }
 
 void event_bus_init() {
-    // Re-init guard (house style, cf. hap_session Q19): a second call must
+    // Re-init guard (house style): a second call must
     // not wipe the table — that leaked every live queue and silently
     // orphaned all subscriptions. Warn and keep state.
     if (s_inited) {

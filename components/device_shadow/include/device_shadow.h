@@ -286,7 +286,7 @@ bool device_shadow_remove_attr(uint64_t ieee, const char* key);
 // the leaf s_mutex; the timer deletes (0-tick, non-blocking) happen under the
 // lock like clear_attrs; the NVS erases run AFTER the lock is released (no
 // nvs_* under s_mutex). No event_bus publish is performed. Safe to call from
-// the HAP dispatcher / a DEVICE_DELETE handler; do NOT call from an event-bus
+// a delete handler; do NOT call from an event-bus
 // FILTER (no emit involved, but keep parity with the other mutating APIs).
 void device_shadow_remove(uint64_t ieee);
 

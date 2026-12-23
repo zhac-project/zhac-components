@@ -16,10 +16,9 @@ notices. The license texts are `LICENSE` (AGPL-3.0), `LICENSE-APACHE`
   Their ZHAC build files and tests are AGPL-3.0-or-later.
 - AGPL-3.0-or-later: every other component — `cron_parser`,
   `device_backend`, `device_cmd`, `device_shadow`, `event_bus`,
-  `ha_bridge`, `hap_json`, `hap_protocol`, `hap_session`,
-  `lua_engine`, `mqtt_gw`, `ntp_cfg`, `remote_client`, `rule_store`,
-  `simple_rules`, `tg_gw`, `ws_server`, `zap_store`, `zap_tls`,
-  `zhc_adapter`, `zigbee_mgr`, `znp_driver`. A few host-test shims in
+  `ha_bridge`, `lua_engine`, `mqtt_gw`, `ntp_cfg`, `remote_client`,
+  `rule_store`, `simple_rules`, `tg_gw`, `ws_server`, `zap_store`,
+  `zap_tls`, `zhc_adapter`, `zigbee_mgr`. A few host-test shims in
   these components are tagged Apache-2.0.
 
 Rationale for the split:
@@ -29,7 +28,7 @@ Rationale for the split:
   library outside ZHAC. Keeping them permissive preserves that
   reusability.
 - Everything else is tightly coupled to ZHAC's architecture
-  (HAP wire format, device-shadow persistence, the ZHC bridge)
+  (device-shadow persistence, the rule engine, the ZHC bridge)
   and carries ZHAC's copyleft terms.
 
 ================================================================================
@@ -62,9 +61,8 @@ Third-party components vendored in this repository
    See components/arduinojson/LICENSE
 
    ArduinoJson is a header-only JSON parser/serializer used by the
-   `hap_json` component. Vendored here so that consumers of
-   `hap_json` (any firmware that pulls it from zhac-components) do
-   not need to re-fetch it separately.
+   components and the firmware. Vendored here so that they do not need
+   to fetch it separately.
 
 2. lua-cjson 2.1.0.14 — components/lua_cjson/src/
    Copyright © 2010-2012 Mark Pulford
