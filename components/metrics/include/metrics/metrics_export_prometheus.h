@@ -4,7 +4,7 @@
 //
 // Prometheus text exposition formatter. Core engine is
 // transport-agnostic; HTTP glue lives in the consuming firmware
-// (see `zhac-net-core/main/rest_prom.cpp`).
+// (see `zhac-wired-core/main/api_metrics.cpp`).
 
 #include "sdkconfig.h"
 #include <cstddef>

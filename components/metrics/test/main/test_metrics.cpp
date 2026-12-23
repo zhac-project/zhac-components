@@ -20,8 +20,8 @@ using metrics::MetricId;
 
 namespace {
 // Short aliases so lines don't wrap in TEST_ASSERTs.
-constexpr auto kHapFrames = MetricId::METRIC_HAP_RX_FRAMES_TOTAL;
-constexpr auto kHapTimer  = MetricId::METRIC_HAP_RX_HANDLE;
+constexpr auto kFrames = MetricId::METRIC_ZB_RX_FRAMES_TOTAL;
+constexpr auto kTimer  = MetricId::METRIC_ZHC_DECODE;
 constexpr auto kHeapFree  = MetricId::METRIC_HEAP_FREE_BYTES;
 
 void reset() { metrics::init(); }
@@ -31,19 +31,19 @@ void reset() { metrics::init(); }
 
 TEST_CASE("counter — inc accumulates", "[metrics]") {
     reset();
-    metrics::counter_inc(kHapFrames, 5);
-    metrics::counter_inc(kHapFrames, 3);
+    metrics::counter_inc(kFrames, 5);
+    metrics::counter_inc(kFrames, 3);
     metrics::CounterSnapshot s{};
-    TEST_ASSERT_TRUE(metrics::read_counter(kHapFrames, s));
+    TEST_ASSERT_TRUE(metrics::read_counter(kFrames, s));
     TEST_ASSERT_EQUAL_UINT64(8, s.value);
 }
 
 TEST_CASE("counter — set replaces aggregate", "[metrics]") {
     reset();
-    metrics::counter_inc(kHapFrames, 100);
-    metrics::counter_set(kHapFrames, 42);
+    metrics::counter_inc(kFrames, 100);
+    metrics::counter_set(kFrames, 42);
     metrics::CounterSnapshot s{};
-    metrics::read_counter(kHapFrames, s);
+    metrics::read_counter(kFrames, s);
     TEST_ASSERT_EQUAL_UINT64(42, s.value);
 }
 
@@ -84,10 +84,10 @@ TEST_CASE("value — no samples has_data=false", "[metrics]") {
 
 TEST_CASE("timer — record direct", "[metrics]") {
     reset();
-    metrics::timer_record(kHapTimer, 42);
-    metrics::timer_record(kHapTimer, 100);
+    metrics::timer_record(kTimer, 42);
+    metrics::timer_record(kTimer, 100);
     metrics::TimerSnapshot s{};
-    metrics::read_timer(kHapTimer, s);
+    metrics::read_timer(kTimer, s);
     TEST_ASSERT_TRUE(s.has_data);
     TEST_ASSERT_EQUAL_UINT64(2, s.count);
     TEST_ASSERT_EQUAL_UINT32(42,  s.min_us);
@@ -98,11 +98,11 @@ TEST_CASE("timer — record direct", "[metrics]") {
 TEST_CASE("timer — scope measures > 0", "[metrics]") {
     reset();
     {
-        metrics::TimerScope _scope(kHapTimer);
+        metrics::TimerScope _scope(kTimer);
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     metrics::TimerSnapshot s{};
-    metrics::read_timer(kHapTimer, s);
+    metrics::read_timer(kTimer, s);
     TEST_ASSERT_TRUE(s.has_data);
     TEST_ASSERT_EQUAL_UINT64(1, s.count);
     // Generous window — scheduler jitter and tick alignment move this.
@@ -112,26 +112,26 @@ TEST_CASE("timer — scope measures > 0", "[metrics]") {
 
 TEST_CASE("timer — double stop records once", "[metrics]") {
     reset();
-    auto tok = metrics::timer_start(kHapTimer);
+    auto tok = metrics::timer_start(kTimer);
     metrics::timer_stop(tok);
     metrics::timer_stop(tok);   // must be a no-op
     metrics::TimerSnapshot s{};
-    metrics::read_timer(kHapTimer, s);
+    metrics::read_timer(kTimer, s);
     TEST_ASSERT_EQUAL_UINT64(1, s.count);
 }
 
 TEST_CASE("timer — nested scopes independent", "[metrics]") {
     reset();
     {
-        metrics::TimerScope outer(kHapTimer);
+        metrics::TimerScope outer(kTimer);
         {
-            metrics::TimerScope inner(kHapTimer);
+            metrics::TimerScope inner(kTimer);
             vTaskDelay(pdMS_TO_TICKS(5));
         }
         vTaskDelay(pdMS_TO_TICKS(5));
     }
     metrics::TimerSnapshot s{};
-    metrics::read_timer(kHapTimer, s);
+    metrics::read_timer(kTimer, s);
     TEST_ASSERT_EQUAL_UINT64(2, s.count);
     TEST_ASSERT_GREATER_OR_EQUAL_UINT32(s.min_us, s.max_us - s.max_us); // sanity
     TEST_ASSERT_GREATER_OR_EQUAL_UINT32(s.min_us, 1000);
@@ -141,22 +141,22 @@ TEST_CASE("timer — nested scopes independent", "[metrics]") {
 
 TEST_CASE("prometheus — contains counter and timer lines", "[metrics]") {
     reset();
-    metrics::counter_inc(kHapFrames, 7);
-    metrics::timer_record(kHapTimer, 500);
-    char buf[2048];
+    metrics::counter_inc(kFrames, 7);
+    metrics::timer_record(kTimer, 500);
+    static char buf[8192];
     const size_t n = metrics::prometheus_format(buf, sizeof(buf), "test");
     TEST_ASSERT_GREATER_THAN_UINT(0, n);
-    TEST_ASSERT_NOT_NULL(strstr(buf, "test_hap_rx_frames_total 7"));
-    TEST_ASSERT_NOT_NULL(strstr(buf, "test_hap_rx_handle_us_count 1"));
-    TEST_ASSERT_NOT_NULL(strstr(buf, "test_hap_rx_handle_us_sum 500"));
-    TEST_ASSERT_NOT_NULL(strstr(buf, "test_hap_rx_handle_us_min 500"));
-    TEST_ASSERT_NOT_NULL(strstr(buf, "test_hap_rx_handle_us_max 500"));
-    TEST_ASSERT_NOT_NULL(strstr(buf, "# TYPE test_hap_rx_frames_total counter"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "test_zb_rx_frames_total 7"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "test_zhc_decode_us_count 1"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "test_zhc_decode_us_sum 500"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "test_zhc_decode_us_min 500"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "test_zhc_decode_us_max 500"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "# TYPE test_zb_rx_frames_total counter"));
 }
 
 TEST_CASE("prometheus — truncation-safe NUL-terminates", "[metrics]") {
     reset();
-    metrics::counter_inc(kHapFrames, 1);
+    metrics::counter_inc(kFrames, 1);
     char tiny[32];
     std::memset(tiny, 0xAB, sizeof(tiny));
     const size_t n = metrics::prometheus_format(tiny, sizeof(tiny), "zhac");
@@ -173,15 +173,15 @@ TEST_CASE("prometheus — zero-size buffer", "[metrics]") {
 
 TEST_CASE("mqtt json — has top-level sections", "[metrics]") {
     reset();
-    metrics::counter_inc(kHapFrames, 42);
+    metrics::counter_inc(kFrames, 42);
     metrics::value_record(kHeapFree, 12345);
-    char buf[2048];
+    static char buf[8192];
     const size_t n = metrics::mqtt_format_snapshot_json(buf, sizeof(buf));
     TEST_ASSERT_GREATER_THAN_UINT(0, n);
     TEST_ASSERT_NOT_NULL(strstr(buf, "\"timers\":{"));
     TEST_ASSERT_NOT_NULL(strstr(buf, "\"counters\":{"));
     TEST_ASSERT_NOT_NULL(strstr(buf, "\"values\":{"));
-    TEST_ASSERT_NOT_NULL(strstr(buf, "\"hap_rx_frames_total\":42"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\"zb_rx_frames_total\":42"));
     TEST_ASSERT_NOT_NULL(strstr(buf, "\"heap_free_bytes\":{"));
     TEST_ASSERT_EQUAL_CHAR('}', buf[n - 1]);
 }
@@ -189,7 +189,7 @@ TEST_CASE("mqtt json — has top-level sections", "[metrics]") {
 TEST_CASE("mqtt json — truncation returns 0 (no garbage publish)",
           "[metrics]") {
     reset();
-    metrics::counter_inc(kHapFrames, 1);
+    metrics::counter_inc(kFrames, 1);
     char tiny[24];
     std::memset(tiny, 0xAB, sizeof(tiny));
     // A buffer too small to hold the closing braces yields invalid JSON.
@@ -203,8 +203,8 @@ TEST_CASE("mqtt json — truncation returns 0 (no garbage publish)",
 TEST_CASE("mqtt json — untruncated returns >0 and closes braces",
           "[metrics]") {
     reset();
-    metrics::counter_inc(kHapFrames, 7);
-    char buf[2048];
+    metrics::counter_inc(kFrames, 7);
+    static char buf[8192];
     const size_t n = metrics::mqtt_format_snapshot_json(buf, sizeof(buf));
     TEST_ASSERT_GREATER_THAN_UINT(0, n);
     TEST_ASSERT_EQUAL_CHAR('}', buf[n - 1]);   // valid: closed object
@@ -214,11 +214,11 @@ TEST_CASE("mqtt json — untruncated returns >0 and closes braces",
 
 TEST_CASE("dump_text — contains metric names", "[metrics]") {
     reset();
-    metrics::counter_inc(kHapFrames, 1);
+    metrics::counter_inc(kFrames, 1);
     char buf[512];
     const size_t n = metrics::dump_text(buf, sizeof(buf));
     TEST_ASSERT_GREATER_THAN_UINT(0, n);
-    TEST_ASSERT_NOT_NULL(strstr(buf, "hap_rx_frames_total => 1"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "zb_rx_frames_total => 1"));
 }
 
 // ── Memory snapshot ──────────────────────────────────────────────────
@@ -244,7 +244,7 @@ struct HammerCtx {
 void hammer_task(void* arg) {
     auto* ctx = static_cast<HammerCtx*>(arg);
     for (int i = 0; i < ctx->count; ++i) {
-        metrics::counter_inc(kHapFrames, 1);
+        metrics::counter_inc(kFrames, 1);
     }
     ctx->done.store(true, std::memory_order_release);
     vTaskDelete(nullptr);
@@ -274,6 +274,6 @@ TEST_CASE("concurrency — two tasks pin to opposite cores", "[metrics]") {
     TEST_ASSERT_TRUE(c1.done.load());
 
     metrics::CounterSnapshot s{};
-    metrics::read_counter(kHapFrames, s);
+    metrics::read_counter(kFrames, s);
     TEST_ASSERT_EQUAL_UINT64(2ULL * kPerTask, s.value);
 }

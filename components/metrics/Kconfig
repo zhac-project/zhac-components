@@ -3,13 +3,12 @@
 menu "Metrics engine"
 
 config METRICS_ENABLED
-    bool "Count internal metrics (developer option)"
+    bool "Count internal metrics and serve them at GET /metrics"
     default n
     help
         Counts decode times, dropped messages and Lua use inside the
-        firmware. Nothing in the hub shows these numbers yet: turn this on
-        only together with your own code that reads them
-        (metrics::dump_text, metrics::prometheus_format).
+        firmware. The hub serves the numbers as Prometheus text at
+        GET /metrics, while Metrics is on in its Settings.
 
         When n, the _METRIC_* macros compile to nothing and the functions
         of the metrics namespace are empty stubs.
