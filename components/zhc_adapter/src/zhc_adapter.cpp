@@ -1682,18 +1682,23 @@ extern "C" bool zhac_adapter_resolve_labels(const char* model_id,
 static zhac_local_exposes_fn s_local_exposes = nullptr;
 extern "C" void zhac_adapter_set_local_exposes_fn(zhac_local_exposes_fn fn) { s_local_exposes = fn; }
 
+// The definition's Tuya datapoint map, or null.
+static const zhc::tuya::TuyaDatapointMap* dp_map_of(const zhc::PreparedDefinition* def) {
+    for (std::uint8_t i = 0; def && i < def->from_zigbee_count; i++) {
+        const zhc::FzConverter* fz = def->from_zigbee[i];
+        if (fz && fz->family == zhc::FrameFamily::TuyaDp && fz->user_config &&
+            fz->fn.tuya_fn == &zhc::tuya::fz_tuya_datapoints)
+            return static_cast<const zhc::tuya::TuyaDatapointMap*>(fz->user_config);
+    }
+    return nullptr;
+}
+
 // A Tuya datapoint-map definition without an expose table: derive one from the map. The names point into
 // `labels`, so keep both buffers while reading `out`. 0 = no map; ZHAC_ADAPTER_NO_MEMORY = no memory for the two
 // blocks: then a caller gives no list rather than one without the map's rows (C8 review R5).
 static std::size_t synth_tuya_exposes(const zhc::PreparedDefinition* def, std::unique_ptr<zhc::Expose[]>& out,
                                       std::unique_ptr<const char*[]>& labels) {
-    const zhc::tuya::TuyaDatapointMap* map = nullptr;
-    for (std::uint8_t i = 0; def && i < def->from_zigbee_count && !map; i++) {
-        const zhc::FzConverter* fz = def->from_zigbee[i];
-        if (fz && fz->family == zhc::FrameFamily::TuyaDp && fz->user_config &&
-            fz->fn.tuya_fn == &zhc::tuya::fz_tuya_datapoints)
-            map = static_cast<const zhc::tuya::TuyaDatapointMap*>(fz->user_config);
-    }
+    const zhc::tuya::TuyaDatapointMap* map = dp_map_of(def);
     if (!map) return 0;
     constexpr std::size_t kMaxSynth = 64, kMaxLabels = 192;
     out.reset(new (std::nothrow) zhc::Expose[kMaxSynth]);
@@ -3338,4 +3343,45 @@ extern "C" int zhac_adapter_key_expose_type(uint64_t ieee, const char* model_id,
         if (const zhc::PreparedDefinition* supp = resolve_supplement(ieee, model_id, manufacturer_name, def))
             t = type_of(supp->exposes, supp->exposes_count);
     return t;
+}
+
+// The definition's and the supplement's lists and the datapoint map, plus what a list leaves out: a value under its
+// channel's label where the list has the bare name, a lamp's colour, and kBesideList. ponytail: not every key a decoder
+// adds is here (a lock's or a thermostat's extras, a second meter phase); one that is still sent comes back with the
+// device's next report. Here are those a sleeping device sends seldom and somebody relies on, those a writer reads back,
+// and the hub's own. The Aqara row can go when those definitions list what they decode.
+extern "C" bool zhac_adapter_key_known(uint64_t ieee, const char* model_id, const char* manufacturer_name,
+                                       const char* key) {
+    static constexpr const char* kBesideList[] = {
+        "battery_low", "voltage", "tamper", "contact", "door_state", "alarm_1", "alarm_2", "no_occupancy_since",
+        // Aqara / Xiaomi (WSDCGQ11LM, GZCGQ01LM, ZNQBKG13LM and others), which get no supplement either
+        "temperature", "humidity", "pressure", "illuminance", "battery", "state_left", "state_center", "state_right",
+        // the writers of Moes ZM7LT3, Sunricher SR-ZG9093TRV, Aqara PS-S04D
+        "alarm_settings_raw", "away_or_boost_mode", "detection_range_prefix"};
+    const zhc::PreparedDefinition* def = key ? resolve_definition(ieee, model_id, manufacturer_name) : nullptr;
+    const zhc::tuya::TuyaDatapointMap* map = dp_map_of(def);
+    if (!def || (!def->exposes_count && !map)) return true;
+    // dp_<n>: the adapter drops it itself, at the first report the definition decodes.
+    if (zhac_adapter_raw_dp_id(key) >= 0 || std::strncmp(key, "color_", 6) == 0) return true;
+    const zhc::PreparedDefinition* supp = resolve_supplement(ieee, model_id, manufacturer_name, def);
+    auto named = [&](std::string_view k) {
+        auto listed = [k](const zhc::PreparedDefinition* d) {
+            for (std::size_t i = 0; d && i < d->exposes_count; ++i)
+                if (d->exposes[i].name && k == d->exposes[i].name) return true;
+            return false;
+        };
+        for (std::size_t i = 0; map && i < map->count; ++i)
+            if (map->entries[i].out_key && k == map->entries[i].out_key) return true;
+        for (const char* b : kBesideList)
+            if (k == b) return true;
+        return listed(def) || listed(supp);
+    };
+    const std::string_view k(key);
+    if (named(k)) return true;
+    for (std::size_t i = 0; i < def->endpoint_map_count; ++i) {
+        const std::string_view label(def->endpoint_map[i].label ? def->endpoint_map[i].label : "");
+        if (label.empty() || k.size() < label.size() + 2 || !k.ends_with(label) || k[k.size() - label.size() - 1] != '_') continue;
+        if (named(k.substr(0, k.size() - label.size() - 1))) return true;
+    }
+    return false;
 }

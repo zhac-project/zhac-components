@@ -116,6 +116,8 @@ constexpr const char* kRemoteAllowedEvents[] = {
     // attr.changed {ieee,key,value,ts} per attribute, and name rule/group edits
     // *.updated / *.deleted. The cloud's LiveEventAdapter takes all of these.
     "attr.changed",
+    // {ieee,key}: the hub dropped that value (Re-interview, a deleted alarm profile), so the cloud's copy goes too.
+    "attr.removed",
     "device.added", "device.removed", "device.attribute_change",
     "device.online", "device.offline", "device.renamed",
     "device.configure_progress", "device.bound", "device.unbound",

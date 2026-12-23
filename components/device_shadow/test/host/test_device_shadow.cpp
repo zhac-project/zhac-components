@@ -1129,7 +1129,14 @@ int main() {
         ShadowAttr o{};
         CHECK(read_attr_blob(R, "dp_20", &o), "dp_20 saved before the definition knew DP20");
 
+        // Every screen that shows the value has to drop it too, so the store says which one went.
+        int told = 0;
+        ZclAttrEvent gone{};
+        EventSubHandle sub = event_bus_subscribe(EventType::ATTR_REMOVED, [](const Event&){},
+            [&](const Event& e) { told++; gone = *reinterpret_cast<const ZclAttrEvent*>(e.data); return false; });
+
         CHECK(device_shadow_remove_attr(R, "dp_20"), "remove_attr reports the key it dropped");
+        CHECK(told == 1 && gone.ieee == R && strcmp(gone.key, "dp_20") == 0, "and tells the hub: one ATTR_REMOVED, ieee and key");
         CHECK(!device_shadow_get_attr(R, "dp_20", &o), "dp_20 gone from RAM");
         CHECK(device_shadow_get_attr(R, "co2", &o) && o.int_val == 363 &&
               device_shadow_get_attr(R, "voc", &o) && o.int_val == 14, "the other keys stay");
@@ -1139,6 +1146,8 @@ int main() {
 
         CHECK(!device_shadow_remove_attr(R, "dp_20"), "removing an absent key is a no-op");
         CHECK(!device_shadow_remove_attr(0x0DEADULL, "dp_20"), "unknown device is a no-op");
+        CHECK(told == 1, "which tells nobody");
+        event_bus_unsubscribe(sub);   // its filter captures block-locals
     }
 
     // ── G18 no_occupancy_since state machine (z2m option, one interval) ─────
