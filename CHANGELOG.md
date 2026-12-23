@@ -73,6 +73,8 @@ Not tested on hardware yet.
 
 ### Fixed
 
+- **"No motion" after more than 71 minutes comes on time** (`device_shadow`): `occupancy_timeout` and
+  `no_occupancy_since` take up to 65535 s, but a longer time than 4294 s wrapped, so two hours fired after 48 minutes.
 - **Six hub pages can be open at once** (`ws_server`, was three): the fourth browser was closed and reconnected every
   second for as long as the other three stayed open.
 - **A burst of remote commands is not lost** (`remote_client`): 32 commands wait for their turn on the hub (was 4, and
