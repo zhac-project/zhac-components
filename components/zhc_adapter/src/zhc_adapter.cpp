@@ -101,7 +101,6 @@
 #include "zhc/runtime/definition_runtime.hpp"
 #include "zhc/runtime/dispatch.hpp"
 #include "zhc/runtime/store.hpp"
-#include "zhc/runtime/timer.hpp"
 #include "zhc/types.hpp"
 #include "zhc/cluster_names.hpp"
 #include "zhc/zcl/decoder.hpp"

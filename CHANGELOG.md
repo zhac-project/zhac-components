@@ -74,7 +74,7 @@ Not tested on hardware yet.
 ### Removed
 
 - **The parts of the two-chip hub**: `hap_protocol`, `hap_session`, `hap_json`, `znp_driver`, the ZNP half of `zigbee_mgr`,
-  the P4 relay variants of `mqtt_gw` and `tg_gw`, and the uplink mode in `zap_store`. No firmware compiled them.
+  the P4 relay variants of `mqtt_gw` and `tg_gw`, and the uplink mode in `zap_store`. No firmware used them.
   `zigbee_mgr` now holds only what every build uses, and `mqtt_gw` needs no build property any more.
 - **Functions nobody called**: `lua_engine_dispatch`, `lua_engine_scheduler_stop`, `simple_rules_set_error_cb`,
   `device_backend_find_by_ieee` and nine members of `DeviceBackend`, the stack table and the unused sizes in
@@ -85,8 +85,12 @@ Not tested on hardware yet.
 ### Fixed
 
 - **Rules that could never run are refused when they are saved**, with the reason: a schedule the hub cannot read (Sunday
-  as `7`, `MON`, `@daily`), a timer outside 1 to 8 or a time like `5m`, text after `ENDON`, words behind an action's last
-  argument. Until now all of them were saved as OK. A rule that is already stored still loads.
+  as `7`, `MON`, `@daily`), a timer outside 1 to 8 or a time like `5m`, text after `ENDON`, a name or value left out, words
+  behind an action's last argument (`publish home/alert Door open` used to send only "Door"). Until now all of them were
+  saved as OK. A rule that is already stored still loads; restoring a page backup skips such a rule and lists it.
+- **Spaces and line breaks around a name are not part of it.** `ON motion#occupancy   DO …`, `ON door#contact = 1 DO …`
+  and `ON Event#presence   DO …` were saved and never ran. **Such a rule that is already stored starts to run after the
+  update.**
 - **Motion that was on at a restart ends again.** A motion or vibration state stayed on until the sensor's next report,
   and a running "no motion since" count was lost, so a light waiting for the end of motion stayed on.
   `zhc_shadow_resume_timers()` starts these countdowns again at boot.
