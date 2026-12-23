@@ -1161,6 +1161,14 @@ static void name_parse_failure(ParseResult r) {
     }
 }
 
+// Parses a rule somebody is saving or checking, under s_mutex. False: the reason is in dsl_last_error().
+static bool parse_new(const char* dsl, uint16_t id, ParsedRule* r) {
+    dsl_set_last_error(nullptr);
+    const ParseResult pr = dsl_parse(dsl, id, r);
+    if (pr != ParseResult::OK) name_parse_failure(pr);
+    return pr == ParseResult::OK && dsl_check_new(dsl, *r);
+}
+
 // Takes a rule out of the cache. Caller holds s_mutex.
 static bool uncache_locked(uint16_t rule_id) {
     for (uint16_t i = 0; i < s_rule_count; i++) {
@@ -1191,10 +1199,7 @@ bool simple_rules_check(const char* dsl, char* err, size_t cap) {
     if (dsl_len >= sizeof(((RuleSlot*)nullptr)->src)) {
         dsl_set_last_error("rule DSL too long (max 499 bytes)");
     } else if (ParsedRule* r = new (std::nothrow) ParsedRule{}) {   // heap: a ParsedRule is large for a task stack
-        dsl_set_last_error(nullptr);
-        const ParseResult pr = dsl_parse(dsl ? dsl : "", 0, r);
-        ok = pr == ParseResult::OK;
-        if (!ok) name_parse_failure(pr);
+        ok = parse_new(dsl ? dsl : "", 0, r);
         delete r;
     } else {
         dsl_set_last_error("out of memory");
@@ -1228,10 +1233,7 @@ bool simple_rules_add(const char* name, const char* dsl,
     }
     uint16_t id = next_rule_id();
     ParsedRule r{};
-    dsl_set_last_error(nullptr);
-    const ParseResult pr = dsl_parse(dsl, id, &r);
-    if (pr != ParseResult::OK) {
-        name_parse_failure(pr);
+    if (!parse_new(dsl, id, &r)) {
         xSemaphoreGiveRecursive(s_mutex);
         return false;
     }
@@ -1284,10 +1286,7 @@ bool simple_rules_update(uint16_t rule_id,
         return false;
     }
     ParsedRule r{};
-    dsl_set_last_error(nullptr);
-    const ParseResult pr = dsl_parse(dsl, rule_id, &r);
-    if (pr != ParseResult::OK) {
-        name_parse_failure(pr);
+    if (!parse_new(dsl, rule_id, &r)) {
         xSemaphoreGiveRecursive(s_mutex);
         return false;
     }

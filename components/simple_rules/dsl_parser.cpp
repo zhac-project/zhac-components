@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "simple_rules.h"
+#include "cron_parser.h"
 #include "esp_log.h"
 #include <cstring>
 #include <cstdlib>
@@ -53,6 +54,21 @@ static const char* copy_token(const char* p, char delim, char* out, size_t max) 
     // Trim trailing spaces
     while (i > 0 && out[i-1] == ' ') out[--i] = '\0';
     return p;
+}
+
+// The first word dsl_parse found behind an action's last argument and did not use ("" = none). Read by
+// dsl_check_new right after the parse, under the same mutex as s_last_error.
+static char s_extra[24];
+static void note_extra(const char* rest) {
+    while (isspace((unsigned char)*rest)) rest++;
+    if (*rest == '\0' || s_extra[0]) return;
+    size_t n = 0;
+    while (*rest && !isspace((unsigned char)*rest) && n < sizeof(s_extra) - 1) s_extra[n++] = *rest++;
+    if (((unsigned char)*rest & 0xC0) == 0x80) {   // cut inside a UTF-8 character: drop its head too
+        while (n > 0 && ((unsigned char)s_extra[n - 1] & 0xC0) == 0x80) n--;
+        if (n > 0) n--;
+    }
+    s_extra[n] = '\0';
 }
 
 // ── Operator parsing ──────────────────────────────────────────────────────
@@ -311,6 +327,7 @@ static ParseResult parse_value_arg(const char* s, RuleAction* a,
             dst[n++] = *p;
         }
         dst[n] = '\0';
+        note_extra(end);
         return ParseResult::OK;
     }
 
@@ -351,6 +368,7 @@ static ParseResult parse_value_arg(const char* s, RuleAction* a,
         dsl_set_err("value too long (max %u)", (unsigned)(dst_cap - 1));
         return ParseResult::ERR_BAD_ACTION;
     }
+    note_extra(after);
     return ParseResult::OK;
 }
 
@@ -575,6 +593,7 @@ static ParseResult parse_action(const char* s, RuleAction* a) {
             return ParseResult::ERR_BAD_ACTION;
         }
         if (a->arg0[0] == '\0' || a->arg1[0] == '\0') return ParseResult::ERR_BAD_ACTION;
+        note_extra(s);
         return ParseResult::OK;
     }
     if (strncmp(s, "publish ", 8) == 0) {
@@ -595,6 +614,7 @@ static ParseResult parse_action(const char* s, RuleAction* a) {
             dsl_set_err("event name too long (max %u)", (unsigned)(sizeof(a->arg0) - 1));
             return ParseResult::ERR_BAD_ACTION;
         }
+        note_extra(s);
         return ParseResult::OK;
     }
     if (strncmp(s, "timer ", 6) == 0) {
@@ -605,6 +625,7 @@ static ParseResult parse_action(const char* s, RuleAction* a) {
         s = skip_ws(s);
         s = copy_token(s, ' ', a->arg1, sizeof(a->arg1)); // ms
         if (token_overflowed(s)) { dsl_set_err("timer duration too long"); return ParseResult::ERR_BAD_ACTION; }
+        note_extra(s);
         return ParseResult::OK;
     }
     if (strncmp(s, "log ", 4) == 0) {
@@ -645,6 +666,7 @@ static ParseResult parse_action(const char* s, RuleAction* a) {
             dsl_set_err("script name too long (max %u)", (unsigned)(sizeof(a->arg0) - 1));
             return ParseResult::ERR_BAD_ACTION;
         }
+        note_extra(*s == '"' ? s + 1 : s);
         return ParseResult::OK;
     }
     return ParseResult::ERR_BAD_ACTION;
@@ -654,6 +676,7 @@ static ParseResult parse_action(const char* s, RuleAction* a) {
 
 ParseResult dsl_parse(const char* dsl, uint16_t rule_id, ParsedRule* out) {
     memset(out, 0, sizeof(ParsedRule));
+    s_extra[0] = '\0';
     out->rule_id = rule_id;
     out->enabled = true;
 
@@ -706,4 +729,50 @@ ParseResult dsl_parse(const char* dsl, uint16_t rule_id, ParsedRule* out) {
     if (out->action_count == 0) return ParseResult::ERR_BAD_ACTION;
 
     return ParseResult::OK;
+}
+
+// ── What only a save refuses ──────────────────────────────────────────────
+
+// One of the eight rule timers, written as one digit.
+static bool is_timer_index(const char* v) { return v[0] >= '1' && v[0] <= '8' && v[1] == '\0'; }
+
+// Digits only, within 32 bits.
+static bool is_millis(const char* v) {
+    const size_t n = strlen(v);
+    if (n == 0 || n > 10) return false;
+    for (size_t i = 0; i < n; i++) if (!isdigit((unsigned char)v[i])) return false;
+    return strtoull(v, nullptr, 10) <= UINT32_MAX;
+}
+
+bool dsl_check_new(const char* dsl, const ParsedRule& r) {
+    const char* rest = strstr(strstr(dsl, " DO ") + 4, "ENDON") + 5;   // both are there: dsl_parse took the text
+    while (isspace((unsigned char)*rest)) rest++;
+    if (*rest) { dsl_set_err("one rule per entry: remove what follows ENDON"); return false; }
+
+    if (r.trigger.type == TriggerType::TIME_CRON) {
+        CronExpr cron;
+        if (!cron_parse(r.trigger.key, cron)) {
+            dsl_set_err("bad schedule: sec min hour mday month wday, numbers only, Sunday is 0");
+            return false;
+        }
+    }
+    if (r.trigger.type == TriggerType::TIMER) {
+        char idx[4];
+        copy_token(r.trigger.key, '\0', idx, sizeof(idx));   // "1 " is 1: the spaces before DO
+        if (strlen(r.trigger.key) >= sizeof(idx) || !is_timer_index(idx)) {
+            dsl_set_err("Rules#Timer: the timer must be 1-8");
+            return false;
+        }
+    }
+    for (uint8_t i = 0; i < r.action_count; i++) {
+        const RuleAction& a = r.actions[i];
+        if (a.type != ActionType::TIMER) continue;
+        if (!is_timer_index(a.arg0)) { dsl_set_err("timer: the timer must be 1-8"); return false; }
+        if (!is_millis(a.arg1)) { dsl_set_err("timer: the time must be in milliseconds, digits only"); return false; }
+    }
+    if (s_extra[0]) {
+        dsl_set_err("unexpected '%s': names and values here are one word, without spaces", s_extra);
+        return false;
+    }
+    return true;
 }

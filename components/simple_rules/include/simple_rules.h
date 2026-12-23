@@ -194,6 +194,12 @@ bool simple_rules_match(const ParsedRule& rule, const Event& ev,
 // Returns ParseResult::OK on success; rule is filled in.
 ParseResult dsl_parse(const char* dsl, uint16_t rule_id, ParsedRule* out);
 
+// The rest of what a save refuses: a schedule the cron task cannot read, a timer outside 1-8 or a time that
+// is not digits, text after ENDON, words behind an action's last argument. dsl_parse takes all of them, so
+// that a rule an older build stored still loads at boot. Call it right after dsl_parse returned OK for the
+// same text. False: the reason is in dsl_last_error().
+bool dsl_check_new(const char* dsl, const ParsedRule& r);
+
 // Last human-readable parse error (set by dsl_parse on failure). Empty
 // string when the last call succeeded or no call has been made yet. At most 191
 // characters: a hook's refusal (up to 191) is kept whole.
