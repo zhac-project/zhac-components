@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cmath>
@@ -2317,7 +2318,7 @@ std::uint32_t mark_of(const zhc::Value& v) {
             break;
         default: break;
     }
-    return 1;   // a value the shadow does not keep: equal to nothing shown
+    return zhac_wake::kNewValue;   // a value the shadow does not keep
 }
 
 // `sent_tsn`: the TSN the radio hook numbered the first copy with (0: it did not go out), so the device's
@@ -2336,9 +2337,16 @@ void wake_hold(uint64_t ieee, const char* key, bool query, uint8_t ep,
     EXT_RAM_BSS_ATTR static zhac_wake::Frame gone;
     if (xSemaphoreTake(g_wake_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
         const bool known = value && g_state_text && g_state_text(ieee, key, shown, sizeof(shown));
+        const std::uint32_t wanted = value ? mark_of(*value) : 0;
+        std::uint32_t before = known ? zhac_wake::text_mark(shown) : 0;
+        // Switching on, a boolean or in words: any report ends it (wake_queue.hpp).
+        if (before == zhac_wake::number_mark(0) && wanted == zhac_wake::number_mark(1) &&
+            (value->type == zhc::ValueType::Bool || std::isalpha(static_cast<unsigned char>(shown[0])) ||
+             (value->type == zhc::ValueType::StringRef && std::isalpha(static_cast<unsigned char>(value->str[0])))))
+            before = 0;
         gone.used = false;
         held = g_wake.hold(ieee, key, query, ep, cluster, bytes, len, wake_now_ms(), sent_tsn, profile, src_ep, part,
-                           gap_ms, msg, known ? zhac_wake::text_mark(shown) : 0, value ? mark_of(*value) : 0, &gone);
+                           gap_ms, msg, before, wanted, &gone);
         if (gone.used)
             ESP_LOGW(TAG, "[wake] %u frames wait for sleeping devices already -- dropped 0x%016llx %s to keep 0x%016llx %s",
                      unsigned(zhac_wake::kSlots), static_cast<unsigned long long>(gone.ieee), gone.key,
@@ -2354,9 +2362,11 @@ void wake_hold(uint64_t ieee, const char* key, bool query, uint8_t ep,
 void wake_seen(uint64_t ieee, uint16_t nwk, const zhc::DispatchResult* result) {
     if (!g_wake_mtx || !g_wake_task) return;
     if (xSemaphoreTake(g_wake_mtx, pdMS_TO_TICKS(50)) != pdTRUE) return;
-    const std::size_t due = g_wake.on_wake(ieee, nwk, wake_now_ms(), [result](const char* k) {
+    const std::size_t due = g_wake.on_wake(ieee, nwk, wake_now_ms(), [result](const char* k) -> std::uint32_t {
         const zhc::Value* v = result ? result->merged.find(k) : nullptr;
-        return v ? mark_of(*v) : 0;
+        if (!v) return 0;
+        // A boolean false ends a write of ON, whatever type the ON had (wake_queue.hpp).
+        return v->type == zhc::ValueType::Bool && !v->b ? zhac_wake::kNewValue : mark_of(*v);
     });
     // The definition says the device listens now (EER53000's thermostat report): its held settings go (W6-H4).
     const std::size_t held = result && result->flush_queue ? g_held.flush(ieee, nwk) : 0;

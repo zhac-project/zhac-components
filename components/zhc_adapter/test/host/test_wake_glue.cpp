@@ -3,6 +3,7 @@
 //
 // zhc_adapter.cpp's wake_hold and wake_seen, cut out at build time (see CMakeLists.txt), on the real wake queue: a
 // write to a sleeping valve against what the hub showed before it and what the valve reports next.
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -51,6 +52,8 @@ static const uint64_t kTrv = 0xEC1BBDFFFE2DAD79ull;
 static const uint8_t  kSet[7] = {0x01, 0x00, 0x00, 0x00, 0x01, 2, 0x02};
 
 static zhc::Value num(float f)        { zhc::Value v{}; v.type = zhc::ValueType::Float; v.f = f; return v; }
+static zhc::Value flag(bool b)        { zhc::Value v{}; v.type = zhc::ValueType::Bool; v.b = b; return v; }
+static zhc::Value count(unsigned n)   { zhc::Value v{}; v.type = zhc::ValueType::Uint; v.u = n; return v; }
 static zhc::Value text(const char* s) { zhc::Value v{}; v.type = zhc::ValueType::StringRef; v.str = s; return v; }
 static void write(const char* key, const char* shown, const zhc::Value& v) {
     g_shown = shown;
@@ -86,6 +89,29 @@ int main() {
 
     write("child_lock", "", text("LOCK"));
     expect("nothing shown before: any report ends it, as ever", after_report("child_lock", text("UNLOCK")) == 0);
+
+    // A water valve that heard the ON and closed again by its own timer must not be opened a second time.
+    write("state", "0", flag(true));
+    expect("switched on: a report of off ends it", after_report("state", flag(false)) == 0);
+    write("state", "0", count(1));   // what a rule's `zigbee.set Valve state ON` sends
+    expect("switched on by a rule, as the number 1: the same", after_report("state", flag(false)) == 0);
+    write("state", "OFF", text("ON"));
+    expect("the words ON and OFF: the same", after_report("state", text("OFF")) == 0);
+    write("state", "OFF", count(1));
+    expect("a rule's 1 for a key that shows words: the same", after_report("state", text("OFF")) == 0);
+    write("state", "1", flag(false));
+    write("state", "0", count(1));   // off and on again before it woke
+    expect("off, then on: a report of off ends it", after_report("state", flag(false)) == 0);
+    write("state", "1", flag(false));
+    expect("switched off: a report of on keeps it", after_report("state", flag(true)) == 1);
+    expect("  a report of off ends it", after_report("state", flag(false)) == 0);
+    write("local_temperature_calibration", "0", count(1));
+    expect("a calibration from 0 to 1 is a setting: a report of 0 keeps it",
+           after_report("local_temperature_calibration", num(0)) == 1);
+    expect("  a report of 1 ends it", after_report("local_temperature_calibration", num(1)) == 0);
+    write("system_mode", "off", text("heat"));
+    expect("a mode from off to heat is a setting: kept", after_report("system_mode", text("off")) == 1 &&
+           after_report("system_mode", text("heat")) == 0);
 
     g_log.clear();
     for (std::size_t i = 0; i < zhac_wake::kSlots; ++i) {

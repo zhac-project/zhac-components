@@ -24,7 +24,7 @@ namespace {
 std::uint32_t fnv(const void* data, std::size_t n) {
     std::uint32_t h = 2166136261u;
     for (std::size_t i = 0; i < n; ++i) h = (h ^ static_cast<const std::uint8_t*>(data)[i]) * 16777619u;
-    return h ? h : 1;
+    return h > kNewValue ? h : kNewValue + 1;
 }
 }  // namespace
 
@@ -56,7 +56,7 @@ bool Queue::hold(std::uint64_t ieee, const char* key, bool query, std::uint8_t e
         if (!e.used || e.ieee != ieee || std::strncmp(e.key, key, kKeyMax) != 0) continue;
         if (msg && e.msg == msg) {                      // its first frame knows: the hub may show the new value by now
             std::memcpy(before, e.before, sizeof(before));
-        } else {                                        // an unconfirmed write this one replaces
+        } else if (shown) {                             // an unconfirmed write this one replaces
             if (e.before[0]) before[0] = e.before[0];
             before[2] = e.before[1];
             before[3] = e.before[2];

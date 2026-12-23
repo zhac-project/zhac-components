@@ -85,8 +85,10 @@ Not tested on hardware yet.
 - **A setting for a sleeping device survives the device's old value** (`zhc_adapter`): a write to a battery device is
   kept and sent again at its next wake-up, but any report of that key ended it, so a radiator valve that woke with its
   hourly "17" lost the 21 it had not heard. A report now ends the write only when it says something new: the written
-  value, or one set on the device meanwhile. The queue holds 64 frames for all devices together (was 16: a rule that
-  set 24 valves lost the first 8), and the log says when one is pushed out.
+  value, or one set on the device meanwhile, also after several quick presses. Switching something on is not repeated
+  once the device has reported the key: a water valve that opened and closed by its own timer stays closed. The queue
+  holds 64 frames for all devices together (was 16: a rule that set 24 valves lost the first 8), and the log says when
+  one is pushed out.
 - **A rule timer over 71 minutes fired far too early** (`simple_rules`): `timer 1 7200000` (2 hours) ran for 48 minutes.
   Every length up to 4294967295 ms is now counted right.
 - **"Rule saved" is said only once the rule is in flash** (`simple_rules`, `rule_store`): add, edit, On/Off and delete

@@ -15,7 +15,12 @@
 // overwritten), after kMaxTries resends, when the device answers it with a Write
 // Attributes Response (on_write_rsp), or after kMaxAgeMs. A report of the value
 // it had before the write, such as a valve's hourly one, only says that it has
-// not heard the write yet. A held query has no key that proves
+// not heard the write yet. Switching something on is the exception: any report
+// of the key ends it. A water valve may have heard the ON, lost its report and
+// closed by its own timer, and a second ON would open it again. "Switching on"
+// is a boolean or the word ON written over off (wake_hold), or a device that
+// answers with a boolean false (wake_seen: a rule writes ON as the number 1);
+// a number going from 0 to 1 is a setting. A held query has no key that proves
 // it arrived and is resent once. Pure C++, no ESP-IDF, so the policy has a
 // host test (test/host); the adapter adds the lock, the task and the radio.
 #pragma once
@@ -72,7 +77,8 @@ struct Frame {
 bool holdable(std::uint16_t cluster, const std::uint8_t* zcl, std::size_t len);
 
 // A value in 32 bits, to tell "the same again" from "changed": 21, 21.0 and "21" have one mark, as have true, "ON"
-// and 1. Two decimals, as the shadow keeps. Never 0, which stands for no value.
+// and 1. Two decimals, as the shadow keeps. Never 0, which stands for no value, nor kNewValue.
+constexpr std::uint32_t kNewValue = 1;   // no value's mark: whatever was shown, this is something else
 std::uint32_t number_mark(double v);
 std::uint32_t text_mark(const char* s);
 

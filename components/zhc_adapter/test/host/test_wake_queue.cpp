@@ -79,6 +79,10 @@ static void test_report_of_the_old_value_keeps_the_write() {
     write(q, 1000, 17, 21);
     write(q, 2000, 21, 17);                                         // and back
     assert(keep(q, 60000, number_mark(21)) && !keep(q, 61000, number_mark(17)));
+    // Without a shown value any report ends the write, also when it replaces one that had some.
+    write(q, 1000, 21, 17);
+    assert(q.hold(kTrv, "setpoint", false, 1, 0xEF00, kTuyaSet, sizeof(kTuyaSet), 2000, 0, 0, 0, 0, 0, 0, 0, number_mark(19)));
+    assert(!keep(q, 60000, number_mark(21)));
     // A write of two frames, the second held once the page showed the new value already (it went after a pause).
     assert(q.hold(kTrv, "setpoint", false, 1, 0xEF00, kTuyaSet, sizeof(kTuyaSet), 1000, 0, 0, 0, 0, 0, 7,
                   number_mark(17), number_mark(21)));
