@@ -4,7 +4,7 @@
 // `/scripts/<name>.lua`. Partition label: `scripts`.
 //
 // Mount is lazy + idempotent (first call formats an erased partition), so the
-// engine + HAP handlers don't need an explicit mount step. Writes use
+// engine and the script handlers don't need an explicit mount step. Writes use
 // tmp + rename for atomicity; reads/deletes/list go through the VFS.
 
 #include "sdkconfig.h"

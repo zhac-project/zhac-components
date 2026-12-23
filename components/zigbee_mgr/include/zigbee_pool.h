@@ -8,10 +8,9 @@
 
 // ── Concurrency contract ────────────────────────────────────────────────
 //
-// The pool is shared between at least four tasks: the interview task
-// (mutates on join), the ZCL task (reads on attribute report), the REST
-// handlers via the backend (both reads and mutations), and the HAP
-// dispatcher (reads on GET_DEVICES). Previously these ran without any
+// The pool is shared between several tasks: the interview task
+// (mutates on join), the Zigbee task (reads on attribute report), and the REST
+// and WebSocket handlers (both reads and mutations). Previously these ran without any
 // synchronization, allowing partially-written entries, torn counts during
 // swap-with-last removal, and pointer invalidation mid-dereference (see
 // QWEN §10 / CODEX §3).
@@ -36,8 +35,7 @@ void zigbee_pool_init();
 // called AFTER `zigbee_pool_init()` and `zap_store_init()`. Used at
 // boot to restore the device snapshot so paired devices keep working
 // across coordinator restarts — z2m behaviour, no re-pair required.
-// Combined with the ZNP-side NV preservation (CC2652 keeps PAN ID +
-// NWK key + child table across resets) this gives full restart parity.
+// The Zigbee stack keeps the network itself in its own storage.
 // Returns the count loaded; 0 on first boot or zap_store-not-ready.
 uint16_t zigbee_pool_restore_persisted();
 

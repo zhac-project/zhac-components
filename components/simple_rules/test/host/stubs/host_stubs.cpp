@@ -463,5 +463,6 @@ bool mqtt_gw_publish(const char* topic, const char* payload, size_t payload_len,
 
 // ── cron_parser: nothing ever matches ────────────────────────────────────
 
-bool cron_parse(const char* expr, CronExpr& out) { (void)expr; (void)out; return false; }
-bool cron_matches(const CronExpr& expr, time_t t) { (void)expr; (void)t; return false; }
+// Weak: test_check links the real parser.
+__attribute__((weak)) bool cron_parse(const char* expr, CronExpr& out) { (void)expr; (void)out; return false; }
+__attribute__((weak)) bool cron_matches(const CronExpr& expr, time_t t) { (void)expr; (void)t; return false; }

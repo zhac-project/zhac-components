@@ -1,8 +1,8 @@
-# event_bus — In-Process Pub/Sub (P4)
+# event_bus — In-Process Pub/Sub
 
 Lightweight FreeRTOS-friendly event bus that decouples producers
-(zigbee_mgr, MQTT client, simple_rules, lua_engine bridge, HAP
-session) from consumers. Zero-allocation: all 11 event types share a
+(zigbee_mgr, MQTT client, simple_rules, lua_engine
+bridge) from consumers. Zero-allocation: all 11 event types share a
 fixed-size 96-byte payload and the bus itself is a static array of
 subscriber slots — no malloc on the hot path, no dynamic dispatch.
 
@@ -176,8 +176,7 @@ event_bus_publish(EventType::ATTR_CHANGE, &ev);
   string slot to 48 chars (mirrors `ShadowAttr`); event size kept at
   96 B by trimming reserved padding.
 - New `RULE_TIMER_FIRE` (10) and `RULE_EVENT` (9) replaced legacy
-  `RuleTimer` / `RuleEvent` IDs that overlapped with internal HAP
-  signals.
+  `RuleTimer` / `RuleEvent` IDs.
 
 ## Cross-references
 

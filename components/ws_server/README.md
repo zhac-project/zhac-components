@@ -17,9 +17,8 @@ documented in `zhac-docs/WS_API.md` (sibling repo).
 - **Owns:** the singleton `httpd_handle_t` — `server_port=80`,
   `max_open_sockets=9` (LWIP cap 10, one reserved for listen),
   `max_uri_handlers=64` (`WS_SERVER_MAX_URI_HANDLERS` in `ws_server.h`, with
-  the count of handlers it must stay above), `stack_size=12288` (the worst observed chain —
-  `api_rule_list → hap_roundtrip → SPI exchange → BULK callback →
-  ws_event_broadcast → lwip_send` — tripped the canary at 8 K),
+  the count of handlers it must stay above), `stack_size=12288` (a request handler that also
+  broadcasts to the clients tripped the canary at 8 K),
   `lru_purge_enable=true`, TCP keepalive `10/5/3`,
   `recv/send_wait_timeout=10` (F33 slowloris bound), and a custom
   `close_fn` (see Lifecycle).

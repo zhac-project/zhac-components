@@ -286,7 +286,7 @@ bool device_shadow_remove_attr(uint64_t ieee, const char* key);
 // the leaf s_mutex; the timer deletes (0-tick, non-blocking) happen under the
 // lock like clear_attrs; the NVS erases run AFTER the lock is released (no
 // nvs_* under s_mutex). No event_bus publish is performed. Safe to call from
-// the HAP dispatcher / a DEVICE_DELETE handler; do NOT call from an event-bus
+// a delete handler; do NOT call from an event-bus
 // FILTER (no emit involved, but keep parity with the other mutating APIs).
 void device_shadow_remove(uint64_t ieee);
 
@@ -338,6 +338,12 @@ inline uint16_t device_shadow_occupancy_effective(const DeviceConfig& c, uint16_
 // works before the device has reported.
 bool     device_shadow_set_no_occupancy_since(uint64_t ieee, uint16_t seconds);
 uint16_t device_shadow_get_no_occupancy_since(uint64_t ieee);
+
+// Once after boot, with the device's options and its definition's defaults set: starts the countdowns a restart
+// cut off, each with its full interval, for the values the restore brought back -- occupancy = 1, vibration /
+// running = 1, and "no motion since" on occupancy = 0. Without it a sensor that never reports "no motion" stays
+// occupied until its next motion, and what waits for the end of motion never runs.
+void device_shadow_resume_timers(uint64_t ieee);
 
 // A light's default fade (z2m option transition), in tenths of a second as on
 // the wire: device_cmd takes it for every command that carries no transition of

@@ -3,9 +3,7 @@
 #pragma once
 #include <cstdio>
 
-// Runtime log level enum + level-parameterised macro. zcl_commands.cpp stores
-// an esp_log_level_t in AfReqOpts and emits via ESP_LOG_LEVEL(level, ...).
-// Host shim: the level is consumed (so it never looks unused) but nothing is
+// Runtime log level enum + level-parameterised macro. Host shim: the level is consumed (so it never looks unused) but nothing is
 // printed, matching the silent ESP_LOGI/D/V below.
 typedef enum {
     ESP_LOG_NONE = 0,

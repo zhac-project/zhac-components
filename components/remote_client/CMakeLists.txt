@@ -45,7 +45,6 @@ idf_component_register(
                   ws_server
                   zap_common
                   zap_tls          # how the cloud link judges the server (review HS-11)
-                  hap_json
                   metrics
                   arduinojson
                   esp_event esp_wifi esp_netif

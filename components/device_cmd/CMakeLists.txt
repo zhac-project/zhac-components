@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # device_cmd -- the one attribute-set path. Every transport (REST, WebSocket,
-# MQTT / Home Assistant, HAP from the S3, Lua, rules) validates its envelope
+# MQTT / Home Assistant, Lua, rules) validates its envelope
 # and calls device_cmd_set_attr(); nothing else talks to the adapter for a
 # write or mirrors a command into the shadow.
 idf_component_register(

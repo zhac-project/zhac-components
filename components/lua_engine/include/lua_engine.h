@@ -31,11 +31,6 @@ bool lua_engine_init(void);
 // every script's top-level registrations already in place.
 void lua_engine_load_all(void);
 
-// Enqueue a resume for any coroutines subscribed to `event`. Non-
-// blocking. Called from EventBus subscribers.
-struct Event;
-void lua_engine_dispatch(const struct Event* ev);
-
 // Observability helpers — safe to call from any task.
 size_t   lua_engine_heap_used_bytes(void);
 size_t   lua_engine_heap_peak_bytes(void);

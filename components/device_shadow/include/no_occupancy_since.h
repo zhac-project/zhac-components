@@ -56,6 +56,13 @@ struct NoOccupancySince {
         return s;
     }
 
+    // After a restart, from the restored values. `published`: no_occupancy_since is not 0. Only ever arms.
+    Step resume(bool occupied, bool published) {
+        nonzero = published;
+        done    = published && !occupied;
+        return occupied ? Step{} : on_occupancy(false);
+    }
+
     // A new interval applies from the next "no motion" report.
     Step set_interval(uint16_t seconds) {
         Step s;

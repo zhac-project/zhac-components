@@ -194,16 +194,21 @@ bool simple_rules_match(const ParsedRule& rule, const Event& ev,
 // Returns ParseResult::OK on success; rule is filled in.
 ParseResult dsl_parse(const char* dsl, uint16_t rule_id, ParsedRule* out);
 
+// The rest of what a save refuses: a schedule the cron task cannot read, a timer outside 1-8 or a time that
+// is not digits, text after ENDON, a name or value left out, words behind a value or an action's last argument. dsl_parse takes all of them, so
+// that a rule an older build stored still loads at boot. Call it right after dsl_parse returned OK for the
+// same text. False: the reason is in dsl_last_error().
+bool dsl_check_new(const char* dsl, const ParsedRule& r);
+
 // Last human-readable parse error (set by dsl_parse on failure). Empty
 // string when the last call succeeded or no call has been made yet. At most 191
 // characters: a hook's refusal (up to 191) is kept whole.
-// Used by HAP RULE_* handlers to propagate specific errors to the UI.
+// The rule handlers send it to the UI.
 const char* dsl_last_error();
 
 // Overwrite the last-error string from outside the parser, so non-parse
-// add/update failures (rule cache full, oversize DSL) reach the UI via the
-// same RULE_EXEC_RESULT err field the HAP handlers already read. Pass
-// nullptr to clear. Caller must serialise (simple_rules holds its mutex).
+// add/update failures (rule cache full, oversize DSL) reach the UI the
+// same way. Pass nullptr to clear. Caller must serialise (simple_rules holds its mutex).
 void dsl_set_last_error(const char* msg);
 
 // The parser's half of simple_rules_set_io_hooks (the pin check at parse time).
@@ -266,9 +271,3 @@ uint16_t simple_rules_status(SimpleRuleStatus* out, uint16_t max_count);
 // trigger attribute's current shadow value when there is one, else empty.
 // Counts as a run. False when the rule is not active.
 bool simple_rules_run_now(uint16_t rule_id);
-
-// ── Rule error callback ───────────────────────────────────────────────────
-// Called when a stored rule DSL fails to parse during reload (e.g. after
-// firmware update changes the DSL grammar). Safe to call from any context.
-typedef void (*rules_error_cb_t)(uint16_t rule_id, const char* err_msg);
-void simple_rules_set_error_cb(rules_error_cb_t cb);

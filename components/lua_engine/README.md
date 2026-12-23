@@ -47,7 +47,6 @@ paths into Lua go through `s_resume_q` —
 |---|---|
 | `bool lua_engine_init()` | Brings up custom allocator, sandbox, native modules, `TaskLua`. Idempotent. **Must** be called after `nvs_flash_init`. |
 | `void lua_engine_load_all()` | Scan `/spiffs/scripts/*.lua` and spawn a top-level coroutine per file. Registrations (`on_attr_change`, `on_mqtt`, `on_cron`, `on_boot`) are recorded so subsequent EventBus events can dispatch into them. |
-| `void lua_engine_dispatch(const Event*)` | **No-op C-callable stub — no in-tree callers.** Real event→coroutine dispatch is done by the C++ EventBus bridge (`lua_engine_event_bridge.cpp`), which subscribes to `ATTR_CHANGE`/`MQTT_MSG`/`CTRL_BOOT`/`ZCL_RAW` directly. Kept only as a stable C entry point. |
 | `size_t lua_engine_heap_used_bytes()` / `_peak_bytes()` | Live + high-water allocator counters (charged to `kBudgetBytes`). |
 | `uint16_t lua_engine_live_coroutines()` | Currently registered coroutine refs. |
 | `uint32_t lua_engine_error_count()` / `_yield_count()` | Lifetime counters. |
@@ -88,7 +87,7 @@ paths into Lua go through `s_resume_q` —
 
   | `LuaMsg.kind` | Source |
   |---|---|
-  | `MSG_RESUME` | `esp_timer` after `zhac.sleep`, or external `lua_scheduler_push_resume` |
+  | `MSG_RESUME` | `esp_timer` after `zhac.sleep` |
   | `MSG_EVENT` | `lua_engine_event_bridge` (ATTR / MQTT / BOOT) |
   | `MSG_RUN_NAMED` | `simple_rules` `DO script.run "<name>"` action |
 
@@ -100,7 +99,7 @@ paths into Lua go through `s_resume_q` —
   handler (e.g. `while true do end`) can no longer starve other
   coroutines for more than ~50 ms.
 - **`zhac.sleep(ms)`** is a `lua_yield` + `esp_timer_start_once`;
-  the timer fires `lua_scheduler_push_resume`. The VM only ever
+  the timer queues `MSG_RESUME`. The VM only ever
   sees plain yield/resume — caller never blocks outside Lua.
 - **Queue full** = silent drop + `METRIC_LUA_QUEUE_DROPS_TOTAL`
   bump. Producers (event bridge, rules hook, REST Run) log a warning.

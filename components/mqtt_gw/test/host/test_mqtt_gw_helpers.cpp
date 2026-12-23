@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Host tests for mqtt_gw_s3.cpp T19 PURE security helpers.
+// Host tests for mqtt_gw.cpp T19 PURE security helpers.
 //
-// mqtt_gw_s3.cpp pulls in esp-mqtt + esp_crt_bundle + FreeRTOS + esp_timer
+// mqtt_gw.cpp pulls in esp-mqtt + esp_crt_bundle + FreeRTOS + esp_timer
 // + metrics, so it cannot link on the host, and a whole-TU #include would
 // require stubbing the entire esp_mqtt_client_* API. The two functions
 // under test are file-local `static` and otherwise PURE (only <cstring> /
@@ -25,7 +25,7 @@ static int s_failures = 0;
     else         { printf("  ok:   %s\n", msg); }                          \
 } while (0)
 
-// ── mirror of mqtt_gw_s3.cpp:mqtt_topic_ok — keep in sync ─────────────────
+// ── mirror of mqtt_gw.cpp:mqtt_topic_ok — keep in sync ─────────────────
 static bool mqtt_topic_ok(const char* t) {
     if (!t || !t[0]) return false;
     size_t n = 0;
@@ -37,7 +37,7 @@ static bool mqtt_topic_ok(const char* t) {
     return n > 0;
 }
 
-// ── mirror of mqtt_gw_s3.cpp:redact_userinfo — keep in sync ───────────────
+// ── mirror of mqtt_gw.cpp:redact_userinfo — keep in sync ───────────────
 // (uses a static buffer exactly as the source does; callers use it inline.)
 static const char* redact_userinfo(const char* url) {
     static char buf[128];

@@ -104,41 +104,6 @@ for (JsonObject item : doc["items"].as<JsonArray>()) {
 
 ## Usage in ZHAC
 
-### hap_json Component
-
-```cpp
-#include <ArduinoJson.h>
-
-bool hap_json_encode_set_attr(uint64_t ieee, const char* key, int64_t val,
-                               uint8_t* buf, size_t cap, uint16_t* out_len) {
-    JsonDocument doc;
-    char ieee_str[20];
-    snprintf(ieee_str, sizeof(ieee_str), "0x%016llX", ieee);
-
-    doc["ieee"] = ieee_str;
-    doc["key"] = key;
-    doc["val"] = val;
-
-    *out_len = serializeJson(doc, (char*)buf, cap);
-    return *out_len > 0;
-}
-```
-
-### Decoding HAP Payloads
-
-```cpp
-bool hap_json_decode_set_attr(const uint8_t* payload, uint16_t len, HapSetAttrReq* out) {
-    JsonDocument doc;
-    DeserializationError error = deserializeJson(doc, (const char*)payload, len);
-    if (error) return false;
-
-    out->ieee = parse_ieee_hex_string(doc["ieee"]);
-    strlcpy(out->key, doc["key"], sizeof(out->key));
-    out->int_val = doc["val"];
-    return true;
-}
-```
-
 ### REST API Responses
 
 ```cpp
@@ -211,7 +176,5 @@ components/arduinojson/
 
 ## Related Components
 
-- **hap_json** — Primary consumer, JSON encode/decode for HAP payloads
-- **REST API** (in `zhac-net-core/`) — JSON request/response handling
 - **ws_server** — JSON WebSocket message formatting
 - **mqtt_gw** — JSON MQTT payload construction

@@ -9,9 +9,7 @@
 // ha_discovery.h for the topics), keeps a retained per-attribute state topic
 // current, and turns `.../<key>/set` messages into attribute writes.
 //
-// Device data lives in different places per firmware — on the P4, reached
-// over HAP, for the dual-chip S3; in the local pool for the single-chip
-// builds — so each firmware supplies it through HaBridgePlatform. Everything
+// The firmware supplies the device data through HaBridgePlatform. Everything
 // here runs on its own task; the callbacks may block.
 #pragma once
 #include <cstdint>

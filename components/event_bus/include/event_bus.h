@@ -19,14 +19,13 @@ enum class EventType : uint8_t {
     RULE_TIMER_FIRE  = 10,  // rule timer N fired
     // Optimistic (command-driven, unconfirmed) shadow change. Carries the
     // ZclAttrEvent payload, same as ZCL_ATTR, but on a distinct type so the
-    // HAP forwarder relays it to the S3 gateway (→ local webui + cloud) while
-    // the rule engine — which subscribes to ZCL_ATTR only — never fires on an
+    // firmware's push code relays it (→ local webui + cloud) while the rule engine — which subscribes to ZCL_ATTR only — never fires on an
     // unconfirmed value. Emitted by device_shadow_update_optimistic() for
     // no-report devices (Tuya LED drivers) that otherwise never reflect a
-    // command past the P4 cache.
+    // command past the cache.
     SHADOW_OPTIMISTIC = 11,
     // A rule was added, updated (incl. enable/disable) or deleted, whichever
-    // door did it (WebSocket, REST, restore, HAP). Emitted by simple_rules so
+    // door did it (WebSocket, REST, restore). Emitted by simple_rules so
     // the "rule.*" pushes have one source instead of one per transport.
     RULE_CHANGED     = 12,
     // A device ended a silence of at least CONFIG_ZHAC_PING_S, usually by

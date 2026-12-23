@@ -1149,6 +1149,79 @@ int main() {
         CHECK(fire_ttl() && device_shadow_get_attr(B, "occupancy", &o) && o.int_val == 0, "the bare key: occupancy=0 at the TTL's end");
     }
 
+    // ── G13b2: a restart loses the running resets; resume_timers starts them again from the restored values ──
+    {
+        printf("\nG13b2 resets go on after a restart\n");
+        auto fire = [] {   // as fire_ttl above
+            if (!g_stub_last_timer_cb) return;
+            g_stub_queue_send_fails = true;
+            g_stub_last_timer_cb(nullptr);
+            g_stub_queue_send_fails = false;
+            run_one_sweep();
+        };
+        auto boot = [](uint64_t ieee, std::initializer_list<ShadowAttr> attrs) {
+            seed_attr_blob(ieee, attrs.begin(), (uint8_t)attrs.size(), false);
+            ZapDevice d{};
+            d.ieee_addr = ieee;
+            device_shadow_restore_from_pool(&d, 1);
+            g_stub_last_timer_cb = nullptr;
+        };
+        ShadowAttr o{};
+        nvs_stub_reset();
+
+        const uint64_t M = 0x0F70ULL;   // motion was on when the hub restarted
+        boot(M, { make_attr("occupancy", VAL_BOOL, 1, 1) });
+        device_shadow_set_occupancy_default(M, 90);
+        int arms = g_stub_change_period_calls;
+        device_shadow_resume_timers(M);
+        CHECK(g_stub_change_period_calls == arms + 1 && g_stub_last_period == pdMS_TO_TICKS(90000),
+              "a restored occupancy=1 counts its interval again");
+        fire();
+        CHECK(device_shadow_get_attr(M, "occupancy", &o) && o.int_val == 0, "and is cleared at its end");
+
+        const uint64_t N = 0x0F71ULL;   // the sensor reports its own "no motion"
+        boot(N, { make_attr("occupancy", VAL_BOOL, 1, 1) });
+        arms = g_stub_change_period_calls;
+        device_shadow_resume_timers(N);
+        CHECK(g_stub_change_period_calls == arms, "no interval: nothing starts");
+
+        const uint64_t W = 0x0F72ULL;
+        boot(W, { make_attr("vibration", VAL_BOOL, 1, 1) });
+        device_shadow_set_vibration_default(W, 60);
+        arms = g_stub_change_period_calls;
+        device_shadow_resume_timers(W);
+        CHECK(g_stub_change_period_calls == arms + 1 && g_stub_last_period == pdMS_TO_TICKS(60000),
+              "a restored vibration=1 too");
+        fire();
+        CHECK(device_shadow_get_attr(W, "vibration", &o) && o.int_val == 0, "and is cleared");
+
+        const uint64_t K = 0x0F73ULL;   // quiet, the "no motion since" count was running
+        boot(K, { make_attr("occupancy", VAL_BOOL, 0, 1) });
+        device_shadow_set_no_occupancy_since(K, 300);
+        arms = g_stub_change_period_calls;
+        device_shadow_resume_timers(K);
+        CHECK(g_stub_change_period_calls == arms + 1 && g_stub_last_period == pdMS_TO_TICKS(300000),
+              "a restored \"no motion\" counts no_occupancy_since again");
+        fire();
+        CHECK(device_shadow_get_attr(K, "no_occupancy_since", &o) && o.int_val == 300, "and publishes it at the end");
+
+        const uint64_t D = 0x0F74ULL;   // quiet, already published before the restart
+        boot(D, { make_attr("occupancy", VAL_BOOL, 0, 1), make_attr("no_occupancy_since", VAL_INT, 300, 1) });
+        device_shadow_set_no_occupancy_since(D, 300);
+        arms = g_stub_change_period_calls;
+        device_shadow_resume_timers(D);
+        CHECK(g_stub_change_period_calls == arms, "already published: nothing to count");
+        ZapDevice dd{};
+        dd.ieee_addr = D;
+        ZclAttribute on[1]{};
+        zcl_attr_set_int(&on[0], "occupancy", 1, VAL_BOOL);
+        device_shadow_process(&dd, on, 1);
+        CHECK(device_shadow_get_attr(D, "no_occupancy_since", &o) && o.int_val == 0,
+              "the next motion takes the restored value back to 0, so the next quiet period is a change");
+
+        device_shadow_resume_timers(0xDEAD1ULL);   // unknown device: nothing, no crash
+    }
+
     // ── G13c: visit_attrs reads every attr in place, with no copy (the alarm's seeds; C7 fix round 2) ──
     {
         printf("\nG13c visit_attrs\n");

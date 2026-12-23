@@ -101,7 +101,6 @@
 #include "zhc/runtime/definition_runtime.hpp"
 #include "zhc/runtime/dispatch.hpp"
 #include "zhc/runtime/store.hpp"
-#include "zhc/runtime/timer.hpp"
 #include "zhc/types.hpp"
 #include "zhc/cluster_names.hpp"
 #include "zhc/zcl/decoder.hpp"
@@ -128,8 +127,7 @@ static const char* TAG = "zhc_adapter";
 // (4) Per-slot cfg_nwk is latched by set_runtime_addr BEFORE the
 //     synchronous try_decode / configure read that consumes it
 //     (latch-before-read) — no cross-call addressing mutex.
-// (5) g_timer_mux (portMUX spinlock, not a mutex) guards the timer slots.
-// (6) g_def_memo_mtx guards the find_definition() memo. Leaf lock: held
+// (5) g_def_memo_mtx guards the find_definition() memo. Leaf lock: held
 //     only around the memo's own get/put, never across the registry walk.
 // ──────────────────────────────────────────────────────────────────────
 
@@ -155,164 +153,6 @@ constexpr std::size_t kMaxDevices = ZAP_MAX_DEVICES;
 // `= {}` initialiser is dropped (startup zeroes .ext_ram.bss), matching
 // the g_merged convention.
 EXT_RAM_BSS_ATTR zhc::RuntimeStore<kMaxDevices> g_store;
-
-// ── ESP-IDF timer scheduler ──────────────────────────────────────────
-// Fixed-capacity pool of one-shot esp_timer handles. Mirrors the host
-// fake's interface so converters that depend on TimerScheduler run
-// identically on host tests and on hardware.
-constexpr std::size_t kMaxIdfTimers = 16;
-
-struct IdfTimerSlot {
-    esp_timer_handle_t handle;
-    std::uint16_t      device_index;
-    std::uint32_t      user_tag;
-    zhc::TimerFiredFn  fn;
-    void*              user_data;
-    // Generation tag (P2-T13 finding, def 7): bumped on every (de)alloc
-    // of the slot. A TimerId carries the generation it was minted at so a
-    // late cancel of a slot that has since fired + been reused for a
-    // different timer is rejected (ABA guard). The id is the low 16 bits
-    // (slot index +1) packed with the generation in the high 16 bits.
-    // The uint16_t generation wrap is benign: one-shot timer lifetimes are
-    // far shorter than 2^16 reuses of a single slot, so an aliasing
-    // collision across a full wrap is not reachable in practice.
-    std::uint16_t      generation;
-    bool               in_use;
-};
-
-IdfTimerSlot g_timer_slots[kMaxIdfTimers] = {};
-
-// Timer slots are mutated from two contexts: the caller (decode /
-// configure task) via idf_timer_schedule / idf_timer_cancel, and the
-// esp_timer service task via idf_timer_fire_thunk. The `in_use` /
-// `handle` / `generation` fields race between them — a portMUX critical
-// section (not a mutex: fire_thunk runs in a high-prio service task and
-// must not block) serialises the transitions. Matches the spinlock
-// pattern used in znp_driver (znp_worker.cpp s_slot_mux).
-portMUX_TYPE g_timer_mux = portMUX_INITIALIZER_UNLOCKED;
-
-// Pack/unpack a TimerId from (slot index, generation). ids are 1-based on
-// the slot so 0 stays reserved for kInvalidTimerId.
-inline zhc::TimerId timer_id_pack(std::size_t i, std::uint16_t gen) {
-    return static_cast<zhc::TimerId>(
-        ((static_cast<std::uint32_t>(gen) << 16) |
-         (static_cast<std::uint32_t>(i) + 1)));
-}
-inline std::size_t   timer_id_slot(zhc::TimerId id) {
-    return static_cast<std::size_t>((static_cast<std::uint32_t>(id) & 0xFFFFu) - 1);
-}
-inline std::uint16_t timer_id_gen(zhc::TimerId id) {
-    return static_cast<std::uint16_t>(static_cast<std::uint32_t>(id) >> 16);
-}
-
-void idf_timer_fire_thunk(void* arg) {
-    auto* slot = static_cast<IdfTimerSlot*>(arg);
-    if (!slot) return;
-    // Snapshot the user callback args + release the slot under the mux so
-    // a concurrent cancel can't double-delete the handle. The fn itself
-    // runs OUTSIDE the critical section (it may re-enter the timer API).
-    zhc::TimerFiredFn  fn        = nullptr;
-    std::uint16_t      dev_index = 0;
-    std::uint32_t      tag       = 0;
-    void*              user      = nullptr;
-    esp_timer_handle_t to_delete = nullptr;
-    portENTER_CRITICAL(&g_timer_mux);
-    if (slot->in_use) {
-        fn        = slot->fn;
-        dev_index = slot->device_index;
-        tag       = slot->user_tag;
-        user      = slot->user_data;
-        to_delete = slot->handle;
-        slot->handle = nullptr;
-        slot->in_use = false;
-        ++slot->generation;   // invalidate any outstanding TimerId for this slot
-    }
-    portEXIT_CRITICAL(&g_timer_mux);
-    if (to_delete) esp_timer_delete(to_delete);
-    if (fn) fn(dev_index, tag, user);
-}
-
-zhc::TimerId idf_timer_schedule(void*,
-                                 std::uint32_t delay_ms,
-                                 std::uint16_t device_index,
-                                 std::uint32_t user_tag,
-                                 zhc::TimerFiredFn fn,
-                                 void* user_data) {
-    for (std::size_t i = 0; i < kMaxIdfTimers; ++i) {
-        std::uint16_t gen;
-        portENTER_CRITICAL(&g_timer_mux);
-        if (g_timer_slots[i].in_use) { portEXIT_CRITICAL(&g_timer_mux); continue; }
-        auto& s = g_timer_slots[i];
-        s.device_index = device_index;
-        s.user_tag     = user_tag;
-        s.fn           = fn;
-        s.user_data    = user_data;
-        s.handle       = nullptr;
-        s.in_use       = true;
-        gen            = s.generation;
-        portEXIT_CRITICAL(&g_timer_mux);
-
-        esp_timer_create_args_t args{};
-        args.callback        = &idf_timer_fire_thunk;
-        args.arg             = &g_timer_slots[i];
-        args.dispatch_method = ESP_TIMER_TASK;
-        args.name            = "zhc";
-        esp_timer_handle_t h = nullptr;
-        if (esp_timer_create(&args, &h) != ESP_OK) {
-            portENTER_CRITICAL(&g_timer_mux);
-            g_timer_slots[i].in_use = false;
-            ++g_timer_slots[i].generation;
-            portEXIT_CRITICAL(&g_timer_mux);
-            return zhc::kInvalidTimerId;
-        }
-        // Publish the handle before arming so a fire/cancel sees it.
-        portENTER_CRITICAL(&g_timer_mux);
-        g_timer_slots[i].handle = h;
-        portEXIT_CRITICAL(&g_timer_mux);
-        if (esp_timer_start_once(h,
-                                   static_cast<uint64_t>(delay_ms) * 1000ULL) != ESP_OK) {
-            portENTER_CRITICAL(&g_timer_mux);
-            g_timer_slots[i].handle = nullptr;
-            g_timer_slots[i].in_use = false;
-            ++g_timer_slots[i].generation;
-            portEXIT_CRITICAL(&g_timer_mux);
-            esp_timer_delete(h);
-            return zhc::kInvalidTimerId;
-        }
-        return timer_id_pack(i, gen);
-    }
-    ESP_LOGW("zhc_adapter", "timer pool exhausted (cap=%zu)", kMaxIdfTimers);
-    return zhc::kInvalidTimerId;
-}
-
-void idf_timer_cancel(void*, zhc::TimerId id) {
-    if (id == zhc::kInvalidTimerId) return;
-    const std::size_t i = timer_id_slot(id);
-    if (i >= kMaxIdfTimers) return;
-    const std::uint16_t want_gen = timer_id_gen(id);
-    esp_timer_handle_t to_delete = nullptr;
-    portENTER_CRITICAL(&g_timer_mux);
-    auto& s = g_timer_slots[i];
-    // ABA guard: reject the cancel if the slot has been reused since this
-    // id was minted (fired + rescheduled for a different timer).
-    if (s.in_use && s.generation == want_gen) {
-        to_delete = s.handle;
-        s.handle  = nullptr;
-        s.in_use  = false;
-        ++s.generation;
-    }
-    portEXIT_CRITICAL(&g_timer_mux);
-    if (to_delete) {
-        esp_timer_stop(to_delete);
-        esp_timer_delete(to_delete);
-    }
-}
-
-zhc::TimerScheduler g_timer_scheduler{
-    .schedule = &idf_timer_schedule,
-    .cancel   = &idf_timer_cancel,
-    .impl     = nullptr,
-};
 
 // Device-index allocator keyed on IEEE. Small linear table; swap for
 // a hashmap if the device count grows past a few dozen.
@@ -491,9 +331,8 @@ void store_cached_defs(std::uint64_t ieee,
 constexpr std::size_t kMaxRegistry = 8192;
 EXT_RAM_BSS_ATTR const zhc::PreparedDefinition* g_merged[kMaxRegistry];
 std::size_t g_merged_count = 0;
-// Set once g_merged is complete. The P4 starts TaskHAP before
-// zhac_adapter_init(), so a device.list can walk an empty or half-built
-// registry; that result must not be remembered (g_def_memo below).
+// Set once g_merged is complete: a lookup before that walks an empty or
+// half-built registry, and its result must not be remembered (g_def_memo below).
 std::atomic<bool> g_merged_ready{false};
 
 void merge_registries() {
@@ -1124,7 +963,7 @@ bool state_text_bridge(std::uint16_t idx, const char* key, char* out, std::size_
 
 // What every context the hub builds carries -- decode, replay, write, configure, announce, a definition's poll --
 // so no path misses one (W5-T2c review: the write path had no wall clock, and every time-dependent write, SWV-ZF2
-// rain_delay and plans, was refused): the clock, the device's runtime store and timers, its slot and address, the
+// rain_delay and plans, was refused): the clock, the device's runtime store, its slot and address, the
 // kept state, the hub's wall clock (genTime attributes; false until NTP set it), and a log for the library's own
 // warnings (a frame whose keys did not all fit, W6-T1: loud, not silent). Host test ctx_paths checks
 // that each RuntimeContext in this file is filled here.
@@ -1135,7 +974,6 @@ void hub_ctx(zhc::RuntimeContext& ctx, std::uint16_t idx, std::uint16_t nwk) {
     ctx.log          = &lib_log;   // the library's own warnings: keys a frame lost (cap 32), keys left unsuffixed
     ctx.store        = &g_store;
     ctx.store_get    = &zhc::RuntimeStore<kMaxDevices>::get;
-    ctx.timers       = &g_timer_scheduler;
     ctx.device_index = idx;
     ctx.device_nwk   = nwk;
     ctx.state_text   = g_state_text ? &state_text_bridge : nullptr;
@@ -1472,29 +1310,6 @@ extern "C" void zhac_adapter_init(void) {
              "zhc_adapter init — max_devices=%zu registry=%zu "
              "(see docs/PARITY_COVERAGE.md for per-vendor counts)",
              kMaxDevices, g_merged_count);
-
-    // One-shot sanity: count how many def entries claim model "TS1002"
-    // and print each so we can spot registry-order issues without
-    // needing a host test.
-    std::size_t ts1002_hits = 0;
-    for (std::size_t i = 0; i < g_merged_count; ++i) {
-        const zhc::PreparedDefinition* d = g_merged[i];
-        if (!d || !d->zigbee_models) continue;
-        for (std::uint8_t j = 0; j < d->zigbee_models_count; ++j) {
-            if (d->zigbee_models[j] &&
-                std::strcmp(d->zigbee_models[j], "TS1002") == 0) {
-                ESP_LOGI(TAG, "  TS1002 def #%zu: %s/%s mfg_cnt=%u",
-                         i,
-                         d->vendor ? d->vendor : "?",
-                         d->model  ? d->model  : "?",
-                         d->manufacturer_names_count);
-                ++ts1002_hits;
-                break;
-            }
-        }
-    }
-    ESP_LOGI(TAG, "  TS1002 total matches in merged registry: %zu",
-             ts1002_hits);
 }
 
 extern "C" bool zhac_adapter_has_def(uint64_t ieee,
@@ -1678,8 +1493,7 @@ extern "C" bool zhac_adapter_resolve_labels(const char* model_id,
 
 // Serialize the matching device's `exposes` as a compact JSON array.
 // Returns bytes written (excluding NUL) or 0 on miss / buffer
-// overflow. Used by `hap_json_encode_device_info` to surface
-// `exposes` on the wire so the UI can drive read-only / writable /
+// overflow. device.get sends it as `exposes`, so the UI can drive read-only / writable /
 // enum classification from the library, not a hardcoded allowlist.
 static zhac_local_exposes_fn s_local_exposes = nullptr;
 extern "C" void zhac_adapter_set_local_exposes_fn(zhac_local_exposes_fn fn) { s_local_exposes = fn; }
@@ -2273,7 +2087,7 @@ zhac_af_send_fn_t g_af_send = nullptr;
 // ── Send when awake ──────────────────────────────────────────────────
 // Policy in src/wake_queue.hpp. The queue sits in PSRAM where there is some.
 // A small task does the resends: a backend's send may wait for its delivery
-// confirmation (up to 2 s on the ZNP path), and the frame callbacks that
+// confirmation, and the frame callbacks that
 // notice a device is awake must not stall on it.
 zhac_is_sleepy_fn_t g_is_sleepy = nullptr;
 EXT_RAM_BSS_ATTR zhac_wake::Queue g_wake;
@@ -2802,7 +2616,7 @@ void wake_task(void*) {
         // Frames for a device that just woke come by notify; the meter tick
         // needs the timeout. Flush the wake queue FIRST (I-2): meter reads
         // can block the send path for seconds when the radio is degraded
-        // (NO_MEM retries, ZNP SREQ timeouts) -- exactly when frames are
+        // (NO_MEM retries) -- exactly when frames are
         // pending for a child that just woke, so they must go out before
         // meter_tick() has a chance to stall behind a bad read.
         // The tick, or sooner when a read-back is due before it. At least one tick for a non-zero wait: a rounded-

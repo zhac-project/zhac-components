@@ -307,6 +307,7 @@ add_executable(simple_rules_check_test
     ${COMPONENTS_DIR}/simple_rules/expr_eval.cpp
     ${COMPONENTS_DIR}/device_cmd/device_cmd.cpp
     ${COMPONENTS_DIR}/event_bus/event_bus.cpp
+    ${COMPONENTS_DIR}/cron_parser/cron_parser.cpp
 )
 
 target_include_directories(simple_rules_check_test PRIVATE

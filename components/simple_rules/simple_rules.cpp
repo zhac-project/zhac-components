@@ -63,9 +63,6 @@ static inline void cron_cache_invalidate() {
     memset(s_cron_state, 0, sizeof(s_cron_state));
 }
 
-// Optional error callback — registered from zhac-main-core/main.cpp after HAP is up
-static rules_error_cb_t s_error_cb = nullptr;
-
 // Script hook — registered by lua_engine_init so the SCRIPT action can
 // fire a Lua script without simple_rules taking a hard dependency on
 // the engine.
@@ -90,8 +87,6 @@ void simple_rules_set_sound_hooks(simple_rules_sound_check_t check, simple_rules
 void simple_rules_set_script_hook(simple_rules_script_hook_t hook) {
     s_script_hook = hook;
 }
-
-void simple_rules_set_error_cb(rules_error_cb_t cb) { s_error_cb = cb; }
 
 // ── Software timers (user indices 1–8 → array indices 0–7) ───────────────
 
@@ -183,11 +178,6 @@ static void reload_locked() {
         ParseResult res = dsl_parse((const char*)slots[i].src, slots[i].rule_id, r);
         if (res != ParseResult::OK) {
             ESP_LOGW(TAG, "rule %u parse error %d — skipped", slots[i].rule_id, (int)res);
-            if (s_error_cb) {
-                static char err_msg[48];
-                snprintf(err_msg, sizeof(err_msg), "parse error %d", (int)res);
-                s_error_cb(slots[i].rule_id, err_msg);
-            }
             continue;
         }
         r->enabled = slots[i].enabled != 0;
@@ -1161,6 +1151,14 @@ static void name_parse_failure(ParseResult r) {
     }
 }
 
+// Parses a rule somebody is saving or checking, under s_mutex. False: the reason is in dsl_last_error().
+static bool parse_new(const char* dsl, uint16_t id, ParsedRule* r) {
+    dsl_set_last_error(nullptr);
+    const ParseResult pr = dsl_parse(dsl, id, r);
+    if (pr != ParseResult::OK) name_parse_failure(pr);
+    return pr == ParseResult::OK && dsl_check_new(dsl, *r);
+}
+
 // Takes a rule out of the cache. Caller holds s_mutex.
 static bool uncache_locked(uint16_t rule_id) {
     for (uint16_t i = 0; i < s_rule_count; i++) {
@@ -1191,10 +1189,7 @@ bool simple_rules_check(const char* dsl, char* err, size_t cap) {
     if (dsl_len >= sizeof(((RuleSlot*)nullptr)->src)) {
         dsl_set_last_error("rule DSL too long (max 499 bytes)");
     } else if (ParsedRule* r = new (std::nothrow) ParsedRule{}) {   // heap: a ParsedRule is large for a task stack
-        dsl_set_last_error(nullptr);
-        const ParseResult pr = dsl_parse(dsl ? dsl : "", 0, r);
-        ok = pr == ParseResult::OK;
-        if (!ok) name_parse_failure(pr);
+        ok = parse_new(dsl ? dsl : "", 0, r);
         delete r;
     } else {
         dsl_set_last_error("out of memory");
@@ -1220,7 +1215,7 @@ bool simple_rules_add(const char* name, const char* dsl,
     // P2-T18 def 2 (FINDINGS §7): the active-rule cache is full. The old code
     // still persisted to NVS and returned true, so the rule was accepted but
     // never evaluated — a silent no-op. Fail explicitly instead; the message
-    // reaches the SPA/cloud via the HAP RULE_EXEC_RESULT err field.
+    // reaches the SPA/cloud in the answer's err field.
     if (s_rule_count >= MAX_CACHED_RULES) {
         dsl_set_last_error("rule cache full (max 64 active rules)");
         xSemaphoreGiveRecursive(s_mutex);
@@ -1228,10 +1223,7 @@ bool simple_rules_add(const char* name, const char* dsl,
     }
     uint16_t id = next_rule_id();
     ParsedRule r{};
-    dsl_set_last_error(nullptr);
-    const ParseResult pr = dsl_parse(dsl, id, &r);
-    if (pr != ParseResult::OK) {
-        name_parse_failure(pr);
+    if (!parse_new(dsl, id, &r)) {
         xSemaphoreGiveRecursive(s_mutex);
         return false;
     }
@@ -1284,10 +1276,7 @@ bool simple_rules_update(uint16_t rule_id,
         return false;
     }
     ParsedRule r{};
-    dsl_set_last_error(nullptr);
-    const ParseResult pr = dsl_parse(dsl, rule_id, &r);
-    if (pr != ParseResult::OK) {
-        name_parse_failure(pr);
+    if (!parse_new(dsl, rule_id, &r)) {
         xSemaphoreGiveRecursive(s_mutex);
         return false;
     }

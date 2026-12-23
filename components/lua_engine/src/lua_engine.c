@@ -103,20 +103,6 @@ void lua_engine_load_all(void) {
     }
 }
 
-// EventBus → Lua dispatcher. The full struct layouts for Event /
-// ZclAttrEvent / MqttMsgEvent are C++-only (they use <cstdint>), so
-// the wiring lives in `lua_engine_event_bridge.cpp` (which subscribes to
-// the EventBus directly). This stays as a stable C-callable entry point but
-// has NO in-tree callers today (CODEX I-03 smell): it is intentionally a
-// no-op, not dead-by-accident. Remove only once the C ABI need is gone.
-//
-// `ev` is treated opaquely — its type byte lives at offset 0 and
-// the data blob starts at offset 8 (aligned as the
-// event_bus header defines). The bridge file knows the real shape.
-void lua_engine_dispatch(const struct Event* ev) {
-    (void)ev;
-}
-
 // ── Syntax-check (no execute) ───────────────────────────────────────
 //
 // Used by the /api/scripts/check WS command so the rich SPA editor can
@@ -180,7 +166,6 @@ bool lua_engine_check_syntax(const char* name, const char* src,
 
 bool     lua_engine_init(void)             { return true; }
 void     lua_engine_load_all(void)         {}
-void     lua_engine_dispatch(const struct Event* ev) { (void)ev; }
 bool     lua_engine_check_syntax(const char* n, const char* s,
                                   char* e, size_t ec, int* l) {
     (void)n; (void)s;

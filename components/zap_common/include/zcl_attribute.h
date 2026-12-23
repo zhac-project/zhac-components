@@ -3,7 +3,7 @@
 // One decoded Zigbee attribute — string-keyed. Replaces the integer-ID
 // `attr_key_id_t` layout from the retired `components/attr_keys/` table.
 // Lives in zap_common so every consumer (device_shadow, event_bus,
-// zigbee_mgr, simple_rules, lua_engine, hap_dispatch) shares the same
+// zigbee_mgr, simple_rules, lua_engine) shares the same
 // struct without depending on any legacy component.
 #pragma once
 

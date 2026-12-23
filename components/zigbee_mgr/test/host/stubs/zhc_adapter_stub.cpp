@@ -12,7 +12,6 @@
 // inherit that linkage. Parameters are left unnamed so the stub stays clean
 // under -Wall -Wextra -Werror (no production code is modified).
 #include "zhc_adapter.h"
-#include "znp_stub.h"   // spy accessor declarations
 
 #include <cstdio>
 #include <cstring>

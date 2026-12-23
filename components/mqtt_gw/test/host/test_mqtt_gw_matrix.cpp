@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Characterization matrix for mqtt_gw_s3.cpp's PURE topic/config logic.
+// Characterization matrix for mqtt_gw.cpp's PURE topic/config logic.
 //
 // Supplements test_mqtt_gw_helpers.cpp (which pins the two T19 security
 // helpers mqtt_topic_ok + redact_userinfo). This file covers the rest of
@@ -18,7 +18,7 @@
 //                                 prepend "<root>/", overflow-drop; + F23 QoS
 //                                 clamp to 0..2
 //
-// Same rationale + method as the helpers test: mqtt_gw_s3.cpp links esp-mqtt
+// Same rationale + method as the helpers test: mqtt_gw.cpp links esp-mqtt
 // + esp_crt_bundle + FreeRTOS + esp_timer + metrics and cannot build on the
 // host, and a whole-TU #include would need the entire esp_mqtt_client_* stub
 // surface. So — matching the zap_store/test/host precedent — we MIRROR the
@@ -36,11 +36,11 @@ static int s_failures = 0;
     else         { printf("  ok:   %s\n", msg); }                          \
 } while (0)
 
-// ── mirror of mqtt_gw_s3.cpp config state (the fields the logic reads) ─────
+// ── mirror of mqtt_gw.cpp config state (the fields the logic reads) ─────
 static char s_root_topic[32]  = "zhac";   // default; set_root_topic("") clears
 static char s_broker_url[128] = {};
 
-// ── mirror of mqtt_gw_s3.cpp:mqtt_gw_set_root_topic — keep in sync ─────────
+// ── mirror of mqtt_gw.cpp:mqtt_gw_set_root_topic — keep in sync ─────────
 static void set_root_topic(const char* root) {
     if (!root || !root[0]) { s_root_topic[0] = '\0'; return; }
     strncpy(s_root_topic, root, sizeof(s_root_topic) - 1);
@@ -50,12 +50,12 @@ static void set_root_topic(const char* root) {
     if (n && s_root_topic[n - 1] == '/') s_root_topic[n - 1] = '\0';
 }
 
-// ── mirror of mqtt_gw_s3.cpp:mqtt_gw_get_root_topic — keep in sync ─────────
+// ── mirror of mqtt_gw.cpp:mqtt_gw_get_root_topic — keep in sync ─────────
 static const char* get_root_topic(void) {
     return s_root_topic[0] ? s_root_topic : "zhac";
 }
 
-// ── mirror of mqtt_gw_s3.cpp:mqtt_gw_format_topic — keep in sync ───────────
+// ── mirror of mqtt_gw.cpp:mqtt_gw_format_topic — keep in sync ───────────
 static int format_topic(char* out, size_t cap, const char* suffix) {
     if (!out || cap == 0) return -1;
     const char* root = s_root_topic[0] ? s_root_topic : "zhac";
@@ -66,13 +66,13 @@ static int format_topic(char* out, size_t cap, const char* suffix) {
     return n;
 }
 
-// ── mirror of mqtt_gw_s3.cpp:mqtt_gw_is_secure — keep in sync ──────────────
+// ── mirror of mqtt_gw.cpp:mqtt_gw_is_secure — keep in sync ──────────────
 static bool is_secure() {
     return strncmp(s_broker_url, "mqtts://", 8) == 0 ||
            strncmp(s_broker_url, "wss://",   6) == 0;
 }
 
-// ── mirror of mqtt_gw_s3.cpp:mqtt_topic_ok — keep in sync ──────────────────
+// ── mirror of mqtt_gw.cpp:mqtt_topic_ok — keep in sync ──────────────────
 // Standalone coverage lives in test_mqtt_gw_helpers.cpp; re-mirrored here
 // only to exercise the publish-path integration (prefix THEN validate).
 static bool mqtt_topic_ok(const char* t) {
@@ -86,7 +86,7 @@ static bool mqtt_topic_ok(const char* t) {
     return n > 0;
 }
 
-// ── mirror of the topic-prefixing stage inside mqtt_gw_s3.cpp:mqtt_gw_publish
+// ── mirror of the topic-prefixing stage inside mqtt_gw.cpp:mqtt_gw_publish
 // (up to the point `eff` is finalized) — keep in sync ─────────────────────
 // The source computes `eff` as a bare pointer into topic / topic+1 / a local
 // fmt_topic[160], then validates mqtt_topic_ok(eff). We copy `eff` into `out`
@@ -116,7 +116,7 @@ static int publish_effective_topic(const char* topic, char* out, size_t cap) {
     return (int)strlen(out);
 }
 
-// ── mirror of mqtt_gw_s3.cpp:mqtt_gw_publish F23 QoS clamp — keep in sync ──
+// ── mirror of mqtt_gw.cpp:mqtt_gw_publish F23 QoS clamp — keep in sync ──
 static uint8_t clamp_qos(int qos) {
     return (uint8_t)(qos < 0 ? 0 : (qos > 2 ? 2 : qos));
 }
