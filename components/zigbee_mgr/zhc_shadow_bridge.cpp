@@ -37,8 +37,7 @@ constexpr uint8_t kValueKindString = 5;
 
 // Mirror a decoded `battery` percentage into ZapDevice::battery_pct.
 //
-// That field is read by hap_json (`bat_pct`, the device list the SPA renders)
-// and by both firmwares' ws_bridge — and was written by NOTHING, on any core.
+// The device list (`bat_pct`) reads that field, and it was once written by NOTHING.
 // Every device reported 0% battery forever while the real value sat one layer
 // away in the shadow as the `battery` key. It is mirrored here rather than in a
 // firmware because this is the one place every core's decode output passes
@@ -222,8 +221,7 @@ extern "C" void zhc_shadow_update_cb(uint64_t ieee,
 }
 
 // The device list meter polling walks (zhac_adapter_register_poll_source).
-// Lives here because this file is compiled on both radios (ZNP zigbee_mgr and
-// zhac-wired-core's zigbee_mgr override) and already bridges pool <-> adapter.
+// Lives here because this file already bridges pool <-> adapter.
 bool zhc_poll_device_at(uint16_t index, zhac_poll_device_t* out) {
     zigbee_pool_lock();
     const bool more = index < pool_count();

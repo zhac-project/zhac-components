@@ -216,10 +216,8 @@ void zigbee_pool_mark_dirty() {
 // empty after every reboot and AF_INCOMING frames from existing
 // devices dropped as "unknown ieee".
 //
-// Combined with the ZNP-side NV preservation (CC2652 keeps PAN ID,
-// NWK key, child table, etc. across resets), this gives full z2m-
-// equivalent restart semantics: the coordinator keeps the network,
-// the ESP32 keeps the device snapshots, devices keep talking.
+// The Zigbee stack keeps the network itself (PAN ID, NWK key, child
+// table) in its own storage, so devices keep talking.
 //
 // Returns the device count loaded; 0 on first boot or when zap_store
 // hasn't been initialised yet.
@@ -269,9 +267,7 @@ uint16_t zigbee_pool_restore_persisted() {
     return n;
 }
 
-// Hard-remove (was in zcl_commands.cpp, where it touched s_pool / s_pool_count
-// directly via the extern declarations — those have been removed so the
-// implementation moves here, next to the storage it manipulates.)
+// Hard-remove: the entry leaves the pool.
 bool zigbee_pool_remove(uint64_t ieee) {
     lock();
     int16_t found = -1;
