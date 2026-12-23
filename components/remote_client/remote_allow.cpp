@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 #include <strings.h>
 // CONFIG_ZHAC_REMOTE_ALLOW_PRIVILEGED. Nothing included sdkconfig.h here before, so the option never
 // took effect (fail-closed). Absent in the host tests.
@@ -253,6 +254,16 @@ extern "C" __attribute__((weak)) size_t remote_rule_text(uint16_t, char* out, si
     if (out && cap) out[0] = '\0';
     return 0;
 }
+extern "C" bool remote_reply_change_live(const char* json, size_t len, uint32_t id) {
+    char head[32];
+    const int n = std::snprintf(head, sizeof(head), "{\"id\":%lu,\"ok\":", (unsigned long)id);
+    std::string_view answer(json ? json : "", json ? len : 0);
+    if (!answer.starts_with(std::string_view(head, (size_t)n))) return false;
+    answer.remove_prefix((size_t)n);
+    return answer.starts_with("true") || (answer.starts_with("false,\"err\":\"Not saved: ") &&
+                                          answer.find("The change works until a restart") != std::string_view::npos);
+}
+
 extern "C" __attribute__((weak)) void remote_alarm_changed(const char*, const char*, const char*) {}
 
 extern "C" const char* remote_cmd_refusal(const char* cmd, bool local_only_key, const remote_policy_t* p) {

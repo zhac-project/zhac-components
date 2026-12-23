@@ -32,6 +32,9 @@ add_executable(remote_allow_tests
 )
 target_include_directories(remote_allow_tests PRIVATE ../include)
 add_test(NAME remote_allow COMMAND remote_allow_tests)
+# remote_reply_change_live reads simple_rules' sentence out of the answer: both must say the same.
+add_test(NAME remote_not_saved_text COMMAND grep -q "\"Not saved: .* The change works until a restart"
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../simple_rules/simple_rules.cpp)
 
 # NVS layer test — stub provides in-memory kv_* impl
 add_executable(remote_nvs_tests

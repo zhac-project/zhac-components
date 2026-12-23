@@ -330,18 +330,17 @@ static void send_auth_frame() {
 
 // ── RX dispatch ──────────────────────────────────────────────────────────
 
-// HL-02 (review 2026-11-26): while the relay dispatches a cloud write to the Alarm device, the start of the answer
-// to a change the dispatcher made ({"id":<id>,"ok":true), and whether that answer came. Only the task that set
+// HL-02 (review 2026-11-26): while the relay dispatches a cloud write to the Alarm device, the id of that command, and
+// whether the dispatcher answered that the change is in effect (remote_reply_change_live). Only the task that set
 // s_alarm_watch_task (task_remote, in handle_rx_frame) touches the rest; a reply from any other task is not read.
-static char                      s_alarm_watch[32];
-static size_t                    s_alarm_watch_len = 0;
+static uint32_t                  s_alarm_watch_id = 0;
 static bool                      s_alarm_taken = false;
 static std::atomic<TaskHandle_t> s_alarm_watch_task{nullptr};
 
 extern "C" void remote_client_send_reply(const char* json, size_t len) {
     // Before the link check: the hub took the change even when its answer cannot go out.
-    if (s_alarm_watch_task.load(std::memory_order_relaxed) == xTaskGetCurrentTaskHandle() && json &&
-        s_alarm_watch_len > 0 && len >= s_alarm_watch_len && std::memcmp(json, s_alarm_watch, s_alarm_watch_len) == 0)
+    if (s_alarm_watch_task.load(std::memory_order_relaxed) == xTaskGetCurrentTaskHandle() &&
+        remote_reply_change_live(json, len, s_alarm_watch_id))
         s_alarm_taken = true;
     if (!s_ws || s_state.load(std::memory_order_acquire) != REMOTE_STATE_READY) return;
     // The cloud's UTF-8 guard (utf8_seq.h), as in publish_event. The caller's buffer is const and almost
@@ -469,12 +468,10 @@ static void handle_rx_frame(const char* data, size_t len) {
         ESP_LOGI("cloud", "%s", line);
     }
 
-    // R19: the hub tells its owner of every cloud write to the Alarm device it took. The dispatcher answers a change
-    // it made {"id":<id>,"ok":true...}, sent synchronously from this task (remote_client_send_reply notes it).
+    // R19: the hub tells its owner of every cloud write to the Alarm device it took. The dispatcher's answer is sent
+    // synchronously from this task (remote_client_send_reply notes it).
     if (alarm_write) {
-        const int wn = snprintf(s_alarm_watch, sizeof(s_alarm_watch), "{\"id\":%lu,\"ok\":true",
-                                (unsigned long)(doc["id"] | (uint32_t)0));   // the id as dispatch_envelope reads it
-        s_alarm_watch_len = wn > 0 && (size_t)wn < sizeof(s_alarm_watch) ? (size_t)wn : 0;
+        s_alarm_watch_id = doc["id"] | (uint32_t)0;   // as dispatch_envelope reads it
         s_alarm_taken = false;
         s_alarm_watch_task.store(xTaskGetCurrentTaskHandle(), std::memory_order_relaxed);
     }

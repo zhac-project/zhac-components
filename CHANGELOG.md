@@ -73,6 +73,8 @@ Not tested on hardware yet.
 
 ### Fixed
 
+- **A remote rule change that touches the alarm always raises the alert** (`remote_client`), also when the hub's storage
+  is full and the change works only until a restart: the hub answers "Not saved", but the rule is in effect.
 - **"No motion" after more than 71 minutes comes on time** (`device_shadow`): `occupancy_timeout` and
   `no_occupancy_since` take up to 65535 s, but a longer time than 4294 s wrapped, so two hours fired after 48 minutes.
 - **Six hub pages can be open at once** (`ws_server`, was three): the fourth browser was closed and reconnected every
