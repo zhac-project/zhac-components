@@ -76,31 +76,28 @@ uint64_t remote_ieee_arg(const char* s);
 // log_to_cloud: spec 2026-10-06 §4.1; remote_level, remote_alarm: review 2026-11-26 HL-03, HL-02.
 bool remote_is_local_only_key(const char* key);
 
-// True iff `cmd` passes now: remote_cmd_refusal(cmd, false, <the policy the weak functions below give>) == nullptr.
+// True iff `cmd` passes now: remote_cmd_refusal(cmd, false, <the policy the firmware's functions below give>) == nullptr.
 bool remote_cmd_allowed(const char* cmd);
 
-// The firmware's settings and its Alarm device. Weak defaults: dual-chip and mono define nothing, so the cloud only
-// reads there; zhac-wired-core overrides them all (ws_bridge.cpp).
-// "Allow script changes from the cloud" (spec 2026-10-05 §3.1). Weak default: false.
+// The firmware's settings and its Alarm device: the firmware defines all of these (zhac-wired-core ws_bridge.cpp).
+// "Allow script changes from the cloud" (spec 2026-10-05 §3.1).
 bool remote_scripts_allowed(void);
-// The cloud-control level (R18). Weak default: view.
+// The cloud-control level (R18).
 remote_level_t remote_level_now(void);
-// "Allow the cloud to disarm the alarm" (R19). Weak default: false.
+// "Allow the cloud to disarm the alarm" (R19).
 bool remote_alarm_allowed(void);
-// The Alarm device's IEEE. Weak default: 0, no Alarm device and nothing to guard.
+// The Alarm device's IEEE; 0: no Alarm device and nothing to guard.
 uint64_t remote_alarm_ieee(void);
 // The Alarm device's name, which a rule may use for it in place of its IEEE: into `out` (`cap` bytes, always
-// terminated); returns its length. Weak default: "".
+// terminated); returns its length.
 size_t remote_alarm_name(char* out, size_t cap);
-// True when group `id` lists device `ieee`, so a group.cmd reaches it. Weak default: true (fails closed: a build
-// that names an Alarm device but cannot look into its groups treats every group as holding it).
+// True when group `id` lists device `ieee`, so a group.cmd reaches it.
 bool remote_group_has(uint16_t id, uint64_t ieee);
 // True when arming profile `id` of the Alarm device would stop another profile: an intrusion profile while another
-// intrusion profile is armed or arming (zhac-wired-core alarm.cpp alarm_arm_replaces). Weak default: true (fails
-// closed: a build that cannot ask refuses every arm with the alarm switch off).
+// intrusion profile is armed or arming (zhac-wired-core alarm.cpp alarm_arm_replaces).
 bool remote_alarm_arm_replaces(const char* id);
 // The stored text of rule `id` into `out` (`cap` bytes, always terminated); returns its full length, as snprintf
-// does, or 0 when no such rule is stored. Weak default: 0.
+// does, or 0 when no such rule is stored.
 size_t remote_rule_text(uint16_t id, char* out, size_t cap);
 // True when `json`, the dispatcher's answer to command `id`, says the change is in effect: "ok":true, or a rule edit
 // the hub could not save, which works until a restart (simple_rules' "Not saved: ..." for an update or an enable; a
@@ -108,7 +105,7 @@ size_t remote_rule_text(uint16_t id, char* out, size_t cap);
 bool remote_reply_change_live(const char* json, size_t len, uint32_t id);
 // Called on task_remote after the hub took a cloud write to the Alarm device: a device.attr.set's or group.cmd's
 // key and string value (null when not a string), else the command's name and null. `by`: the account id the cloud
-// sent when remote_account_id_ok passes it, else "". Weak default: nothing; zhac-wired-core raises a hub alert.
+// sent when remote_account_id_ok passes it, else "". The firmware raises a hub alert.
 void remote_alarm_changed(const char* key, const char* value, const char* by);
 
 // True iff the event name should be mirrored to the remote sink now: remote_event_allowed_at(name,

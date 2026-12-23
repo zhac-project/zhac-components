@@ -55,12 +55,6 @@
 // JsonDocument type is available via the include above.
 extern "C" void dispatch_envelope_for_remote(int fd, JsonDocument& doc);
 
-// Weak and empty: dual-chip and mono add nothing to remote.auth. See remote_client.h.
-extern "C" __attribute__((weak)) size_t remote_hello_extra(char* out, size_t cap) {
-    if (out && cap) out[0] = '\0';
-    return 0;
-}
-
 static const char* TAG = "remote_client";
 
 // ── State + atomics ──────────────────────────────────────────────────────
@@ -789,10 +783,9 @@ static void remote_objects_init_once(void) {
 // state deletes the task and clears s_task, and re-enable calls this to bring
 // it back. Does NOT recreate kernel objects (see remote_objects_init_once).
 // Cloud commands run on this task: handle_rx_frame -> dispatch_envelope_for_remote -> the same
-// handlers the local WebSocket runs on the 12 KB httpd worker. On the dual-chip S3 those handlers
-// are short HAP round trips and 6 KB is plenty; on the single-chip builds (wired, mono) they call
-// the Zigbee, rules and Lua code directly -- a rule save alone parses a 1.5 KB ParsedRule on the
-// stack -- so those builds size it like the httpd worker through CONFIG_ZHAC_REMOTE_TASK_STACK_KB.
+// handlers the local WebSocket runs on the 12 KB httpd worker. They call the Zigbee, rules and Lua
+// code directly -- a rule save alone parses a 1.5 KB ParsedRule on the stack -- so the firmware sizes
+// it like the httpd worker through CONFIG_ZHAC_REMOTE_TASK_STACK_KB.
 #ifndef CONFIG_ZHAC_REMOTE_TASK_STACK_KB
 #define CONFIG_ZHAC_REMOTE_TASK_STACK_KB 6
 #endif

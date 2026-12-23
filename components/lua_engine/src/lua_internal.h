@@ -29,7 +29,6 @@ bool lua_engine_scheduler_start(lua_State* L);
 // script.reload both need it. `panic` (may be NULL) is installed before the libraries load, so an
 // allocation failure there unwinds to TaskLua's panic frame instead of aborting. NULL on failure.
 lua_State* lua_engine_new_state(lua_CFunction panic);
-void lua_engine_scheduler_stop(void);
 
 // Native module loader entry points — called by lua_engine_require_install
 // to preload C modules before any `require` runs.

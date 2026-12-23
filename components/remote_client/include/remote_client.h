@@ -122,8 +122,8 @@ void remote_client_send_reply(const char* json, size_t len);
 void remote_client_get_status(RemoteStatusSnap* out);
 
 // remote.auth's extra fields as `,"key":value…` (no braces), at most cap-1 bytes; returns the length,
-// 0 for none. Weak default: none. zhac-wired-core reports its caps and the script switch (spec
-// 2026-10-05 §3.6); hubs that send neither stay read-only in the cloud.
+// 0 for none. The firmware defines it: its caps and the script switch (spec 2026-10-05 §3.6); hubs that
+// send neither stay read-only in the cloud.
 size_t remote_hello_extra(char* out, size_t cap);
 
 // Free slots in the event TX queue; 0 before remote_client_init() created it. Cloud logs sends a batch only

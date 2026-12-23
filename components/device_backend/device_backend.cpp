@@ -34,16 +34,6 @@ DeviceBackend* device_backend_find(NcpProtocol proto) {
     return nullptr;
 }
 
-DeviceBackend* device_backend_find_by_ieee(uint64_t ieee) {
-    ZapDevice tmp{};
-    for (uint8_t i = 0; i < s_backend_count; i++) {
-        if (s_backends[i]->get_device && s_backends[i]->get_device(ieee, &tmp)) {
-            return s_backends[i];
-        }
-    }
-    return nullptr;
-}
-
 uint8_t device_backend_count() {
     return s_backend_count;
 }

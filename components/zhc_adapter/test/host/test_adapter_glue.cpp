@@ -249,7 +249,6 @@ static void configure_ctx(zhc::RuntimeContext& ctx, std::uint16_t idx, std::uint
     ctx.device_nwk   = nwk;
     ctx.configure_sleep = [](std::uint16_t) {};   // as the real one: the poll callback must take it away
 }
-static zhc::TimerScheduler g_timer_scheduler{};   // hub_ctx hands it over; never called here
 
 // W6-B fix round 3: the RPC task's queue, its done hook, and the wake queue's side of a Write Attributes Response.
 #include <chrono>
@@ -892,9 +891,9 @@ static void hub_ctx_carries_the_clock() {
     zhc::RuntimeContext ctx{};
     g_state_text = [](uint64_t, const char*, char*, size_t) { return false; };
     hub_ctx(ctx, 5, 0x2222);
-    expect("hub_ctx: wall clock, kept state, store, timers, slot and address",
+    expect("hub_ctx: wall clock, kept state, store, slot and address",
            ctx.wall_clock == &wall_clock_bridge && ctx.state_text != nullptr && ctx.store != nullptr &&
-               ctx.store_get != nullptr && ctx.timers == &g_timer_scheduler && ctx.now_ms != nullptr &&
+               ctx.store_get != nullptr && ctx.now_ms != nullptr &&
                ctx.device_index == 5 && ctx.device_nwk == 0x2222);
     expect("hub_ctx: the library's warnings (keys a frame lost) reach the hub's log", ctx.log == &lib_log);
     g_state_text = nullptr;

@@ -41,7 +41,7 @@ constexpr const char* kViewCmds[] = {
     // Cloud automations: per-rule run counters.
     "rules.status",
     "group.list", "group.get",
-    "uplink.get", "rainmaker.status", "device.rainmaker.list",
+    "uplink.get",
 };
 
 // devices: device and group control, every one recoverable (device.delete is privileged).
@@ -50,16 +50,6 @@ constexpr const char* kDevicesCmds[] = {
     "device.reinterview", "device.configure",
     "device.groups.add", "device.groups.remove", "device.groups.refresh",
     "group.create", "group.update", "group.delete", "group.cmd",
-    // RainMaker bridge (Task 18) — recoverable mutations, matching
-    // the group.*/device.bind bar: exposing/unexposing a device to
-    // RainMaker (add/remove) and starting an association handshake
-    // (assoc.set) are all reversible from the app/API with no orphan or
-    // destructive-reset risk, same as device.bind or group.delete.
-    // uplink.set is deliberately NOT here — see kRemotePrivilegedCmds
-    // below: it is a fundamental cloud-uplink mode switch (can force a
-    // reboot_required state) closer in kind to settings.set/wifi.connect
-    // than to a routine device-management action.
-    "rainmaker.assoc.set", "device.rainmaker.add", "device.rainmaker.remove",
 };
 
 // full: rules (a stored rule acts on its own, long after the cloud sent it), the join window, the hub log, and
@@ -95,37 +85,24 @@ constexpr const char* kRemoteScriptCmds[] = {
 };
 
 // F9 (FINDINGS.md): privileged ops the cloud channel must NOT reach by
-// default — firmware flash (ota.*), network wipe (zigbee.reset), device
-// removal, and auth/config changes. A compromised or spoofed cloud peer (or
+// default — network wipe (zigbee.reset), device removal and settings. A compromised or spoofed cloud peer (or
 // anyone holding the bearer token) would otherwise gain destructive control.
 // Exposed only when CONFIG_ZHAC_REMOTE_ALLOW_PRIVILEGED is set, for operators
 // who explicitly trust the cloud endpoint, and then at the full level. (Lua moved
 // to the switch above.)
 constexpr const char* kRemotePrivilegedCmds[] = {
-    "ota.s3", "ota.p4", "zigbee.reset",
-    "device.delete", "settings.set", "system.token.rotate",
-    "uplink.set",
+    "zigbee.reset", "device.delete", "settings.set",
 };
 
 constexpr const char* kRemoteAllowedEvents[] = {
-    // NOTE: these must match the names hap_bridge.cpp actually broadcasts. The live attribute
-    // stream is "attr.bulk" (the ~100 ms coalescer) — without it the cloud shadow never sees
-    // on/off / sensor changes and can only refresh on reconnect. "device.attribute_change" below
-    // is not currently emitted (kept for forward-compat).
+    // These must match the names the firmware sends (zhac-wired-core api/api.json, "pushes").
     "attr.bulk",
-    // The single-chip builds (wired S31/P4, mono) have no coalescer: they push one
-    // attr.changed {ieee,key,value,ts} per attribute, and name rule/group edits
-    // *.updated / *.deleted. The cloud's LiveEventAdapter takes all of these.
     "attr.changed",
     // {ieee,key}: the hub dropped that value (Re-interview, a deleted alarm profile), so the cloud's copy goes too.
     "attr.removed",
-    "device.added", "device.removed", "device.attribute_change",
-    "device.online", "device.offline", "device.renamed",
-    "device.configure_progress", "device.bound", "device.unbound",
-    "rule.added", "rule.removed", "rule.fired", "rule.error",
-    "rule.updated", "rule.deleted",
-    "group.added", "group.removed", "group.changed",
-    "group.updated", "group.deleted",
+    "device.added", "device.removed", "device.renamed",
+    "rule.added", "rule.updated", "rule.deleted",
+    "group.added", "group.updated", "group.deleted",
     "alert",
     // Remote editing (spec 2026-10-05 §3.6): the cloud's script mirror and the switch.
     "script.added", "script.updated", "script.deleted", "script.error", "hub.caps",
@@ -238,22 +215,6 @@ bool rule_writes_alarm(const char* dsl, uint64_t alarm) {
 
 } // namespace
 
-// The firmware's settings and its Alarm device (remote_allow.h). Weak: dual-chip and mono define none, so the cloud
-// only reads there.
-extern "C" __attribute__((weak)) bool remote_scripts_allowed(void) { return false; }
-extern "C" __attribute__((weak)) remote_level_t remote_level_now(void) { return REMOTE_LEVEL_VIEW; }
-extern "C" __attribute__((weak)) bool remote_alarm_allowed(void) { return false; }
-extern "C" __attribute__((weak)) uint64_t remote_alarm_ieee(void) { return 0; }
-extern "C" __attribute__((weak)) size_t remote_alarm_name(char* out, size_t cap) {
-    if (out && cap) out[0] = '\0';
-    return 0;
-}
-extern "C" __attribute__((weak)) bool remote_group_has(uint16_t, uint64_t) { return true; }
-extern "C" __attribute__((weak)) bool remote_alarm_arm_replaces(const char*) { return true; }
-extern "C" __attribute__((weak)) size_t remote_rule_text(uint16_t, char* out, size_t cap) {
-    if (out && cap) out[0] = '\0';
-    return 0;
-}
 extern "C" bool remote_reply_change_live(const char* json, size_t len, uint32_t id) {
     char head[32];
     const int n = std::snprintf(head, sizeof(head), "{\"id\":%lu,\"ok\":", (unsigned long)id);
@@ -263,8 +224,6 @@ extern "C" bool remote_reply_change_live(const char* json, size_t len, uint32_t 
     return answer.starts_with("true") || (answer.starts_with("false,\"err\":\"Not saved: ") &&
                                           answer.find("The change works until a restart") != std::string_view::npos);
 }
-
-extern "C" __attribute__((weak)) void remote_alarm_changed(const char*, const char*, const char*) {}
 
 extern "C" const char* remote_cmd_refusal(const char* cmd, bool local_only_key, const remote_policy_t* p) {
     if (!cmd || !*cmd || !p) return "cmd_not_allowed";

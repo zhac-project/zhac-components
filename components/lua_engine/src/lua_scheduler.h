@@ -16,10 +16,6 @@ extern "C" {
 // false if the timer pool is saturated.
 bool lua_scheduler_sleep(int coroutine_ref, uint32_t delay_ms);
 
-// Push a resume event for an already-registered coroutine ref.
-// ISR-safe. Returns false when the queue is full.
-bool lua_scheduler_push_resume(int coroutine_ref);
-
 // Queue an event dispatch. TaskLua walks the REG_ON_* table for the
 // given `event_kind` (0=boot, 1=attr_change, 2=mqtt, 3=zcl_raw) and
 // spawns one coroutine per registered handler, passing payload fields
@@ -58,13 +54,6 @@ bool lua_scheduler_push_run_named(const char* name,
 // coroutine resumes on the shared lua_State. Returns false when the
 // queue is full.
 bool lua_scheduler_push_load_all(void);
-
-// Consume the function on top of `L` (the master state), wrap it in a
-// new coroutine, register it, and enqueue an initial resume. Returns
-// the registry ref or LUA_NOREF on OOM. NOTE: no in-tree callers since
-// MSG_LOAD_ALL (load_all now spawns inline on TaskLua); kept for
-// off-TaskLua use (mono-core port may need it) — removal candidate.
-int lua_scheduler_spawn(lua_State* L);
 
 #ifdef __cplusplus
 }

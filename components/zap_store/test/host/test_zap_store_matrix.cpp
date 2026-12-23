@@ -21,8 +21,6 @@
 //   • writeback: deferred queue drained by flush_now    mark_dirty / flush_now
 //   • writeback: flush_device (targeted + clean no-op)  flush_device
 //   • writeback: dropped when snapshot reports gone     flush_now + snapshot cb
-//   • uplink selector: absent-key default, round-trip,
-//     out-of-range fallback                             zhac_uplink_get / zhac_uplink_set
 //   • last_seen side-car: survives restart + reset,
 //     writes only on change, pre-clock never stored,
 //     never lowers a newer record value                 save_last_seen / flush_now / load_devices
@@ -383,40 +381,6 @@ int main() {
               "the full-table fallback does not write a device the pool no longer has");
         zap_store_flush_now();
         for (int i = 0; i < 64; i++) g_live.erase(0x1000ULL + i);
-    }
-
-    // ── G13: uplink selector — absent key, round-trip, OOR fallback ────────
-    {
-        fresh_store();
-        CHECK(zhac_uplink_get() == ZHAC_UPLINK_CUSTOM_MQTT,
-              "absent uplink key defaults to CUSTOM_MQTT");
-
-        CHECK(zhac_uplink_set(ZHAC_UPLINK_RAINMAKER) == ESP_OK,
-              "set(RAINMAKER) returns ESP_OK");
-        CHECK(zhac_uplink_get() == ZHAC_UPLINK_RAINMAKER,
-              "get() reflects RAINMAKER after set");
-
-        CHECK(zhac_uplink_set(ZHAC_UPLINK_NONE) == ESP_OK,
-              "set(NONE) returns ESP_OK");
-        CHECK(zhac_uplink_get() == ZHAC_UPLINK_NONE,
-              "get() reflects NONE after set");
-
-        CHECK(zhac_uplink_set(ZHAC_UPLINK_CUSTOM_MQTT) == ESP_OK,
-              "set(CUSTOM_MQTT) returns ESP_OK");
-        CHECK(zhac_uplink_get() == ZHAC_UPLINK_CUSTOM_MQTT,
-              "get() reflects CUSTOM_MQTT after set");
-
-        // Out-of-range stored byte (e.g. a downgrade after a future enum
-        // value shipped) — write directly through the stub's raw NVS API,
-        // bypassing zhac_uplink_set (which can only ever write a valid enum
-        // value) to simulate a value this build doesn't know about.
-        nvs_handle_t h;
-        (void)nvs_open("zap_v0", NVS_READWRITE, &h);
-        (void)nvs_set_u8(h, "uplink", 99);
-        (void)nvs_commit(h);
-        nvs_close(h);
-        CHECK(zhac_uplink_get() == ZHAC_UPLINK_CUSTOM_MQTT,
-              "out-of-range stored value falls back to CUSTOM_MQTT");
     }
 
     // ── G14: last_seen survives a restart and a reset ──────────────────────

@@ -10,8 +10,11 @@
 
 static bool is(const char* got, const char* want) { return got && std::strcmp(got, want) == 0; }
 
-// The firmware's overrides of the Alarm device and its name, as zhac-wired-core defines them (ws_bridge.cpp). The
-// level and the two switches keep their weak defaults here (weakDefaultsAreViewAndAlarmOff).
+// What the firmware defines (zhac-wired-core ws_bridge.cpp): the level and the two switches, all at their lowest here,
+// the Alarm device and its name.
+extern "C" remote_level_t remote_level_now(void) { return REMOTE_LEVEL_VIEW; }
+extern "C" bool remote_scripts_allowed(void) { return false; }
+extern "C" bool remote_alarm_allowed(void) { return false; }
 static constexpr uint64_t kAlarm = 0x025A484143414C00ULL;   // zhac-wired-core alarm.h kAlarmIeee
 static constexpr uint64_t kLamp  = 0x00124B0001020304ULL;
 static uint64_t g_alarm = kAlarm;                           // 0: a build with no Alarm device
@@ -53,12 +56,11 @@ static const Need kNeeds[] = {
     // view: the reads
     {"status.get", V}, {"alerts.get", V}, {"wifi.status", V}, {"wifi.scan", V}, {"zigbee.permit_join.status", V},
     {"device.list", V}, {"device.get", V}, {"device.groups.list", V}, {"rule.list", V}, {"rules.status", V},
-    {"uplink.get", V}, {"rainmaker.status", V}, {"device.rainmaker.list", V}, {"group.list", V}, {"group.get", V},
+    {"uplink.get", V}, {"group.list", V}, {"group.get", V},
     // devices: device and group control
     {"device.bind", D}, {"device.rename", D}, {"device.attr.set", D}, {"device.options.set", D},
     {"device.reinterview", D}, {"device.configure", D}, {"device.groups.add", D}, {"device.groups.remove", D},
     {"device.groups.refresh", D}, {"group.create", D}, {"group.update", D}, {"group.delete", D}, {"group.cmd", D},
-    {"rainmaker.assoc.set", D}, {"device.rainmaker.add", D}, {"device.rainmaker.remove", D},
     // full: rules, pairing, logs, script reads and deletes
     {"rule.create", F}, {"rule.delete", F}, {"rule.enable", F}, {"rule.update", F}, {"rule.run", F},
     {"rule.check", F}, {"script.part", F}, {"zigbee.permit_join", F}, {"logs.get", F},
@@ -155,8 +157,7 @@ static void localOnlyKeys() {
 // Every command that writes to a device it names by args.ieee, and to each member of a group it creates or updates.
 static const char* const kDeviceWrites[] = {
     "device.attr.set", "device.options.set", "device.rename", "device.bind", "device.reinterview", "device.configure",
-    "device.groups.add", "device.groups.remove", "device.groups.refresh", "device.rainmaker.add",
-    "device.rainmaker.remove", "group.create", "group.update",
+    "device.groups.add", "device.groups.remove", "device.groups.refresh", "group.create", "group.update",
 };
 
 static void alarmDisarmRefusedWhenOff() {
@@ -173,7 +174,7 @@ static void alarmArmAllowedWhenOff() {
     assert(remote_target_refusal("device.attr.set", kAlarm, "alarm_state", "armed_away", &p) == nullptr);
     assert(remote_target_refusal("device.attr.set", kAlarm, "night", "armed", &p) == nullptr);
     // Reading the device stays open.
-    for (const char* c : {"device.get", "device.groups.list", "device.list", "device.rainmaker.list"})
+    for (const char* c : {"device.get", "device.groups.list", "device.list"})
         assert(remote_target_refusal(c, kAlarm, nullptr, nullptr, &p) == nullptr);
 }
 
@@ -353,13 +354,8 @@ static void unrelatedRuleAllowed() {
         assert(remote_rule_refusal(c, disarm, &p) == nullptr);
 }
 
-static void weakDefaultsAreViewAndAlarmOff() {
-    assert(remote_level_now() == REMOTE_LEVEL_VIEW);
-    assert(!remote_alarm_allowed());
-    assert(!remote_scripts_allowed());
-    assert(remote_group_has(1, kAlarm));                   // no group lookup: every group may hold the Alarm
-    remote_alarm_changed("alarm_state", "disarmed", "");   // a no-op without the firmware
-    // So with nothing overridden the relay passes the reads only.
+// remote_cmd_allowed takes the level and the switches from the firmware: at view with both off, the reads only.
+static void allowedNowFollowsTheFirmware() {
     assert(remote_cmd_allowed("status.get"));
     assert(remote_cmd_allowed("device.list"));
     for (const char* c : {"device.attr.set", "group.cmd", "rule.create", "logs.get", "script.read", "script.write"})
@@ -386,11 +382,11 @@ static void ieeeArgReadAsTheDispatcher() {
 // hub.caps and the cloud logs go at every level. The script mirror's events that carry what only script.list shows
 // (size, fingerprint, mtime) or Lua's error text need full, as script.list does (R18); script.deleted has the name only.
 static void eventsByLevel() {
-    for (const char* e : {"device.added", "device.attribute_change", "rule.fired", "group.changed", "alert",
+    for (const char* e : {"device.added", "device.removed", "rule.added", "group.added", "alert",
                           "attr.changed", "attr.removed", "attr.bulk", "rule.updated", "rule.deleted", "group.updated",
                           "group.deleted", "script.deleted", "hub.caps", "log.batch", "log.tail"}) {
         for (remote_level_t l : {V, D, F}) assert(remote_event_allowed_at(e, l));
-        assert(remote_event_allowed(e));   // at the weak default level, view
+        assert(remote_event_allowed(e));   // at the firmware's level, view here
     }
     for (const char* e : {"script.added", "script.updated", "script.error"}) {
         assert(remote_event_allowed_at(e, F));
@@ -442,7 +438,7 @@ int main() {
     storedRuleWritesAlarmForTheAlert();
     ruleWritesAlarmAndAccountId();
     unrelatedRuleAllowed();
-    weakDefaultsAreViewAndAlarmOff();
+    allowedNowFollowsTheFirmware();
     ieeeArgReadAsTheDispatcher();
     eventsByLevel();
 

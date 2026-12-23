@@ -429,7 +429,7 @@ void zhac_adapter_register_node_refill(zhac_node_refill_fn_t fn);
 // buffers. Returns true when a def was found. On false the buffers
 // are left untouched so callers can emit empty strings.
 //
-// Used by the hap_json device encoder to surface "Miboxer / FUT089Z"
+// The device list uses it to show "Miboxer / FUT089Z"
 // in the web UI instead of "TS1002 / _TZ3000_xwh1e22x".
 //
 // `ieee` (the device these labels are for; 0 = none) lets the lookup carry the device's kept Basic

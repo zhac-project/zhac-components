@@ -16,9 +16,8 @@
 static const char* TAG = "dsl_parser";
 
 // Last parse-error message, populated at each failure site. Not thread-safe
-// but dsl_parse is invoked under simple_rules_add's mutex anyway. Consumed
-// by the HAP RULE_CREATE / RULE_UPDATE handlers to surface a specific reason
-// in the RULE_EXEC_RESULT err field — otherwise the UI gets the generic
+// but dsl_parse is invoked under simple_rules_add's mutex anyway. The
+// rule handlers send it to the UI, which otherwise gets the generic
 // "parse or store failed" placeholder.
 // 192: a firmware hook's refusal (up to 191 characters) is kept whole.
 static char s_last_error[192] = "";
@@ -30,7 +29,7 @@ static void dsl_set_err(const char* fmt, ...) {
 const char* dsl_last_error() { return s_last_error; }
 
 // Lets simple_rules surface a non-parse failure (cache full, oversize DSL)
-// through the SAME channel the HAP RULE_* handlers already read for parse
+// through the SAME channel the rule handlers already read for parse
 // errors, so the SPA/cloud sees a specific reason instead of the generic
 // "parse or store failed" placeholder. Shares s_last_error (set under the
 // simple_rules_add/update mutex, like dsl_parse itself).

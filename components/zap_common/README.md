@@ -165,7 +165,7 @@ static inline void sys_metrics_sample_cpu_pct(uint8_t& c0, uint8_t& c1);
 
 Per-call-site rolling sampler over FreeRTOS idle counters. Each translation
 unit that includes this header gets its own static baseline — never share
-windows between two cadences (P4 heartbeat vs S3 `/api/status`). Returns 0
+windows between two cadences (a heartbeat and `/api/status`). Returns 0
 on the first call and whenever `CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS`
 is off.
 

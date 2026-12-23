@@ -26,8 +26,6 @@ EventBus(ZCL_ATTR/MQTT/CTRL_BOOT/RULE_EVENT/RULE_TIMER_FIRE)
                                                                             (lua_engine optional)
 ```
 
-P4 only. The S3 forwards REST/WS rule CRUD to P4 over HAP.
-
 ### Dependencies (`CMakeLists.txt` REQUIRES)
 
 `zap_common` `event_bus` `rule_store` `cron_parser` `zigbee_mgr`
@@ -103,7 +101,7 @@ until a restart, and `rule_store` tries again once a minute.
 | Symbol | Notes |
 |---|---|
 | `ParseResult dsl_parse(const char* dsl, uint16_t rule_id, ParsedRule* out)` | Pure parser. Does not resolve friendly names. |
-| `const char* dsl_last_error()` | Human-readable error string for the most recent `dsl_parse` call. Used by HAP `RULE_*` handlers to propagate UI errors. |
+| `const char* dsl_last_error()` | Human-readable error string for the most recent `dsl_parse` call. The rule handlers send it to the UI. |
 | `void simple_rules_resolve_names(ParsedRule* rules, uint16_t count)` | Convert quoted device names → IEEE; sets `trigger.ieee` to 0 if unresolved. |
 | `bool simple_rules_match(const ParsedRule&, const Event&, char* out_val, size_t cap)` | Match predicate; `out_val` receives the stringified event value for substitution. |
 
@@ -112,7 +110,6 @@ until a restart, and `rule_store` tries again once a minute.
 | Symbol | Notes |
 |---|---|
 | `void simple_rules_set_script_hook(simple_rules_script_hook_t)` | Registered by `lua_engine_init` so `DO script.run "<name>"` enqueues a TaskLua run without an upstream link. |
-| `void simple_rules_set_error_cb(rules_error_cb_t)` | Called when a stored rule fails to reparse during reload (e.g. firmware upgrade changed grammar). |
 
 ## Important constants & sizes
 
@@ -202,7 +199,7 @@ rule_type(1) + name(24) + src[500] + crc32(4)`. See
 | Condition | Behaviour |
 |---|---|
 | DSL parse error in `add` / `update` | Returns false; error string available via `dsl_last_error()` |
-| Stored rule fails to reparse on reload | `rules_error_cb_t` fired (UI logs / clears the rule); slot stays in NVS |
+| Stored rule fails to reparse on reload | Skipped with a warning in the log; the slot stays in NVS |
 | Flash refuses the write (storage full) | `add` / `update` / `delete` / `enable` return false with a sentence for the user, see Rule CRUD |
 | `MAX_CACHED_RULES` (64 active) reached | `add` returns false; `dsl_last_error()` = "rule cache full (max 64 active rules)" |
 | Persisted rule count > 64 on reload | Excess persisted-but-not-evaluated; `reload_locked` logs `ESP_LOGW` with skipped count |

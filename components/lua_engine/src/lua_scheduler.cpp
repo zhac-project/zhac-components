@@ -491,18 +491,6 @@ extern "C" bool lua_scheduler_sleep(int coroutine_ref, uint32_t delay_ms) {
     return true;
 }
 
-// Exposed to anyone wanting to push a resume from outside TaskLua.
-// Safe from ISR or normal task.
-extern "C" bool lua_scheduler_push_resume(int coroutine_ref) {
-    LuaMsg m = {};
-    m.kind                 = MSG_RESUME;
-    m.resume.coroutine_ref = coroutine_ref;
-    m.gen                  = s_gen.load(std::memory_order_relaxed);
-    bool ok = resume_q_send(&m);
-    if (!ok) _METRIC_COUNTER_INC(METRIC_LUA_QUEUE_DROPS_TOTAL, 1);
-    return ok;
-}
-
 // Public one-arg entry for clients that don't need trigger context
 // (e.g. the UI Run button). Declared in `lua_engine_scripts.h`.
 extern "C" bool lua_engine_run_script(const char* name) {
@@ -575,12 +563,9 @@ extern "C" bool lua_scheduler_push_load_all(void) {
 // Registry-ref ownership map — keep in sync with zhac_lua_module.cpp:
 //
 //   spawn ref   taken by spawn_coroutine() (dispatch_event /
-//               run_named_script / load_one_script /
-//               lua_scheduler_spawn (currently unused)) to anchor the
-//               fresh thread while it runs. Settled by
-//               resume_and_settle() on every outcome of the resume it
-//               drives (for lua_scheduler_spawn the ref rides a
-//               MSG_RESUME and is settled by resume_coroutine).
+//               run_named_script / load_one_script) to anchor the fresh
+//               thread while it runs. Settled by resume_and_settle()
+//               on every outcome of the resume it drives.
 //   sleep ref   zhac.sleep takes a FRESH ref to the running thread on
 //               every call, parks it in a TimerSlot, then yields. From
 //               that point it is the single owner of the suspended
@@ -972,7 +957,7 @@ static bool load_one_script(lua_State* L, const char* name) {
         return false;
     }
     // First resume runs inline — we ARE TaskLua here, so detouring
-    // through lua_scheduler_spawn's push-MSG_RESUME-to-self would burn
+    // through a MSG_RESUME to ourselves would burn
     // up to LUA_SCRIPT_MAX queue slots while this handler holds the
     // task (deterministic overflow at the Kconfig-minimum depth of 8)
     // and would let an already-queued event dispatch BEFORE the
@@ -1168,28 +1153,6 @@ static void task_lua(void* arg) {
 
         s_panic_armed = false;
     }
-}
-
-// Spawn a coroutine from a Lua function on top of L's stack. Consumes
-// the function value. Returns the registry ref, or LUA_NOREF on OOM.
-// NOTE: no in-tree callers since MSG_LOAD_ALL (load_all now spawns
-// inline on TaskLua); kept for off-TaskLua use (mono-core port may
-// need it) — removal candidate.
-extern "C" int lua_scheduler_spawn(lua_State* L) {
-    if (!lua_isfunction(L, -1)) return LUA_NOREF;
-    if (lua_scheduler_at_capacity()) {
-        ESP_LOGW(TAG, "lua: coroutine cap %d reached — refusing spawn",
-                 CONFIG_LUA_ENGINE_MAX_COROUTINES);
-        return LUA_NOREF;
-    }
-
-    int ref = LUA_NOREF;
-    if (!spawn_coroutine(L, &ref)) return LUA_NOREF;   // consumes fn
-
-    // The ref rides the MSG_RESUME; resume_coroutine settles it on
-    // every outcome (resume_and_settle).
-    lua_scheduler_push_resume(ref);
-    return ref;
 }
 
 extern "C" bool lua_engine_scheduler_start(lua_State* L) {
