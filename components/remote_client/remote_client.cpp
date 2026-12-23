@@ -124,6 +124,7 @@ struct RxItem {
     char*  json;
     size_t len;
 };
+static constexpr int kRxDepth = 32;   // a client opening its device list sends up to 30 commands at once
 
 // ── Hot path: publish_event ──────────────────────────────────────────────
 
@@ -277,8 +278,12 @@ static void ws_event_handler(void* /*arg*/, esp_event_base_t /*base*/,
                          d->payload_len, d->fin);
             if (!s.frame) break;
             RxItem item{ s.frame, s.len };
+            static bool warned = false;   // one line each time the queue fills up, not one per frame
+            if (uxQueueMessagesWaiting(s_rx_queue) == 0) warned = false;
             if (xQueueSend(s_rx_queue, &item, 0) != pdTRUE) {
                 heap_caps_free(s.frame);
+                if (!warned) ESP_LOGW(TAG, "rx: %d commands wait already, dropping new ones", kRxDepth);
+                warned = true;
             }
             // Wake the remote task to drain + dispatch RX now, instead of waiting out the 1 s
             // xEventGroupWaitBits timeout — that delay is why cloud commands/reconcile felt
@@ -766,7 +771,7 @@ static void remote_objects_init_once(void) {
     s_tx_queue   = xQueueCreate(CONFIG_ZHAC_REMOTE_TX_QUEUE_DEPTH, sizeof(TxItem));
     // As deep as the shared queue was: during an outage it held only alerts (nothing else waits offline).
     s_alert_queue = xQueueCreate(CONFIG_ZHAC_REMOTE_TX_QUEUE_DEPTH, sizeof(TxItem));
-    s_rx_queue   = xQueueCreate(4, sizeof(RxItem));
+    s_rx_queue   = xQueueCreate(kRxDepth, sizeof(RxItem));
     s_remote_evt = xEventGroupCreate();
 
     // Register the ws_server reply hook so dispatch_envelope replies

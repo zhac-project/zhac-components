@@ -386,11 +386,13 @@ int main() {
     CHECK(sndtimeo_s(y[0]) == 3 && g_closes.empty(), "ensure_fd adopts a socket with the capped send timeout, and closes nothing");
     add_client(x1[0]);
     add_client(x2[0]);
-    CHECK(ws_server_client_count() == 3, "table full");
+    for (int fd : {9101, 9102, 9103}) add_client(fd);
+    CHECK(ws_server_client_count() == 6 && g_closes.empty(), "table full");
     data_frame(z[0]);
     CHECK(g_closes.size() == 1 && g_closes[0].fd == z[0], "ensure_fd closes a socket it cannot adopt (table full)");
     g_close_fn(nullptr, x1[0]);
     g_close_fn(nullptr, x2[0]);
+    for (int fd : {9101, 9102, 9103}) g_close_fn(nullptr, fd);
     g_closes.clear();
 
     // Sign-in on. sv[0] registered while it was off, so it stays signed in; everything new starts signed out.

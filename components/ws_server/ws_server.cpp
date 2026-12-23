@@ -52,7 +52,7 @@ static void tx_task(void*);  // one frame write at a time (broadcast or reply); 
 static WsRxCallback      s_rx_cb  = nullptr;
 static char              s_api_token[33] = {};
 
-#define MAX_WS_CLIENTS 3
+#define MAX_WS_CLIENTS 6   // of the 9 sockets httpd has: three stay for page loads and REST
 static int     s_fds[MAX_WS_CLIENTS];
 static bool    s_fd_authed[MAX_WS_CLIENTS] = {};   // F18: per-fd WS auth state
 static int64_t s_fd_since[MAX_WS_CLIENTS]  = {};   // when it joined (HS-04 sign-in deadline)
@@ -60,7 +60,7 @@ static int     s_fd_count = 0;
 
 // Review 2026-10-24 HS-04: while a token is set, a socket that has not signed
 // in within this long is closed, and a full table makes room by closing the
-// oldest such socket rather than refusing the new one -- three idle unsigned
+// oldest such socket rather than refusing the new one -- a few idle unsigned
 // sockets (any page on the LAN can open them) used to lock the hub page out.
 static constexpr int64_t kSignInDeadlineUs = 5 * 1000 * 1000;
 
@@ -572,8 +572,8 @@ void ws_server_init() {
 
     httpd_config_t cfg      = HTTPD_DEFAULT_CONFIG();
     cfg.server_port         = 80;
-    // Cap is CONFIG_LWIP_MAX_SOCKETS (10). httpd keeps one listen socket
-    // aside, so we can safely request up to 9. Use the whole pool — the
+    // Of CONFIG_LWIP_MAX_SOCKETS (16) httpd takes 3 more for itself, and
+    // MQTT, the remote link and outgoing requests share the other 4. The
     // SPA's editor chunk drags in several lazy imports; parallel fetches
     // from mobile browsers (up to 6) plus the persistent /ws connection
     // easily outruns a smaller pool.
@@ -890,9 +890,8 @@ static void broadcast_now(const char* json, size_t len) {
     // The failure-driven cleanup further down only fires when a send actually
     // errors, and a half-open TCP socket keeps ACCEPTING writes long after the
     // peer is gone — so an abruptly-killed client could hold a slot
-    // indefinitely. With MAX_WS_CLIENTS at 3 that is two dead browsers away
-    // from refusing every new connection. httpd_ws_get_fd_info() is the
-    // authoritative answer and costs a table lookup.
+    // indefinitely, and enough of them would refuse every new connection.
+    // httpd_ws_get_fd_info() is the authoritative answer and costs a table lookup.
     //
     // Deliberately outside the mutex: this file's rule is never to call httpd
     // while holding it, and remove_fd() takes it itself.
