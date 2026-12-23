@@ -195,7 +195,7 @@ bool simple_rules_match(const ParsedRule& rule, const Event& ev,
 ParseResult dsl_parse(const char* dsl, uint16_t rule_id, ParsedRule* out);
 
 // The rest of what a save refuses: a schedule the cron task cannot read, a timer outside 1-8 or a time that
-// is not digits, text after ENDON, words behind an action's last argument. dsl_parse takes all of them, so
+// is not digits, text after ENDON, a name or value left out, words behind a value or an action's last argument. dsl_parse takes all of them, so
 // that a rule an older build stored still loads at boot. Call it right after dsl_parse returned OK for the
 // same text. False: the reason is in dsl_last_error().
 bool dsl_check_new(const char* dsl, const ParsedRule& r);

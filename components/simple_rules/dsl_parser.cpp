@@ -45,6 +45,12 @@ static const char* skip_ws(const char* p) {
     return p;
 }
 
+// Cuts the blanks at the end of `s`.
+static void rtrim(char* s) {
+    size_t n = strlen(s);
+    while (n > 0 && isspace((unsigned char)s[n - 1])) s[--n] = '\0';
+}
+
 // Copy token (up to delim or end), null-terminate. Returns pointer after token.
 static const char* copy_token(const char* p, char delim, char* out, size_t max) {
     size_t i = 0;
@@ -55,7 +61,7 @@ static const char* copy_token(const char* p, char delim, char* out, size_t max) 
     return p;
 }
 
-// The first word dsl_parse found behind an action's last argument and did not use ("" = none). Read by
+// The first word dsl_parse found behind a trigger's value or an action's last argument and did not use ("" = none). Read by
 // dsl_check_new right after the parse, under the same mutex as s_last_error.
 static char s_extra[24];
 static void note_extra(const char* rest) {
@@ -105,22 +111,24 @@ static ParseResult parse_trigger(const char* s, RuleTrigger* t) {
     // Event#<name>
     if (strncmp(s, "Event#", 6) == 0) {
         t->type = TriggerType::EVENT;
-        if (strlen(s + 6) >= sizeof(t->key)) {
+        s = skip_ws(s + 6);
+        if (strlen(s) >= sizeof(t->key)) {
             dsl_set_err("event name too long (max %u)", (unsigned)(sizeof(t->key) - 1));
             return ParseResult::ERR_BAD_TRIGGER;
         }
-        strncpy(t->key, s + 6, sizeof(t->key) - 1);
+        strncpy(t->key, s, sizeof(t->key) - 1);
         t->key[sizeof(t->key) - 1] = '\0';
         return ParseResult::OK;
     }
     // Rules#Timer=<n>
     if (strncmp(s, "Rules#Timer=", 12) == 0) {
         t->type = TriggerType::TIMER;
-        if (strlen(s + 12) >= sizeof(t->key)) {
+        s = skip_ws(s + 12);
+        if (strlen(s) >= sizeof(t->key)) {
             dsl_set_err("timer ref too long (max %u)", (unsigned)(sizeof(t->key) - 1));
             return ParseResult::ERR_BAD_TRIGGER;
         }
-        strncpy(t->key, s + 12, sizeof(t->key) - 1);
+        strncpy(t->key, s, sizeof(t->key) - 1);
         t->key[sizeof(t->key) - 1] = '\0';
         return ParseResult::OK;
     }
@@ -128,11 +136,12 @@ static ParseResult parse_trigger(const char* s, RuleTrigger* t) {
     // Mqtt#<topic>
     if (strncmp(s, "Mqtt#", 5) == 0) {
         t->type = TriggerType::MQTT_TOPIC;
-        if (strlen(s + 5) >= sizeof(t->key)) {
+        s = skip_ws(s + 5);
+        if (strlen(s) >= sizeof(t->key)) {
             dsl_set_err("mqtt topic too long (max %u)", (unsigned)(sizeof(t->key) - 1));
             return ParseResult::ERR_BAD_TRIGGER;
         }
-        strncpy(t->key, s + 5, sizeof(t->key) - 1);
+        strncpy(t->key, s, sizeof(t->key) - 1);
         t->key[sizeof(t->key) - 1] = '\0';
         return ParseResult::OK;
     }
@@ -147,7 +156,7 @@ static ParseResult parse_trigger(const char* s, RuleTrigger* t) {
     // unanswered, a battery one silent for 48 h (research 2026-11-18 B7; owner 2026-11-27). The ref reads as
     // below; there is no #<key>.
     const bool offline = strncmp(s, "Offline#", 8) == 0;
-    if (offline) s += 8;
+    if (offline) s = skip_ws(s + 8);
     const char* hash = strchr(s, '#');
     if (offline && hash) {
         dsl_set_err("Offline# takes a device only, no #attribute");
@@ -195,7 +204,7 @@ static ParseResult parse_trigger(const char* s, RuleTrigger* t) {
         t->op = CondOp::ANY;
         return ParseResult::OK;
     }
-    const char* rest = hash + 1;
+    const char* rest = skip_ws(hash + 1);
     // Find operator position
     const char* op_pos = rest;
     while (*op_pos && *op_pos != '=' && *op_pos != '!' &&
@@ -203,6 +212,7 @@ static ParseResult parse_trigger(const char* s, RuleTrigger* t) {
 
     // Copy attr key (between # and operator) into the trigger's string slot.
     size_t klen = (size_t)(op_pos - rest);
+    while (klen > 0 && (rest[klen - 1] == ' ' || rest[klen - 1] == '\t')) klen--;
     if (klen == 0 || klen >= ATTR_KEY_MAX) {
         dsl_set_err("attr key empty or too long (max %u)", (unsigned)(ATTR_KEY_MAX - 1));
         return ParseResult::ERR_BAD_TRIGGER;
@@ -236,6 +246,7 @@ static ParseResult parse_trigger(const char* s, RuleTrigger* t) {
             t->str_val[slen] = '\0';
             t->match_val_type = VAL_STR;
             t->int_val = 0;
+            note_extra(end + 1);
         } else {
             // P2-T18 def 5 (FINDINGS §7): a raw strtod→int32_t cast is UB for
             // out-of-range literals (e.g. `#temp>1e20` from a REST/cloud rule).
@@ -278,6 +289,7 @@ static ParseResult parse_trigger(const char* s, RuleTrigger* t) {
             t->lit_x100 = x100;
             t->match_val_type = VAL_INT;
             t->str_val[0] = '\0';
+            note_extra(endp);
         }
     } else {
         t->op = CondOp::ANY;
@@ -692,6 +704,7 @@ ParseResult dsl_parse(const char* dsl, uint16_t rule_id, ParsedRule* out) {
     size_t tlen = (size_t)(do_pos - p);
     if (tlen >= sizeof(trigger_str)) return ParseResult::ERR_BAD_TRIGGER;
     memcpy(trigger_str, p, tlen);
+    rtrim(trigger_str);   // columns lined up before DO: the spaces are not part of the name
     ParseResult res = parse_trigger(trigger_str, &out->trigger);
     if (res != ParseResult::OK) return res;
 
@@ -713,6 +726,7 @@ ParseResult dsl_parse(const char* dsl, uint16_t rule_id, ParsedRule* out) {
         return ParseResult::ERR_ACTION_TOO_LONG;
     }
     memcpy(actions_str, action_start, alen);
+    for (size_t i = 0; i < alen; i++) if (isspace((unsigned char)actions_str[i])) actions_str[i] = ' ';   // tab, line break
 
     char* tok = actions_str;
     while (tok && out->action_count < 4) {
@@ -756,18 +770,26 @@ bool dsl_check_new(const char* dsl, const ParsedRule& r) {
         }
     }
     if (r.trigger.type == TriggerType::TIMER) {
-        char idx[sizeof(r.trigger.key)];
-        copy_token(r.trigger.key, '\0', idx, sizeof(idx));   // "1   " is 1: the spaces before DO
-        if (!is_timer_index(idx)) {
+        if (!is_timer_index(r.trigger.key)) {
             dsl_set_err("Rules#Timer: the timer must be 1-8");
             return false;
         }
     }
+    if ((r.trigger.type == TriggerType::EVENT || r.trigger.type == TriggerType::MQTT_TOPIC) && !r.trigger.key[0]) {
+        dsl_set_err("%s: name missing", r.trigger.type == TriggerType::EVENT ? "Event#" : "Mqtt#");
+        return false;
+    }
     for (uint8_t i = 0; i < r.action_count; i++) {
         const RuleAction& a = r.actions[i];
-        if (a.type != ActionType::TIMER) continue;
-        if (!is_timer_index(a.arg0)) { dsl_set_err("timer: the timer must be 1-8"); return false; }
-        if (!is_millis(a.arg1)) { dsl_set_err("timer: the time must be in milliseconds, digits only"); return false; }
+        const char* why = nullptr;
+        if (a.type == ActionType::TIMER) {
+            if (!is_timer_index(a.arg0)) why = "timer: the timer must be 1-8";
+            else if (!is_millis(a.arg1)) why = "timer: the time must be in milliseconds, digits only";
+        }
+        else if (a.type == ActionType::ZIGBEE_SET && !a.arg2[0]) why = "zigbee.set: value missing";
+        else if (a.type == ActionType::PUBLISH && !a.arg0[0])    why = "publish: topic missing";
+        else if (a.type == ActionType::EVENT && !a.arg0[0])      why = "event: name missing";
+        if (why) { dsl_set_err("%s", why); return false; }
     }
     if (s_extra[0]) {
         dsl_set_err("unexpected '%s': names and values here are one word, without spaces", s_extra);

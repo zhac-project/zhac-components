@@ -87,6 +87,16 @@ int main() {
         {"ON Event#go DO script.run \"hall\" light ENDON",              "'light'"},
         {"ON Event#go DO gpio.set relay on now ENDON",                  "'now'"},
         {"ON Event#go DO log x ; event two words ; log y ENDON",        "'words'"},
+        {"ON Event# DO log x ENDON",                                    "name missing"},
+        {"ON Event#   DO log x ENDON",                                  "name missing"},
+        {"ON Mqtt# DO log x ENDON",                                     "name missing"},
+        {"ON Event#go DO event  ENDON",                                 "event: name missing"},
+        {"ON Event#go DO zigbee.set lamp state ENDON",                  "value missing"},
+        {"ON Event#go DO zigbee.set lamp ENDON",                        "value missing"},
+        {"ON Event#go DO publish  ENDON",                               "topic missing"},
+        {"ON door#contact=1x DO log x ENDON",                           "'x'"},
+        {"ON room#temperature>25 C DO log x ENDON",                     "'C'"},
+        {"ON lamp#state=\"ON\" now DO log x ENDON",                     "'now'"},
         // A long word is cut between characters: 23 bytes would end inside the twelfth two-byte letter.
         {"ON Event#go DO event a \u0434\u0434\u0434\u0434\u0434\u0434\u0434\u0434\u0434\u0434\u0434\u0434\u0434 ENDON",
          "'\u0434\u0434\u0434\u0434\u0434\u0434\u0434\u0434\u0434\u0434\u0434'"},
@@ -110,11 +120,43 @@ int main() {
         "ON Event#go DO zigbee.set lamp color rgb( 1 , 2 , 3 ) ; event a  ; publish t/x %value% / 4 ENDON",
         "ON Event#go DO script.run \"hall\"  ; zigbee.toggle lamp state  ENDON",
         "ON Living room door#contact=1 DO zigbee.set lamp state 1  \n ENDON",
+        "ON Event#go DO timer 1 5000\nENDON",
+        "ON Event#go DO timer 1 5000\tENDON",
+        "ON Rules#Timer= 1 DO log x ENDON",
+        "ON Event#go DO publish home/alert ENDON",   // an empty payload clears a retained topic
+        "ON room#temperature > 25.5 DO log x ENDON",
+        "ON lamp#state = \"ON\"  DO log x ENDON",
     };
     for (const char* dsl : taken) {
         const bool ok = simple_rules_check(dsl, err, sizeof err);
         if (!ok) printf("  '%s' said '%s'\n", dsl, err);
         CHECK(ok, dsl);
+    }
+    // Spaces around a name are not part of it: such a rule used to be saved and never fire.
+    struct { const char* dsl; TriggerType type; const char* name; CondOp op; int32_t val; } const spaced[] = {
+        {"ON motion#occupancy        DO log x ENDON",    TriggerType::DEVICE_ATTR,    "occupancy",   CondOp::ANY, 0},
+        {"ON door#contact = 1 DO log x ENDON",           TriggerType::DEVICE_ATTR,    "contact",     CondOp::EQ,  1},
+        {"ON room# temperature > 25 DO log x ENDON",     TriggerType::DEVICE_ATTR,    "temperature", CondOp::GT,  25},
+        {"ON Event# presence     DO log x ENDON",        TriggerType::EVENT,          "presence",    CondOp::ANY, 0},
+        {"ON Mqtt#a/b \t DO log x ENDON",                TriggerType::MQTT_TOPIC,     "a/b",         CondOp::ANY, 0},
+        {"ON Rules#Timer=1    DO log x ENDON",           TriggerType::TIMER,          "1",           CondOp::ANY, 0},
+        {"ON Time#Cron=0 0 7 * * *   DO log x ENDON",    TriggerType::TIME_CRON,      "0 0 7 * * *", CondOp::ANY, 0},
+    };
+    for (const auto& c : spaced) {
+        ParsedRule pr{};
+        const bool ok = dsl_parse(c.dsl, 1, &pr) == ParseResult::OK;
+        const RuleTrigger& t = pr.trigger;
+        const char* name = c.type == TriggerType::DEVICE_ATTR ? t.attr_key : t.key;
+        CHECK(ok && t.type == c.type && std::strcmp(name, c.name) == 0 && t.op == c.op && t.int_val == c.val, c.dsl);
+    }
+    {   // a line break or a tab between words is a space too
+        ParsedRule pr{};
+        CHECK(dsl_parse("ON Event#go DO event done\nENDON", 1, &pr) == ParseResult::OK && std::strcmp(pr.actions[0].arg0, "done") == 0,
+              "a line break is not part of an event's name");
+        CHECK(dsl_parse("ON Event#go DO zigbee.set\tlamp\tstate\t1 ;\n log a b\nENDON", 1, &pr) == ParseResult::OK &&
+                  std::strcmp(pr.actions[0].arg0, "lamp") == 0 && std::strcmp(pr.actions[0].arg1, "state") == 0 &&
+                  std::strcmp(pr.actions[0].arg2, "1") == 0 && std::strcmp(pr.actions[1].arg0, "a b") == 0,
+              "tabs and line breaks between words");
     }
     // The parser alone, as at boot, still takes a rule an older build stored.
     ParsedRule old{};
