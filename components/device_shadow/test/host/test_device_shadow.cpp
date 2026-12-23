@@ -16,6 +16,7 @@
 //   • device_shadow_process: pipeline pass-through upsert (INT/BOOL/STR), the
 //     filtered-key drop, _last_seen injection, occupancy-timer arm, and the
 //     debounce buffer→flush-on-disable path
+//   • throttle: first report at once, the rest held and sent together
 //   • the pure pipeline helpers (filter / throttle / debounce-bypass / merge /
 //     flush) driven directly with explicit timestamps
 //   • persistence: set_config writes a CRC-headed 'c' blob synchronously;
@@ -715,6 +716,115 @@ int main() {
         device_shadow_set_debounce_ms(R, 0);       // flushes pending under old window
         CHECK(device_shadow_get_attr(R, "brightness", &o) && o.int_val == 128,
               "disabling debounce flushes the buffered attr into the cache");
+    }
+
+    // ── G7b: throttle: one update per window, nothing lost ─────────────────
+    // _TZE200_mja3fuja sends one key per frame, ~40 ms apart: dropping every frame inside the window kept 2 % of co2.
+    {
+        printf("\nG7b throttle\n");
+        const uint64_t R = 0x07B7ULL;
+        make_known(R);
+        std::vector<std::string> sent;   // "key=value" of each published attribute
+        EventSubHandle hs = event_bus_subscribe(EventType::ZCL_ATTR, [](const Event&){}, [&](const Event& ev) {
+            const ZclAttrEvent& z = *reinterpret_cast<const ZclAttrEvent*>(ev.data);
+            if (z.ieee == R) sent.push_back(std::string(z.key) + "=" + std::to_string(z.int_val));
+            return false;
+        });
+        ZapDevice dev{};
+        dev.ieee_addr = R;
+        auto report = [&](TickType_t at, const char* key, int32_t v) {
+            g_stub_ticks = at;
+            ZclAttribute a{};
+            zcl_attr_set_int(&a, key, v);
+            device_shadow_process(&dev, &a, 1);
+        };
+        auto value = [&](const char* key) {
+            ShadowAttr o{};
+            return device_shadow_get_attr(R, key, &o) ? o.int_val : -1;
+        };
+        // The window's timer fires; its message goes by the sweep (the queue is a stub).
+        auto window_ends = [&](TickType_t at) {
+            g_stub_ticks = at;
+            g_stub_queue_send_fails = true;
+            if (g_stub_last_timer_cb) g_stub_last_timer_cb(nullptr);
+            g_stub_queue_send_fails = false;
+            run_one_sweep();
+        };
+
+        g_stub_last_timer_cb = nullptr;
+        device_shadow_set_throttle_ms(R, 500);
+        report(10000, "co2", 400);
+        CHECK(value("co2") == 400 && sent.size() == 1, "the first report passes at once");
+        const int arms = g_stub_change_period_calls;
+        report(10040, "voc", 7);
+        report(10080, "formaldehyd", 2);
+        report(10120, "co2", 410);
+        report(10160, "co2", 420);
+        CHECK(sent.size() == 1 && value("voc") == -1, "the rest of the window is held");
+        CHECK(g_stub_change_period_calls == arms + 1 && g_stub_last_period >= 460 && g_stub_last_period <= 462,
+              "  until 500 ms after the first (one timer, not restarted by each report)");
+        window_ends(10500);
+        CHECK(value("voc") == 7 && value("formaldehyd") == 2 && value("co2") == 420, "then every key has its last value");
+        CHECK(sent == (std::vector<std::string>{"co2=400", "voc=7", "formaldehyd=2", "co2=420"}), "  published once each");
+        report(10540, "co2", 430);
+        CHECK(value("co2") == 420 && g_stub_last_period >= 460 && g_stub_last_period <= 462,
+              "the next window counts from that update");
+        window_ends(11000);
+        report(11600, "co2", 440);
+        CHECK(value("co2") == 440, "after a quiet window a report passes at once");
+
+        // A value the hub sets itself is newer than the one held back.
+        report(11650, "setpoint", 20);
+        report(11660, "voc", 9);
+        device_shadow_update_optimistic(R, "setpoint", VAL_INT, 22);
+        window_ends(12100);
+        CHECK(value("setpoint") == 22 && value("voc") == 9, "a held report does not undo a later command");
+
+        report(12105, "voc", 11);
+        device_shadow_remove_attr(R, "voc");
+        window_ends(12106);
+        CHECK(value("voc") == -1, "nor bring back a key the hub dropped");
+
+        // More keys than the buffer holds: they go out early.
+        for (int i = 0; i < 40; i++) report(12110 + i, ("k" + std::to_string(i)).c_str(), i);
+        window_ends(13000);
+        bool all = true;
+        for (int i = 0; i < 40; i++) all = all && value(("k" + std::to_string(i)).c_str()) == i;
+        CHECK(all, "40 keys in one window: none lost");
+
+        report(13010, "co2", 450);
+        device_shadow_set_throttle_ms(R, 0);
+        CHECK(value("co2") == 450, "switched off: what was held goes out");
+        report(13020, "co2", 460);
+        CHECK(value("co2") == 460, "  and reports pass again");
+
+        device_shadow_set_throttle_ms(R, 500);
+        report(14000, "co2", 470);
+        g_stub_change_period_fails = true;   // the window's timer does not start
+        report(14010, "co2", 480);
+        g_stub_change_period_fails = false;
+        run_one_sweep();
+        CHECK(value("co2") == 480, "no timer: the sweep sends it");
+
+        device_shadow_set_throttle_ms(R, 500);
+        g_stub_spiram_fail = true;
+        report(15000, "co2", 490);
+        report(15010, "co2", 500);
+        g_stub_spiram_fail = false;
+        CHECK(value("co2") == 500, "no memory to hold reports: they pass");
+
+        // A new debounce time counts from the next report: the timer of the old one is not used again.
+        device_shadow_set_throttle_ms(R, 0);
+        device_shadow_set_debounce_ms(R, 500);
+        report(16000, "co2", 510);
+        device_shadow_set_debounce_ms(R, 2000);
+        g_stub_last_timer_cb = nullptr;
+        report(16010, "co2", 520);
+        CHECK(g_stub_last_timer_cb != nullptr, "debounce 500 -> 2000: a timer of the new length");
+
+        event_bus_unsubscribe(hs);
+        device_shadow_remove(R);
+        g_stub_ticks = 0;
     }
 
     // ── G8: process occupancy-timer arm/disarm (fire not host-testable) ────

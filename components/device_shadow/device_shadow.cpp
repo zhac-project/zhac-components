@@ -1002,9 +1002,21 @@ static void drop_cut_key(DeviceShadowEntry* e, const char* full) {
     }
 }
 
+// A value written to the cache now (a command's, "no motion" by the hub's timer) is newer than the one a throttle
+// window holds for the key: the held one must not undo it when the window ends. Caller holds s_mutex.
+static void drop_held(DeviceShadowEntry* e, const char* key) {
+    PendingState* ps = e->config.debounce_ms == 0 ? e->pending : nullptr;
+    for (uint8_t j = 0; ps && j < ps->pending_count; j++) {
+        if (strncmp(ps->pending[j].key, key, ATTR_KEY_MAX) != 0) continue;
+        ps->pending[j] = ps->pending[--ps->pending_count];
+        return;   // one slot per key
+    }
+}
+
 static void upsert_cache(DeviceShadowEntry* e, const ZclAttribute* attrs, uint8_t count) {
     uint32_t now_s = (uint32_t)(xTaskGetTickCount() / configTICK_RATE_HZ);
     for (uint8_t i = 0; i < count; i++) {
+        drop_held(e, attrs[i].key);
         if (zcl_attr_key_is_secret(attrs[i].key)) continue;   // staged and published, never kept (ZR-06)
         bool found = false;
         for (uint16_t j = 0; j < e->attr_count; j++) {
@@ -1059,6 +1071,8 @@ static void upsert_cache(DeviceShadowEntry* e, const ZclAttribute* attrs, uint8_
 }
 
 // ── Apply pipeline and stage surviving attrs ──────────────────────────────
+
+static void flush_pending_entry_locked(DeviceShadowEntry* e);
 
 static void apply_pipeline_and_stage(DeviceShadowEntry* e,
                                       const ZclAttribute* attrs, uint8_t count)
@@ -1133,9 +1147,9 @@ static void apply_pipeline_and_stage(DeviceShadowEntry* e,
 
     uint32_t now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
 
-    // The debounce buffer is allocated when the first report meets it (PSRAM,
-    // ~4.9 KB): most devices never debounce. Out of memory: no debounce.
-    if (e->config.debounce_ms > 0 && !e->pending)
+    // The buffer of held reports is allocated when the first one meets it (PSRAM, ~4.9 KB): most devices use neither
+    // debounce nor throttle. Out of memory: reports pass at once.
+    if ((e->config.debounce_ms > 0 || e->config.throttle_ms > 0) && !e->pending)
         e->pending = static_cast<PendingState*>(
             heap_caps_calloc(1, sizeof(PendingState), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
 
@@ -1179,12 +1193,22 @@ static void apply_pipeline_and_stage(DeviceShadowEntry* e,
             stage_attrs(e, bypass, bypass_count);
         }
 
-    } else if (e->config.throttle_ms > 0) {
-        if (!shadow_pipeline_throttle_pass(&e->config, &e->throttle_last_ms, now_ms))
-            return;
-        upsert_cache(e, filtered, n);
-        stage_attrs(e, filtered, n);
-        mark_attrs_dirty(e);
+    } else if (e->config.throttle_ms > 0 && e->pending &&
+               (e->pending->pending_count > 0 ||
+                !shadow_pipeline_throttle_pass(&e->config, &e->throttle_last_ms, now_ms))) {
+        // Inside the window: held, the last value of each key, until it ends, then sent together. Dropping them lost
+        // most keys of a sensor that sends one key per frame, 40 ms apart (_TZE200_mja3fuja: 2 % of co2 got through).
+        if (e->pending->pending_count + n > SHADOW_BATCH_MAX) flush_pending_entry_locked(e);   // full: early, not lost
+        if (e->pending->pending_count == 0) {
+            const uint32_t left_ms = e->config.throttle_ms - (now_ms - e->throttle_last_ms);
+            const TickType_t left  = pdMS_TO_TICKS(left_ms) + 1;   // a period of 0 asserts
+            if (!e->debounce_timer)
+                e->debounce_timer = xTimerCreate("dbounce", left, pdFALSE, static_cast<void*>(e), debounce_timer_cb);
+            // Nothing starts the timer again for this window, so without it the next sweep sends what is held.
+            if (!e->debounce_timer || xTimerChangePeriod(e->debounce_timer, left, 0) != pdPASS)
+                e->debounce_pending_flush = true;
+        }
+        shadow_pipeline_merge_pending(&e->config, e->pending, filtered, n);
     } else {
         upsert_cache(e, filtered, n);
         stage_attrs(e, filtered, n);
@@ -1201,8 +1225,22 @@ static void flush_pending_entry_locked(DeviceShadowEntry* e) {
         upsert_cache(e, out, n);
         stage_attrs(e, out, n);
         mark_attrs_dirty(e);
+        e->throttle_last_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);   // the next window counts from here
     }
     e->debounce_pending_flush = false;
+}
+
+// Before a change of debounce or throttle: what the old window holds goes out now (the caller publishes it), and its
+// timer and buffer go, so the next report starts one of the new length. Caller holds s_emit_mutex and s_mutex.
+static void close_window_locked(DeviceShadowEntry* e) {
+    flush_pending_entry_locked(e);
+    if (e->debounce_timer) {
+        xTimerDelete(e->debounce_timer, 0);
+        e->debounce_timer = nullptr;
+    }
+    heap_caps_free(e->pending);
+    e->pending          = nullptr;
+    e->throttle_last_ms = 0;
 }
 
 // ── task_shadow: debounce/occupancy housekeeping + deferred persistence ───
@@ -1804,7 +1842,7 @@ bool device_shadow_set_config(uint64_t ieee, const DeviceConfig* cfg) {
         return false;
     }
 
-    flush_pending_entry_locked(e);
+    close_window_locked(e);
     // Pre-fix this force-persisted flushed attrs synchronously (under the
     // lock). Same intent, leaf-lock safe: the force flag makes the next
     // sweep (≤ SWEEP_PERIOD_MS) write regardless of NVS_MIN_INTERVAL_S.
@@ -1815,10 +1853,6 @@ bool device_shadow_set_config(uint64_t ieee, const DeviceConfig* cfg) {
                                     // DEVICE_CONFIG_FILTER_MAX (REST/SPA bug,
                                     // fuzzing) — clamp before it reaches the
                                     // pipeline arrays or gets persisted.
-    if (!e->config.debounce_ms) {   // flushed above: the buffer is empty
-        heap_caps_free(e->pending);
-        e->pending = nullptr;
-    }
     persist_config_prepare_locked(e, &cp);
     xSemaphoreGive(s_mutex);
     publish_staged();
@@ -1831,13 +1865,21 @@ bool device_shadow_set_config(uint64_t ieee, const DeviceConfig* cfg) {
 bool device_shadow_set_throttle_ms(uint64_t ieee, uint32_t throttle_ms) {
     FlashOrder flash_order;   // its flash write or erase, in order with the sweep's (M5)
     CfgPersist cp;
+    xSemaphoreTake(s_emit_mutex, portMAX_DELAY);
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     DeviceShadowEntry* e = find_or_create_entry(ieee);
-    if (!e) { xSemaphoreGive(s_mutex); return false; }
+    if (!e) {
+        xSemaphoreGive(s_mutex);
+        xSemaphoreGive(s_emit_mutex);
+        return false;
+    }
+    close_window_locked(e);
     e->config.throttle_ms = throttle_ms;
-    e->throttle_last_ms = 0;   // reset window so the new rate applies immediately
     persist_config_prepare_locked(e, &cp);
     xSemaphoreGive(s_mutex);
+    publish_staged();
+    xSemaphoreGive(s_emit_mutex);
+
     persist_config_commit(&cp);
     return true;
 }
@@ -1918,6 +1960,7 @@ bool device_shadow_remove_attr(uint64_t ieee, const char* key) {
     bool removed = false;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     if (DeviceShadowEntry* e = find_entry(ieee)) {
+        drop_held(e, key);
         for (uint16_t j = 0; j < e->attr_count; j++) {
             if (strncmp(e->attrs[j].key, key, ATTR_KEY_MAX) != 0) continue;
             // Shift the tail down so the remaining attrs keep their order.
@@ -2028,23 +2071,8 @@ bool device_shadow_set_debounce_ms(uint64_t ieee, uint32_t debounce_ms) {
         return false;
     }
 
-    // Flushing any queued pending state under the OLD window keeps
-    // buffered updates from being silently dropped when the user
-    // reduces or disables debounce.
-    flush_pending_entry_locked(e);
+    close_window_locked(e);
     e->config.debounce_ms = debounce_ms;
-
-    // If debounce was disabled, drop the idle timer so no ghost flush, and
-    // the (flushed, empty) buffer.
-    if (debounce_ms == 0 && e->debounce_timer) {
-        xTimerDelete(e->debounce_timer, 0);
-        e->debounce_timer = nullptr;
-    }
-    if (debounce_ms == 0) {
-        heap_caps_free(e->pending);
-        e->pending = nullptr;
-    }
-
     persist_config_prepare_locked(e, &cp);
     xSemaphoreGive(s_mutex);
     publish_staged();

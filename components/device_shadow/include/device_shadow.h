@@ -65,8 +65,8 @@ struct __attribute__((packed)) DeviceConfig {
     uint8_t  _cfg_pad;                 // alignment padding
 };
 
-// ── Runtime-only pending state for debounce (not persisted) ──────────────
-// Distinct keys one debounce window holds; a new key past them is dropped.
+// ── Runtime-only pending state for debounce and throttle (not persisted) ─
+// Distinct keys one window holds. A new key past them: debounce drops it, throttle sends what it holds and goes on.
 struct PendingState {
     ZclAttribute pending[32];
     uint8_t      pending_count;
@@ -80,9 +80,9 @@ struct DeviceShadowEntry {
     uint16_t      attr_cap;
     uint16_t      attr_count;
     DeviceConfig  config;           // persisted in NVS
-    TimerHandle_t debounce_timer;   // runtime-only
+    TimerHandle_t debounce_timer;   // runtime-only: the end of a debounce or throttle window
     TimerHandle_t occupancy_timer;  // runtime-only, occupancy TTL
-    PendingState* pending;          // runtime-only, PSRAM; null until debounce first holds a key
+    PendingState* pending;          // runtime-only, PSRAM; null until debounce or throttle first needs it
     uint32_t      throttle_last_ms; // runtime-only, milliseconds
     uint32_t      nvs_last_write_s; // runtime-only, seconds since boot
     volatile bool debounce_pending_flush; // set by timer cb if queue full (fallback)
@@ -354,9 +354,10 @@ uint16_t device_shadow_get_transition_ds(uint64_t ieee);
 // (e.g. some Tuya thermostats that spam ~10 msg/s). Persisted to NVS.
 bool device_shadow_set_debounce_ms(uint64_t ieee, uint32_t debounce_ms);
 
-// Set per-device report rate-limit (shadow_pipeline_throttle_pass): at most one
-// state update per `throttle_ms` window, regardless of value change (unlike
-// debounce, which only coalesces identical values). 0 = disabled. For
-// flood-prone Tuya-DP sensors (air-quality monitors) that report every few
-// seconds with no device-side reporting-interval control. Persisted to NVS.
+// Set per-device report rate-limit: at most one state update per `throttle_ms`
+// window. The first report passes at once; later ones are held, the last value
+// of each key, and go out together when the window ends, so no key is lost
+// (debounce waits for a quiet moment instead). 0 = disabled. For flood-prone
+// Tuya-DP sensors (air-quality monitors) that report every few seconds with no
+// device-side reporting-interval control. Persisted to NVS.
 bool device_shadow_set_throttle_ms(uint64_t ieee, uint32_t throttle_ms);
