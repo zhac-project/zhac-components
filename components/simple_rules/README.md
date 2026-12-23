@@ -84,11 +84,15 @@ non-numeric trigger value skips the action). See `zhac-docs/RULES_DSL.md`
 
 ### Rule CRUD
 
+`add`, `update`, `delete` and `enable` wait up to 2 s for the flash write and return false with the reason in
+`dsl_last_error()`. When flash refused it, `add` takes the rule back; the other three keep the change in effect
+until a restart, and `rule_store` tries again once a minute.
+
 | Symbol | Notes |
 |---|---|
-| `bool simple_rules_add(const char* name, const char* dsl, uint16_t* out_rule_id)` | Parse, persist, in-memory append. `name` is an optional ≤23-char display label. Returns false on parse failure — see `dsl_last_error()`. |
+| `bool simple_rules_add(const char* name, const char* dsl, uint16_t* out_rule_id)` | Parse, persist, in-memory append. `name` is an optional ≤23-char display label. Returns false on parse failure or a refused write. |
 | `bool simple_rules_update(uint16_t rule_id, const char* name, const char* dsl)` | Edit-in-place. |
-| `bool simple_rules_delete(uint16_t rule_id)` | NVS deletion is queued via `rule_store_mark_delete`. |
+| `bool simple_rules_delete(uint16_t rule_id)` | Out of the cache and out of flash. |
 | `bool simple_rules_enable(uint16_t rule_id, bool enabled)` | Persists the flag, no reparse. |
 | `uint16_t simple_rules_list(RuleSlot* out, uint16_t max_count)` | Snapshot of all stored slots. |
 | `uint16_t simple_rules_status(SimpleRuleStatus* out, uint16_t max_count)` | Per active rule: runs since boot, last run (epoch s, or s since boot while the clock is unset), `ago_s`, last skip reason. RAM only; kept out of `RuleSlot` so the cloud's rule mirror never churns. |
@@ -199,6 +203,7 @@ rule_type(1) + name(24) + src[500] + crc32(4)`. See
 |---|---|
 | DSL parse error in `add` / `update` | Returns false; error string available via `dsl_last_error()` |
 | Stored rule fails to reparse on reload | `rules_error_cb_t` fired (UI logs / clears the rule); slot stays in NVS |
+| Flash refuses the write (storage full) | `add` / `update` / `delete` / `enable` return false with a sentence for the user, see Rule CRUD |
 | `MAX_CACHED_RULES` (64 active) reached | `add` returns false; `dsl_last_error()` = "rule cache full (max 64 active rules)" |
 | Persisted rule count > 64 on reload | Excess persisted-but-not-evaluated; `reload_locked` logs `ESP_LOGW` with skipped count |
 | DSL ≥ 500 B in `add`/`update` | Rejected; `dsl_last_error()` = "rule DSL too long (max 499 bytes)" (no truncate-persist) |

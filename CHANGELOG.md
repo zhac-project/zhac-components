@@ -73,6 +73,12 @@ Not tested on hardware yet.
 
 ### Fixed
 
+- **"Rule saved" is said only once the rule is in flash** (`simple_rules`, `rule_store`): add, edit, On/Off and delete
+  answered at once and wrote 5 seconds later, so with full storage a new rule was gone after the next restart and a
+  deleted one was back, and only the log knew. They now wait for the write (2 s at most) and return false with a
+  sentence in `dsl_last_error()`. A new rule that could not be saved is taken back; any other change works until a
+  restart. A refused write is tried again once a minute, not every second. `rule_store_mark_dirty` / `_mark_delete`
+  return bool; new `rule_store_wait_saved()`. An unknown rule id sets "rule not found".
 - **The list of unhandled frames filed an attribute report under the wrong id** (`zigbee_mgr`): the hub used the
   third byte of the frame, which is the command id (0x0A for every report, so all reports of a cluster shared one
   entry), or a byte of the manufacturer code on a manufacturer-specific frame (Xiaomi reports); the older ZNP path

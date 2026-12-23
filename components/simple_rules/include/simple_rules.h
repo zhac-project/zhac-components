@@ -221,6 +221,12 @@ void simple_rules_resolve_names(ParsedRule* rules, uint16_t count);
 bool     simple_rules_init();
 void     simple_rules_reload();
 
+// Add, update, delete and enable wait for the flash write, 2 s at most (call
+// them with no lock the event pump needs). False: the reason is in
+// dsl_last_error(). If the reason is that flash did not take it, a new rule is
+// gone again, while any other change stays in effect until a restart and the
+// hub goes on trying to save it.
+
 // `name` is an optional friendly label ≤ 23 chars; pass nullptr or "" to
 // leave blank. Stored verbatim in the slot; never used by parsing.
 // `enabled` false stores and caches the rule Off in the same step: a create

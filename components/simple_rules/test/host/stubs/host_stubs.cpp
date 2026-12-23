@@ -220,27 +220,43 @@ uint16_t rule_store_load_all(RuleSlot* out, uint16_t max_count) {
     for (uint16_t i = 0; i < n; i++) out[i] = s_slots[i];
     return n;
 }
-void     rule_store_mark_dirty(const RuleSlot* slot) {
+// Flash's answer to a save: refused or not, whether the caller held a lock while it waited, and a one-shot hook
+// that plays another task during the wait.
+static bool s_refuse = false;
+static int  s_locked_waits = 0;
+static void (*s_during_wait)(uint16_t) = nullptr;
+void stub_rule_store_refuse(bool refuse) { s_refuse = refuse; }
+int  stub_rule_store_locked_waits(void) { return s_locked_waits; }
+void stub_rule_store_during_wait(void (*cb)(uint16_t)) { s_during_wait = cb; }
+bool rule_store_wait_saved(uint16_t rule_id) {
+    if (s_locks_held) s_locked_waits++;
+    if (auto* cb = s_during_wait) { s_during_wait = nullptr; cb(rule_id); }
+    return !s_refuse;
+}
+bool     rule_store_mark_dirty(const RuleSlot* slot) {
     if (s_locks_held == 0) s_unlocked_io++;
     // Record the create so a subsequent next_rule_id() sees it persisted,
     // mirroring the real writeback overlay being folded into rule_store_max_id.
     if (slot && !rule_store_load(slot->rule_id, nullptr)) stub_rule_store_seed_id(slot->rule_id);
     if (slot) { s_last_dirty = *slot; s_last_dirty_valid = true; }
-    if (!slot) return;
+    if (!slot) return false;
     for (uint16_t i = 0; i < s_slot_n; i++)
-        if (s_slots[i].rule_id == slot->rule_id) { s_slots[i] = *slot; return; }
+        if (s_slots[i].rule_id == slot->rule_id) { s_slots[i] = *slot; return true; }
     if (s_slot_n < 64) s_slots[s_slot_n++] = *slot;
+    return true;
 }
-void     rule_store_mark_delete(uint16_t rule_id) {
+bool     rule_store_mark_delete(uint16_t rule_id) {
+    if (s_locks_held == 0) s_unlocked_io++;
     for (uint16_t i = 0; i < s_slot_n; i++) {
         if (s_slots[i].rule_id == rule_id) { s_slots[i] = s_slots[--s_slot_n]; break; }
     }
     for (uint16_t i = 0; i < s_store_n; i++) {
         if (s_store_ids[i] == rule_id) {
             s_store_ids[i] = s_store_ids[--s_store_n];
-            return;
+            break;
         }
     }
+    return true;
 }
 uint16_t rule_store_max_id(void) {
     uint16_t m = 0;

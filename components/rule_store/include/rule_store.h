@@ -54,24 +54,27 @@ uint16_t rule_store_max_id();
 
 // ── Writeback cache (PSRAM-backed, deferred NVS commit) ──────────────────
 //
-// Same pattern as zap_store_flush: keep rule edits in PSRAM, flush a
-// batch to NVS every ~5 s. All rule edits are user-triggered so treated
-// as HIGH priority (short flush window). rule_store_load / load_all
-// consult the pending writeback table so callers always see the latest
-// edit, even before it hits flash.
-//
-// Trades durability (up to 5 s of edits lost on hard power cut) for
-// flash wear reduction + sub-ms commit latency in the REST path.
+// Same pattern as zap_store_flush: rule edits sit in PSRAM until the flush
+// task has written them, within a second, or at once when somebody waits
+// (rule_store_wait_saved). rule_store_load / load_all consult the pending
+// writeback table so callers always see the latest edit, even before it hits
+// flash. A refused write stays there and is tried again once a minute.
 
 // Start the background flush task. Idempotent.
 void rule_store_flush_init();
 
-// Queue a rule save for deferred NVS commit. Replaces direct
-// rule_store_save in call sites that care about flash wear.
-void rule_store_mark_dirty(const RuleSlot* slot);
+// Queue a rule save. False only when it had to be written here and now (no
+// flush task, table full) and flash refused it.
+bool rule_store_mark_dirty(const RuleSlot* slot);
 
 // Queue a rule deletion. Overrides any pending dirty-write for same id.
-void rule_store_mark_delete(uint16_t rule_id);
+// False as above; a rule that was never in flash is no failure.
+bool rule_store_mark_delete(uint16_t rule_id);
+
+// Wakes the flush task and waits until the rule's latest edit is in flash: 2 s
+// at most. False: flash refused it, or did not answer in time; the edit stays
+// pending. Not under a lock the rule engine needs.
+bool rule_store_wait_saved(uint16_t rule_id);
 
 // Synchronous full flush — call from shutdown handlers / OTA handoff.
 // Durability barrier: also waits (bounded) for commits already in flight
