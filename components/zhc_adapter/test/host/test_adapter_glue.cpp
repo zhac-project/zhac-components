@@ -115,6 +115,12 @@ static const zhc::PreparedDefinition* find_definition(const char* model_id, cons
 }
 static const zhc::PreparedDefinition* resolve_supplement(uint64_t, const char*, const char*,
                                                          const zhc::PreparedDefinition*) { return g_supp; }
+// The decoder a datapoint map hangs on; dp_map_of() only compares its address.
+#include "definitions/tuya/_shared.hpp"
+namespace zhc::tuya {
+bool fz_tuya_datapoints(std::span<const TuyaDpRecord>, const DecodedMessage&, const FzConverter&, const PreparedDefinition&,
+                        RuntimeContext&, FixedPayload<ZHC_FIXED_PAYLOAD_CAP>&) { return false; }
+}  // namespace zhc::tuya
 static bool g_synth_no_memory = false;   // the real one's two blocks could not be allocated
 static std::size_t synth_tuya_exposes(const zhc::PreparedDefinition*, std::unique_ptr<zhc::Expose[]>& out,
                                       std::unique_ptr<const char*[]>& labels) {
@@ -1271,6 +1277,53 @@ int main() {
     g_synth_no_memory = false;
     g_def = nullptr;
     expect("  no definition: none", zhac_adapter_key_expose_type(kPlug, "TS0601", "_TZE200_x", "system_mode") == ZHAC_EXPOSE_NONE);
+
+    // What Re-interview may forget (architecture review 2026-12-23, D5): a value kept from before that the device's
+    // definition no longer gives it. A smoke detector's list omits what its datapoint map names (266 definitions do so),
+    // other lists omit what a cluster's decoder adds, or name a two-channel sensor's value without its channel.
+    auto known = [](const char* key) { return zhac_adapter_key_known(kPlug, "TS0601", "_TZE200_x", key); };
+    static constexpr zhc::tuya::TuyaDpMapEntry kSmokeRows[] = {{1, "smoke", zhc::TuyaDpType::Bool, 1, nullptr, 0},
+                                                               {15, "battery", zhc::TuyaDpType::Numeric, 1, nullptr, 0},
+                                                               {20, nullptr, zhc::TuyaDpType::Raw, 1, nullptr, 0}};
+    static constexpr zhc::tuya::TuyaDatapointMap kSmokeMap{kSmokeRows, 3};
+    zhc::FzConverter dp{};
+    dp.family      = zhc::FrameFamily::TuyaDp;
+    dp.fn.tuya_fn  = &zhc::tuya::fz_tuya_datapoints;
+    dp.user_config = &kSmokeMap;
+    const zhc::FzConverter* const fz[] = {nullptr, &dp};
+    static const zhc::EndpointLabel kChannels[] = {{"l1", 1}, {"l2", 2}};
+    zhc::PreparedDefinition smoke_def = typed_def;
+    smoke_def.from_zigbee        = fz;
+    smoke_def.from_zigbee_count  = 2;
+    smoke_def.endpoint_map       = kChannels;
+    smoke_def.endpoint_map_count = 2;
+    g_def  = &smoke_def;
+    g_supp = &typed_supp;
+    expect("key_known: the list's keys and the supplement's", known("system_mode") && known("power_on_behavior"));
+    expect("  a key only the datapoint map names", known("smoke") && known("battery"));
+    expect("  a listed or mapped key with a channel's label", known("calibration_l1") && known("smoke_l2"));
+    expect("  a raw datapoint: the adapter drops it itself once the definition decodes it", known("dp_101"));
+    expect("  a lamp's colour, what a sleeping sensor sends beside its list, the hub's own no-motion timer",
+           known("color_xy") && known("tamper") && known("battery_low") && known("contact") && known("alarm_1") &&
+               known("no_occupancy_since") && known("voltage") && known("tamper_l1"));
+    expect("  what an Aqara sensor measures and a wall switch's rockers, which their lists leave out",
+           known("temperature") && known("humidity") && known("pressure") && known("illuminance") && known("battery") &&
+               known("state_left") && known("state_center") && known("state_right"));
+    expect("  what the device's own writer reads back, though no list names it",
+           known("alarm_settings_raw") && known("away_or_boost_mode") && known("detection_range_prefix"));
+    expect("  not one the definition gave up", !known("state") && !known("alarm") && !known("window"));
+    expect("  nor one that only looks like a listed one", !known("smok") && !known("smoke_l3") && !known("smoke_") && !known("_l1") &&
+                                                              !known("system_mode_device") && !known("dp_1_l1"));
+    zhc::PreparedDefinition map_def{};
+    map_def.from_zigbee       = fz;
+    map_def.from_zigbee_count = 2;
+    g_def  = &map_def;
+    g_supp = nullptr;
+    expect("  a definition with a datapoint map and no list", known("smoke") && !known("state"));
+    g_def = &bare_def;
+    expect("  one with neither says nothing: every key stays", known("state") && known("anything"));
+    g_def = nullptr;
+    expect("  no definition: the same", known("state") && known("dp_7") && known(nullptr));
     g_def  = nullptr;
     g_supp = nullptr;
 

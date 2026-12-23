@@ -40,6 +40,9 @@ enum class EventType : uint8_t {
     // 2026-11-18 B7; owner 2026-11-27). Offline until the frame that ends the
     // silence (DEVICE_SEEN). Payload: the ieee (uint64_t) at data[0].
     DEVICE_OFFLINE   = 14,
+    // The hub dropped a stored value (device_shadow_remove_attr): its definition gave the key up, or what it stood for
+    // is gone (a deleted alarm profile, a pin). Payload: ZclAttrEvent with only `ieee` and `key` set.
+    ATTR_REMOVED     = 15,
 
     // Sentinel — one past the highest valid type. Sizes the subscriber
     // table (event_bus.cpp); NOT a publishable type. Keep last. Source-only

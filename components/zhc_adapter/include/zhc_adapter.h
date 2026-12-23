@@ -687,6 +687,14 @@ int zhac_adapter_key_expose_type(uint64_t ieee,
                                  const char* manufacturer_name,
                                  const char* key);
 
+// Whether a value the hub holds as `key` can still come from this device: false when its definition gave the key up
+// (`state` on a Moes BHT-002, now `system_mode`), so Re-interview may forget it. True when in doubt: no definition, or
+// one with neither a list nor a datapoint map.
+bool zhac_adapter_key_known(uint64_t ieee,
+                            const char* model_id,
+                            const char* manufacturer_name,
+                            const char* key);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

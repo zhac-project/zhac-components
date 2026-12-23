@@ -1933,6 +1933,12 @@ bool device_shadow_remove_attr(uint64_t ieee, const char* key) {
     xSemaphoreGive(s_mutex);
     if (removed) {
         ESP_LOGI(TAG, "Dropped stale attr '%s' ieee=0x%016llX", key, (unsigned long long)ieee);
+        Event ev{};
+        ev.type = EventType::ATTR_REMOVED;
+        auto& z = *reinterpret_cast<ZclAttrEvent*>(ev.data);
+        z.ieee = ieee;
+        strlcpy(z.key, key, sizeof(z.key));
+        event_bus_publish(ev);
     }
     return removed;
 }

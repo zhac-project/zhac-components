@@ -386,7 +386,7 @@ static void ieeeArgReadAsTheDispatcher() {
 // (size, fingerprint, mtime) or Lua's error text need full, as script.list does (R18); script.deleted has the name only.
 static void eventsByLevel() {
     for (const char* e : {"device.added", "device.attribute_change", "rule.fired", "group.changed", "alert",
-                          "attr.changed", "attr.bulk", "rule.updated", "rule.deleted", "group.updated",
+                          "attr.changed", "attr.removed", "attr.bulk", "rule.updated", "rule.deleted", "group.updated",
                           "group.deleted", "script.deleted", "hub.caps", "log.batch", "log.tail"}) {
         for (remote_level_t l : {V, D, F}) assert(remote_event_allowed_at(e, l));
         assert(remote_event_allowed(e));   // at the weak default level, view

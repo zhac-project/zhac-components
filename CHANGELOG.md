@@ -9,6 +9,18 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 ### Added
 
+- **The hub says when it drops a stored value.** `device_shadow_remove_attr()` publishes the new event
+  `ATTR_REMOVED` (`event_bus`, type 15, a `ZclAttrEvent` with only `ieee` and `key` set), once for each key it really
+  removed. Until now a value that went (a deleted alarm profile, a renamed pin, a raw `dp_<n>` the definition has
+  learnt) stayed on every open page until a reload. zhac-wired-core pushes it as `attr.removed {ieee, key}`, which the
+  remote link may pass on (`remote_allow`).
+- **zhc_adapter: `zhac_adapter_key_known()`**, whether a value the hub holds can still come from the device: named by
+  its definition's list, its supplement's or its datapoint map (with a channel's label too), a raw `dp_<n>`, a lamp's
+  `color_*`, or one of a few that lists leave out: what sensors send beside them (`tamper`, `battery_low`, `voltage`,
+  `contact`, `alarm_1`, …), what Aqara sensors measure (`temperature`, `humidity`, `pressure`, `illuminance`), what a
+  write reads back (`alarm_settings_raw` of a Moes ZM7LT3) and the hub's own `no_occupancy_since`. True when in doubt: no
+  definition, or one with neither a list nor a map. Re-interview uses it to forget only what a definition gave up
+  (`state` on a Moes BHT-002, now `system_mode`).
 - **zhc_adapter: `zhac_adapter_support()`, how well the hub understands a device.** From a copy of the device's
   record it gives a support level (unknown, definition, generic complete, generic partial, none) and the static
   gaps behind it: input clusters the generic fallback does not map, manufacturer-specific clusters, output
