@@ -52,7 +52,7 @@ static void tx_task(void*);  // one frame write at a time (broadcast or reply); 
 static WsRxCallback      s_rx_cb  = nullptr;
 static char              s_api_token[33] = {};
 
-#define MAX_WS_CLIENTS 6   // of the 9 sockets httpd has: three stay for page loads and REST
+#define MAX_WS_CLIENTS 6   // of httpd's 9 sockets, which page loads and REST share (lru_purge_enable, below)
 static int     s_fds[MAX_WS_CLIENTS];
 static bool    s_fd_authed[MAX_WS_CLIENTS] = {};   // F18: per-fd WS auth state
 static int64_t s_fd_since[MAX_WS_CLIENTS]  = {};   // when it joined (HS-04 sign-in deadline)
@@ -599,8 +599,9 @@ void ws_server_init() {
 #endif
     // Mobile browsers (Safari/Chrome on iOS/Android) open up to 6 parallel
     // TCP connections to the same host for speculative fetches + asset
-    // prefetch. LRU eviction re-purposes the oldest idle connection for
-    // new accepts so bursts clear cleanly even if the pool fills.
+    // prefetch. With all sockets taken httpd closes the session that has sent
+    // nothing for the longest time to accept a new one, so a burst goes
+    // through. That can be an open page's WebSocket: the page reconnects.
     cfg.lru_purge_enable    = true;
     // TCP keepalive — without this, a half-open connection (mobile
     // browser tabbed away on a flaky link, NAT idle-timeout dropping
