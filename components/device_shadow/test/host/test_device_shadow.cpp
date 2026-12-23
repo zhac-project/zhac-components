@@ -792,34 +792,72 @@ int main() {
         for (int i = 0; i < 40; i++) all = all && value(("k" + std::to_string(i)).c_str()) == i;
         CHECK(all, "40 keys in one window: none lost");
 
-        report(13010, "co2", 450);
+        // A device with many keys per frame: a key already held takes no new room.
+        ZclAttribute wide[20]{};
+        for (int i = 0; i < 20; i++) zcl_attr_set_int(&wide[i], ("w" + std::to_string(i)).c_str(), 0);
+        g_stub_ticks = 14000;
+        device_shadow_process(&dev, wide, 20);   // passes: the window before is over
+        sent.clear();
+        for (int f = 1; f <= 5; f++) {
+            for (auto& w : wide) w.int_val = f;
+            g_stub_ticks = 14000 + f * 50;
+            device_shadow_process(&dev, wide, 20);
+        }
+        CHECK(sent.empty(), "20 keys per frame: held as well");
+        window_ends(14500);
+        CHECK(sent.size() == 20 && value("w19") == 5, "  and sent once, the last values");
+
+        // The end of the window got lost on its way: the next report after it notices.
+        report(14600, "co2", 445);
+        report(15200, "co2", 446);   // past 15000, and no window_ends()
+        run_one_sweep();
+        CHECK(value("co2") == 446, "a lost end of the window does not silence the device");
+
+        // The hub's echo of a command that equals the held report: the report still reaches the rules (ZCL_ATTR).
+        report(15210, "state", 1);
+        device_shadow_update_optimistic(R, "state", VAL_INT, 1);
+        sent.clear();
+        window_ends(15700);
+        CHECK(sent == (std::vector<std::string>{"state=1"}), "a held report equal to the command's echo is still published");
+
+        // device_shadow_keep of the value the cache has already: the older held one goes all the same.
+        report(15710, "mode", 1);
+        window_ends(16200);
+        report(16210, "mode", 2);
+        ZclAttribute kept{};
+        zcl_attr_set_int(&kept, "mode", 1);
+        device_shadow_keep(R, &kept);
+        window_ends(16700);
+        CHECK(value("mode") == 1, "a kept value wins over a held report");
+
+        report(16710, "co2", 450);
         device_shadow_set_throttle_ms(R, 0);
         CHECK(value("co2") == 450, "switched off: what was held goes out");
-        report(13020, "co2", 460);
+        report(16720, "co2", 460);
         CHECK(value("co2") == 460, "  and reports pass again");
 
         device_shadow_set_throttle_ms(R, 500);
-        report(14000, "co2", 470);
+        report(17000, "co2", 470);
         g_stub_change_period_fails = true;   // the window's timer does not start
-        report(14010, "co2", 480);
+        report(17010, "co2", 480);
         g_stub_change_period_fails = false;
         run_one_sweep();
         CHECK(value("co2") == 480, "no timer: the sweep sends it");
 
         device_shadow_set_throttle_ms(R, 500);
         g_stub_spiram_fail = true;
-        report(15000, "co2", 490);
-        report(15010, "co2", 500);
+        report(18000, "co2", 490);
+        report(18010, "co2", 500);
         g_stub_spiram_fail = false;
         CHECK(value("co2") == 500, "no memory to hold reports: they pass");
 
         // A new debounce time counts from the next report: the timer of the old one is not used again.
         device_shadow_set_throttle_ms(R, 0);
         device_shadow_set_debounce_ms(R, 500);
-        report(16000, "co2", 510);
+        report(19000, "co2", 510);
         device_shadow_set_debounce_ms(R, 2000);
         g_stub_last_timer_cb = nullptr;
-        report(16010, "co2", 520);
+        report(19010, "co2", 520);
         CHECK(g_stub_last_timer_cb != nullptr, "debounce 500 -> 2000: a timer of the new length");
 
         event_bus_unsubscribe(hs);
