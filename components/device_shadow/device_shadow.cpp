@@ -909,14 +909,12 @@ static void reset_apply_locked(DeviceShadowEntry* e) {
 // Seconds in ticks. Not pdMS_TO_TICKS(s * 1000): its product with the tick rate wraps above 71 minutes.
 static TickType_t ticks_of_s(uint16_t s) { return (TickType_t)((uint64_t)s * configTICK_RATE_HZ); }
 
-// (Re)start one of the entry's one-shot timers, created on first use, for `s` seconds. False: no timer heap.
-// Caller holds s_mutex.
+// (Re)start one of the entry's one-shot timers, created on first use, for `s` seconds. False: it does not run (no
+// timer heap, or its task kept the command queue full). Changing the period starts the timer. Caller holds s_mutex,
+// which the timer task never takes: the short wait lets it drain the queue when a boot starts many in a row.
 static bool arm_reset(TimerHandle_t* t, const char* name, DeviceShadowEntry* e, uint16_t s, TimerCallbackFunction_t cb) {
     if (!*t) *t = xTimerCreate(name, ticks_of_s(s), pdFALSE, static_cast<void*>(e), cb);
-    if (!*t) return false;
-    xTimerChangePeriod(*t, ticks_of_s(s), 0);
-    xTimerReset(*t, 0);
-    return true;
+    return *t && xTimerChangePeriod(*t, ticks_of_s(s), pdMS_TO_TICKS(20)) == pdPASS;
 }
 
 // Carry out one NoOccupancySince step. Caller holds s_emit_mutex + s_mutex
