@@ -11,50 +11,47 @@ typedef void (*mqtt_rx_cb_t)(const char* topic,   int topic_len,
 void mqtt_gw_init();
 /* `payload_len` is the exact number of bytes from `payload` to publish.
  * Must be passed explicitly — callers MUST NOT rely on strlen() of an
- * arbitrary buffer, as HAP payloads are not NUL-terminated and reading
+ * arbitrary buffer: payloads need not be NUL-terminated, and reading
  * past the end walks uninitialised memory (and stalls the outbox when
  * the spurious length is huge). Pass strlen(payload) yourself for
  * NUL-terminated strings. */
-/* Returns true when the message was handed on (queued for the broker on the
- * S3 / local-client build, sent over HAP on the P4 shim); false when it was
+/* Returns true when the message was queued for the broker; false when it was
  * dropped — no client, bad topic, or the publish queue is full. Callers that
  * burst (ha_bridge's discovery) use it for back-pressure; others ignore it. */
 bool mqtt_gw_publish(const char* topic, const char* payload, size_t payload_len,
                      int qos, bool retain);
-/* Reconfigure broker URL and restart client; no-op on P4 */
+/* Reconfigure broker URL and restart client */
 void mqtt_gw_set_broker_url(const char* url);
 
 /* The SHA-256 the broker's certificate must have (64 hex digits, colons
  * allowed), for an mqtts:// or wss:// broker with its own CA or a
  * self-signed certificate (review 2026-10-24 HS-13): that certificate is
  * then trusted whoever signed it and whatever name it carries. "" or null:
- * the CA bundle, as before. Restarts a running client. No-op on P4. */
+ * the CA bundle, as before. Restarts a running client. */
 void mqtt_gw_set_tls_pin(const char* hex);
 
 /* Start the MQTT client using the currently-configured broker URL and
  * client id. No-op when the client is already running. Clears the
  * auto-disable fail counter. Use after flipping the `mqtt_enabled`
- * settings flag at runtime so the change takes effect without a reboot.
- * S3 only — no-op on P4. */
+ * settings flag at runtime so the change takes effect without a reboot. */
 void mqtt_gw_start();
 
 /* Stop and destroy the MQTT client. Publishes become no-ops until
- * `mqtt_gw_start()` (or broker-url change) runs again. S3 only. */
+ * `mqtt_gw_start()` (or broker-url change) runs again. */
 void mqtt_gw_stop();
 
 /* Store broker URL / root / client-id without starting the client.
  * Boot path uses this so esp-mqtt doesn't spin up before STA is up
  * (connect-then-disconnect loops would otherwise trip the auto-
  * disable counter in a few seconds). Empty / null args leave the
- * corresponding field untouched. S3 only. */
+ * corresponding field untouched. */
 void mqtt_gw_configure(const char* url, const char* root, const char* cid);
 
-/* Call from the WiFi STA-got-IP handler. If MQTT is enabled and
+/* Call when the network has an address. If MQTT is enabled and
  * configured but the client isn't running, start it. Idempotent —
- * safe to call on every reconnect. S3 only. */
+ * safe to call on every reconnect. */
 void mqtt_gw_on_sta_up();
 
-/* S3 only — no-ops on P4 */
 bool mqtt_gw_is_connected();
 /* How many times the client has connected since boot (MQTT_EVENT_CONNECTED). A
  * caller that remembers it sees each reconnect: what went out at QoS 0 while
@@ -63,7 +60,7 @@ uint32_t mqtt_gw_connections();
 bool mqtt_gw_is_active();  // true if client exists (not auto-disabled)
 /* True only when the configured broker URL is a verified-TLS scheme
  * (mqtts:// / wss://). Used to gate cleartext-sensitive publishes (e.g. the
- * metrics snapshot, F45). Always false on P4 (no local client). */
+ * metrics snapshot, F45). */
 bool mqtt_gw_is_secure();
 void mqtt_gw_set_rx_callback(mqtt_rx_cb_t cb);
 void mqtt_gw_subscribe(const char* topic_filter, int qos);
@@ -71,19 +68,19 @@ void mqtt_gw_subscribe(const char* topic_filter, int qos);
 /* MQTT client identity. Must be unique per broker. Default on boot is
  * `zhac-<last-4-hex-of-mac>`. Setting a non-null, non-empty string
  * triggers a client restart (same cost as set_broker_url). NVS-persisted
- * under mqtt_cfg::client_id. S3 only. */
+ * under mqtt_cfg::client_id. */
 void mqtt_gw_set_client_id(const char* id);
 
 /* Root topic prefix used for every ZHAC-originated MQTT publish. Default
  * `zhac`. Letting the operator override this lets two controllers
  * coexist on one broker (e.g. `home/zhac-kitchen` vs `home/zhac-garage`).
- * NVS-persisted under mqtt_cfg::root_topic. S3 only. */
+ * NVS-persisted under mqtt_cfg::root_topic. */
 void mqtt_gw_set_root_topic(const char* root);
 
 /* Build a topic by joining the configured root and `suffix` with '/'.
  * Example: mqtt_gw_format_topic(buf, sizeof(buf), "log/info") produces
  * "<root>/log/info". Returns bytes written (excluding NUL) or -1 on
- * overflow. Suffix may start with '/' or not. S3 only. */
+ * overflow. Suffix may start with '/' or not. */
 int  mqtt_gw_format_topic(char* out, size_t cap, const char* suffix);
 
 /* Returns the configured root topic (without trailing slash). Useful
