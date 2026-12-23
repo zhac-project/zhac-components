@@ -73,6 +73,30 @@ Not tested on hardware yet.
 
 ### Fixed
 
+- **A remote rule change that touches the alarm always raises the alert** (`remote_client`), also when the hub's storage
+  is full and the change works only until a restart: the hub answers "Not saved", but the rule is in effect.
+- **"No motion" after more than 71 minutes comes on time** (`device_shadow`): `occupancy_timeout` and
+  `no_occupancy_since` take up to 65535 s, but a longer time than 4294 s wrapped, so two hours fired after 48 minutes.
+- **Six hub pages can be open at once** (`ws_server`, was three): the fourth browser was closed and reconnected every
+  second for as long as the other three stayed open.
+- **A burst of remote commands is not lost** (`remote_client`): 32 commands wait for their turn on the hub (was 4, and
+  the rest vanished without an answer or a log line); if the queue still fills up, the log says so once. An alarm
+  alert goes out between two of them.
+- **A setting for a sleeping device survives the device's old value** (`zhc_adapter`): a write to a battery device is
+  kept and sent again at its next wake-up, but any report of that key ended it, so a radiator valve that woke with its
+  hourly "17" lost the 21 it had not heard. A report now ends the write only when it says something new: the written
+  value, or one set on the device meanwhile, also after several quick presses. Switching something on is not repeated
+  once the device has reported the key: a water valve that opened and closed by its own timer stays closed. The queue
+  holds 64 frames for all devices together (was 16: a rule that set 24 valves lost the first 8), and the log says when
+  one is pushed out.
+- **A rule timer over 71 minutes fired far too early** (`simple_rules`): `timer 1 7200000` (2 hours) ran for 48 minutes.
+  Every length up to 4294967295 ms is now counted right.
+- **"Rule saved" is said only once the rule is in flash** (`simple_rules`, `rule_store`): add, edit, On/Off and delete
+  answered at once and wrote 5 seconds later, so with full storage a new rule was gone after the next restart and a
+  deleted one was back, and only the log knew. They now wait for the write (2 s at most) and return false with a
+  sentence in `dsl_last_error()`. A new rule that could not be saved is taken back; any other change works until a
+  restart. A refused write is tried again once a minute, not every second. `rule_store_mark_dirty` / `_mark_delete`
+  return bool; new `rule_store_wait_saved()`. An unknown rule id sets "rule not found".
 - **The list of unhandled frames filed an attribute report under the wrong id** (`zigbee_mgr`): the hub used the
   third byte of the frame, which is the command id (0x0A for every report, so all reports of a cluster shared one
   entry), or a byte of the manufacturer code on a manufacturer-specific frame (Xiaomi reports); the older ZNP path

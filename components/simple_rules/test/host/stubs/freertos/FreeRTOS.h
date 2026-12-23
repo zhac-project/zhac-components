@@ -18,7 +18,9 @@ typedef uint32_t     TickType_t;
 #define pdFALSE ((BaseType_t)0)
 #define pdPASS  pdTRUE
 
-#define pdMS_TO_TICKS(ms) ((TickType_t)(ms))
+#define configTICK_RATE_HZ 1000
+// As IDF's: the product is made in 32 bits, so it wraps above 4294967 ms.
+#define pdMS_TO_TICKS(ms) ((TickType_t)(((TickType_t)(ms) * (TickType_t)configTICK_RATE_HZ) / (TickType_t)1000U))
 #define portMAX_DELAY     ((TickType_t)0xFFFFFFFFu)
 
 #define configASSERT(x) assert(x)

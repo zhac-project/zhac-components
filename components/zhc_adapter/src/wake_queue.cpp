@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "wake_queue.hpp"
 
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <strings.h>
 
 namespace zhac_wake {
 
@@ -17,16 +20,47 @@ bool holdable(std::uint16_t cluster, const std::uint8_t* zcl, std::size_t len) {
     return false;   // cluster-specific, or a reserved frame type (wake03 review M1)
 }
 
+namespace {
+std::uint32_t fnv(const void* data, std::size_t n) {
+    std::uint32_t h = 2166136261u;
+    for (std::size_t i = 0; i < n; ++i) h = (h ^ static_cast<const std::uint8_t*>(data)[i]) * 16777619u;
+    return h > kNewValue ? h : kNewValue + 1;
+}
+}  // namespace
+
+std::uint32_t number_mark(double v) {
+    const long long hundredths = std::llround(v * 100);
+    return fnv(&hundredths, sizeof(hundredths));
+}
+
+std::uint32_t text_mark(const char* s) {
+    if (!strcasecmp(s, "on") || !strcasecmp(s, "true")) return number_mark(1);
+    if (!strcasecmp(s, "off") || !strcasecmp(s, "false")) return number_mark(0);
+    char* end = nullptr;
+    const double v = std::strtod(s, &end);
+    if (end != s && !*end && std::fabs(v) < 1e12) return number_mark(v);
+    return fnv(s, std::strlen(s));
+}
+
 bool Queue::hold(std::uint64_t ieee, const char* key, bool query, std::uint8_t ep,
                  std::uint16_t cluster, const std::uint8_t* bytes, std::size_t len,
                  std::uint32_t now_ms, std::uint8_t sent_tsn, std::uint16_t profile,
-                 std::uint8_t src_ep, std::uint8_t part, std::uint16_t gap_ms, std::uint32_t msg) {
+                 std::uint8_t src_ep, std::uint8_t part, std::uint16_t gap_ms, std::uint32_t msg,
+                 std::uint32_t shown, std::uint32_t wanted, Frame* gone) {
     if (!key || len > kFrameMax) return false;
     if (!query && (!bytes || len == 0)) return false;
 
     Frame* slot = nullptr;
+    std::uint32_t before[4] = {shown, shown, 0, 0};
     for (auto& e : slots_) {
         if (!e.used || e.ieee != ieee || std::strncmp(e.key, key, kKeyMax) != 0) continue;
+        if (msg && e.msg == msg) {                      // its first frame knows: the hub may show the new value by now
+            std::memcpy(before, e.before, sizeof(before));
+        } else if (shown) {                             // an unconfirmed write this one replaces
+            if (e.before[0]) before[0] = e.before[0];
+            before[2] = e.before[1];
+            before[3] = e.before[2];
+        }
         if (msg && e.msg != msg) { e = Frame{}; continue; }   // a frame of an older write of the key
         if (e.part == part && !slot) slot = &e;
     }
@@ -40,6 +74,7 @@ bool Queue::hold(std::uint64_t ieee, const char* key, bool query, std::uint8_t e
         for (auto& e : slots_) {
             if (now_ms - e.born_ms > now_ms - slot->born_ms) slot = &e;
         }
+        if (gone && now_ms - slot->born_ms <= kMaxAgeMs) *gone = *slot;   // an expired one is no loss
     }
     *slot = Frame{};
     slot->used    = true;
@@ -60,6 +95,7 @@ bool Queue::hold(std::uint64_t ieee, const char* key, bool query, std::uint8_t e
     slot->gap_ms  = gap_ms;
     slot->msg     = msg;
     slot->seq     = ++seq_;
+    for (int i = 0; i < 4; ++i) slot->before[i] = before[i] == wanted ? 0 : before[i];
     return true;
 }
 

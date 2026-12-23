@@ -906,13 +906,16 @@ static void reset_apply_locked(DeviceShadowEntry* e) {
     mark_attrs_dirty(e);
 }
 
+// Seconds in ticks. Not pdMS_TO_TICKS(s * 1000): its product with the tick rate wraps above 71 minutes.
+static TickType_t ticks_of_s(uint16_t s) { return (TickType_t)((uint64_t)s * configTICK_RATE_HZ); }
+
 // Carry out one NoOccupancySince step. Caller holds s_emit_mutex + s_mutex
 // and publishes after release (a step that publishes stages a ZCL_ATTR, so
 // rules see `no_occupancy_since` like any reported attribute).
 static void no_occ_do_locked(DeviceShadowEntry* e, const NoOccupancySince::Step& s) {
     if (s.disarm && e->no_occ_timer) xTimerStop(e->no_occ_timer, 0);
     if (s.arm) {
-        const TickType_t period = pdMS_TO_TICKS((uint32_t)e->no_occ.interval_s * 1000UL);
+        const TickType_t period = ticks_of_s(e->no_occ.interval_s);
         if (!e->no_occ_timer) {
             e->no_occ_timer = xTimerCreate("no_occ", period, pdFALSE,
                                            static_cast<void*>(e), no_occ_timer_cb);
@@ -1077,13 +1080,11 @@ static void apply_pipeline_and_stage(DeviceShadowEntry* e,
             if (zcl_attr_key_channel(filtered[i].key, KEY_OCCUPANCY) >= 0   // a channel's too (occupancy_left)
                 && filtered[i].int_val == 1) {
                 if (!e->occupancy_timer) {
-                    e->occupancy_timer = xTimerCreate("occ_ttl",
-                        pdMS_TO_TICKS((uint32_t)occ_s * 1000UL),
+                    e->occupancy_timer = xTimerCreate("occ_ttl", ticks_of_s(occ_s),
                         pdFALSE, static_cast<void*>(e), occupancy_timeout_cb);
                 }
                 if (e->occupancy_timer) {
-                    xTimerChangePeriod(e->occupancy_timer,
-                        pdMS_TO_TICKS((uint32_t)occ_s * 1000UL), 0);
+                    xTimerChangePeriod(e->occupancy_timer, ticks_of_s(occ_s), 0);
                     xTimerReset(e->occupancy_timer, 0);
                 }
                 break;
@@ -1116,7 +1117,7 @@ static void apply_pipeline_and_stage(DeviceShadowEntry* e,
             // sensor reports only vibration = true.
             if (filtered[i].int_val == 0 && rkey == KEY_RUNNING && e->reset_timer) xTimerStop(e->reset_timer, 0);
             if (filtered[i].int_val == 1) {
-                const TickType_t period = pdMS_TO_TICKS((uint32_t)reset_s * 1000UL);
+                const TickType_t period = ticks_of_s(reset_s);
                 if (!e->reset_timer) {
                     e->reset_timer = xTimerCreate("reset_ttl", period, pdFALSE,
                                                       static_cast<void*>(e), reset_timer_cb);

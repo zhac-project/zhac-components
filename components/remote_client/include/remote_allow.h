@@ -102,6 +102,10 @@ bool remote_alarm_arm_replaces(const char* id);
 // The stored text of rule `id` into `out` (`cap` bytes, always terminated); returns its full length, as snprintf
 // does, or 0 when no such rule is stored. Weak default: 0.
 size_t remote_rule_text(uint16_t id, char* out, size_t cap);
+// True when `json`, the dispatcher's answer to command `id`, says the change is in effect: "ok":true, or a rule edit
+// the hub could not save, which works until a restart (simple_rules' "Not saved: ..." for an update or an enable; a
+// refused rule.create leaves nothing behind). The owner's alert follows what the hub does, not what flash holds.
+bool remote_reply_change_live(const char* json, size_t len, uint32_t id);
 // Called on task_remote after the hub took a cloud write to the Alarm device: a device.attr.set's or group.cmd's
 // key and string value (null when not a string), else the command's name and null. `by`: the account id the cloud
 // sent when remote_account_id_ok passes it, else "". Weak default: nothing; zhac-wired-core raises a hub alert.

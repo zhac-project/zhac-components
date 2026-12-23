@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <string>
 
 static bool is(const char* got, const char* want) { return got && std::strcmp(got, want) == 0; }
 
@@ -408,6 +409,20 @@ static void eventsByLevel() {
     assert(!remote_event_allowed(nullptr));
 }
 
+// The owner hears of a remote change to the alarm when it is in effect, saved or not.
+static void alarmAlertFollowsWhatIsInEffect() {
+    auto live = [](const std::string& reply) { return remote_reply_change_live(reply.data(), reply.size(), 7); };
+    assert(live("{\"id\":7,\"ok\":true}") && live("{\"id\":7,\"ok\":true,\"data\":{\"id\":3}}"));
+    // simple_rules' sentence for an update or an enable flash did not take (CMakeLists.txt checks it is still its own).
+    assert(live("{\"id\":7,\"ok\":false,\"err\":\"Not saved: the hub's storage is full or did not answer. The change "
+                "works until a restart; the hub tries to save it again every minute.\"}"));
+    // A create that was taken back, a parser refusal (whatever text it quotes), an edit over a newer one, the switch off.
+    for (const char* err : {"Not saved: the hub's storage is full or did not answer. The rule was not added.",
+                            "unknown action 'The change works until a restart'", "changed", "alarm_off", "rule not found"})
+        assert(!live(std::string("{\"id\":7,\"ok\":false,\"err\":\"") + err + "\"}"));
+    assert(!live("{\"id\":70,\"ok\":true}") && !live("") && !remote_reply_change_live(nullptr, 0, 7));   // another answer
+}
+
 int main() {
     levelTable();
     scriptSwitchAtFull();
@@ -418,6 +433,7 @@ int main() {
     alarmArmThatReplacesRefusedWhenOff();
     alarmOptionsRefusedWhenOff();
     alarmAnyWriteAllowedWhenOn();
+    alarmAlertFollowsWhatIsInEffect();
     otherDevicesUnaffected();
     ruleActionOnAlarmRefusedWhenOff();
     ruleTriggerOnAlarmAllowed();

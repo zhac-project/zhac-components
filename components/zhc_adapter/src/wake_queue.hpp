@@ -10,20 +10,29 @@
 // The adapter keeps the idempotent frames it sent to such a device and sends
 // them again right after the device next transmits -- it is awake then.
 //
-// A held write is dropped as soon as the device reports its key (applied, or
-// changed on the device since: a newer value must not be overwritten), after
-// kMaxTries resends, when the device answers it with a Write Attributes Response
-// (on_write_rsp), or after kMaxAgeMs. A held query has no key that proves
+// A held write is dropped as soon as the device reports a new value for its key
+// (applied, or changed on the device since: a newer value must not be
+// overwritten), after kMaxTries resends, when the device answers it with a Write
+// Attributes Response (on_write_rsp), or after kMaxAgeMs. A report of the value
+// it had before the write, such as a valve's hourly one, only says that it has
+// not heard the write yet. Switching something on is the exception: any report
+// of the key ends it. A water valve may have heard the ON, lost its report and
+// closed by its own timer, and a second ON would open it again. "Switching on"
+// is a boolean or the word ON written over off (wake_hold), or a device that
+// answers with a boolean false (wake_seen: a rule writes ON as the number 1);
+// a number going from 0 to 1 is a setting. A held query has no key that proves
 // it arrived and is resent once. Pure C++, no ESP-IDF, so the policy has a
 // host test (test/host); the adapter adds the lock, the task and the radio.
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 
 namespace zhac_wake {
 
-constexpr std::size_t   kSlots    = 16;
+constexpr std::size_t   kSlots    = 64;                    // all devices together: a rule can set 24 valves at once
 constexpr std::size_t   kKeyMax   = 47;                    // ATTR_KEY_MAX - 1: a z2m key, whole
 // The adapter's encode buffer (zhac_tz::kFrameMax): the largest ZCL frame one unfragmented APS frame carries with
 // network security (127 - MAC 11 - NWK 8 - NWK security 18 - APS 8 = 82 bytes). A Slacky thermostat's 10-transition
@@ -57,12 +66,21 @@ struct Frame {
     std::uint16_t gap_ms;
     std::uint32_t msg;
     std::uint32_t seq;
+    // The values (marks, below) a device that has not heard the write may still report. [0]: what the hub showed before
+    // the oldest unconfirmed write of the key; then what it showed before this one and the two before it. 0 = none.
+    std::uint32_t before[4];
 };
 
 // Safe to send twice: Tuya setData (0x00 / 0x04) and dataQuery (0x03) on
 // 0xEF00, and ZCL global (frame type 0) Write Attributes (0x02) and Write Attributes Undivided (0x03). Commands such
 // as a toggle or a scene recall are not held -- a second copy would act twice -- nor the reserved frame types 2 / 3.
 bool holdable(std::uint16_t cluster, const std::uint8_t* zcl, std::size_t len);
+
+// A value in 32 bits, to tell "the same again" from "changed": 21, 21.0 and "21" have one mark, as have true, "ON"
+// and 1. Two decimals, as the shadow keeps. Never 0, which stands for no value, nor kNewValue.
+constexpr std::uint32_t kNewValue = 1;   // no value's mark: whatever was shown, this is something else
+std::uint32_t number_mark(double v);
+std::uint32_t text_mark(const char* s);
 
 class Queue {
 public:
@@ -71,10 +89,13 @@ public:
     // the first copy went out with (0: nothing was sent). The held bytes carry the
     // library's placeholder TSN 0, not this number: the radio hook numbers its copy.
     // A frame of write `msg` (non-zero) first drops the key's frames of any other write.
+    // `shown` / `wanted`: the marks of the value the hub showed before the write and of the written one; with 0 for
+    // `shown` any report of the key ends the write. `gone` gets the frame a full queue pushed out.
     bool hold(std::uint64_t ieee, const char* key, bool query, std::uint8_t ep,
               std::uint16_t cluster, const std::uint8_t* bytes, std::size_t len,
               std::uint32_t now_ms, std::uint8_t sent_tsn = 0, std::uint16_t profile = 0,
-              std::uint8_t src_ep = 0, std::uint8_t part = 0, std::uint16_t gap_ms = 0, std::uint32_t msg = 0);
+              std::uint8_t src_ep = 0, std::uint8_t part = 0, std::uint16_t gap_ms = 0, std::uint32_t msg = 0,
+              std::uint32_t shown = 0, std::uint32_t wanted = 0, Frame* gone = nullptr);
 
     // A frame take_due handed out was sent with `tsn` (0: the send failed). The entry
     // keeps the last two TSNs sent, so a response to the copy before is still known.
@@ -82,8 +103,9 @@ public:
     void note_resend(const Frame& taken, std::uint8_t tsn);
 
     // `ieee` just transmitted from `nwk`. Drops its entries that expired, whose
-    // key it reported (reported(key) true) or that are out of tries; marks the
-    // rest due for a resend, at most once per kMinGapMs. Returns how many are due.
+    // key it reported with a new value (reported(key): the value's mark, 0 = not
+    // reported) or that are out of tries; marks the rest due for a resend, at
+    // most once per kMinGapMs. Returns how many are due.
     template <typename Reported>
     std::size_t on_wake(std::uint64_t ieee, std::uint16_t nwk, std::uint32_t now_ms,
                         Reported reported) {
@@ -91,7 +113,11 @@ public:
         for (auto& e : slots_) {
             if (!e.used || e.ieee != ieee) continue;
             if (now_ms - e.born_ms > kMaxAgeMs) { e = Frame{}; continue; }
-            if (!e.query && reported(static_cast<const char*>(e.key))) { e = Frame{}; continue; }
+            const std::uint32_t mark = e.query ? 0 : reported(static_cast<const char*>(e.key));
+            if (mark && std::find(std::begin(e.before), std::end(e.before), mark) == std::end(e.before)) {
+                e = Frame{};
+                continue;
+            }
             if (e.due) { e.nwk = nwk; ++due; continue; }
             if (now_ms - e.last_ms < kMinGapMs) continue;
             if (e.tries >= (e.query ? 1 : kMaxTries)) { e = Frame{}; continue; }

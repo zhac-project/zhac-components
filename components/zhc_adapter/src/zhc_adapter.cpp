@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cmath>
@@ -931,7 +932,8 @@ namespace {
 // device that sleeps between polls; note that a device just transmitted.
 void wake_hold(uint64_t ieee, const char* key, bool query, uint8_t ep,
                uint16_t cluster, const uint8_t* bytes, size_t len, uint8_t sent_tsn, uint16_t profile,
-               uint8_t src_ep = 0, uint8_t part = 0, uint16_t gap_ms = 0, uint32_t msg = 0);
+               uint8_t src_ep = 0, uint8_t part = 0, uint16_t gap_ms = 0, uint32_t msg = 0,
+               const zhc::Value* value = nullptr);
 void wake_seen(uint64_t ieee, uint16_t nwk, const zhc::DispatchResult* result);
 void wake_write_rsp(uint64_t ieee, uint16_t cluster, uint8_t tsn, const uint8_t* rec, size_t n);
 void write_rsp_heard(uint64_t ieee, uint16_t cluster_id, const uint8_t* zcl, size_t zcl_len);
@@ -2234,7 +2236,7 @@ static bool decode_frame(uint64_t ieee,
         drop_stale_raw_dps(ieee, *def, dp_span, result);
     }
     // The device just transmitted, so it is awake: resend what it missed
-    // (dropping what this frame reported, i.e. what it has applied).
+    // (dropping what this frame reported a new value for, i.e. what it has applied).
     wake_seen(ieee, ctx.device_nwk, &result);
     return result.any_matched;
 }
@@ -2304,20 +2306,51 @@ std::uint32_t wake_now_ms() {
     return static_cast<std::uint32_t>(esp_timer_get_time() / 1000);
 }
 
+// The wake queue's mark of a value, as the shadow keeps it (zhc_shadow_update_cb).
+std::uint32_t mark_of(const zhc::Value& v) {
+    switch (v.type) {
+        case zhc::ValueType::Bool:  return zhac_wake::number_mark(v.b);
+        case zhc::ValueType::Uint:  return zhac_wake::number_mark(static_cast<std::int32_t>(v.u));
+        case zhc::ValueType::Int:   return zhac_wake::number_mark(static_cast<std::int32_t>(v.i));
+        case zhc::ValueType::Float: return zhac_wake::number_mark(std::lround(v.f * 100.0f) / 100.0);
+        case zhc::ValueType::StringRef:
+            if (v.str) return zhac_wake::text_mark(v.str + (v.str[0] == kZclJsonMark));
+            break;
+        default: break;
+    }
+    return zhac_wake::kNewValue;   // a value the shadow does not keep
+}
+
 // `sent_tsn`: the TSN the radio hook numbered the first copy with (0: it did not go out), so the device's
 // Write Attributes Response, which echoes it, finds this entry (Queue::on_write_rsp).
 // `part` / `gap_ms` / `msg`: the frame's index in its write, the pause before it, the write (W6-H4: every frame of a
-// write is held, and resent in order with its pause).
+// write is held, and resent in order with its pause). `value`: the written value, for a write whose old value the
+// shadow still shows (the caller mirrors the new one after the send); null for a query and a frame after a pause.
 void wake_hold(uint64_t ieee, const char* key, bool query, uint8_t ep,
                uint16_t cluster, const uint8_t* bytes, size_t len, uint8_t sent_tsn, uint16_t profile,
-               uint8_t src_ep, uint8_t part, uint16_t gap_ms, uint32_t msg) {
+               uint8_t src_ep, uint8_t part, uint16_t gap_ms, uint32_t msg, const zhc::Value* value) {
     if (!g_is_sleepy || !g_wake_mtx || !g_wake_task) return;
     if (!query && !zhac_wake::holdable(cluster, bytes, len)) return;
     if (!g_is_sleepy(ieee)) return;
     bool held = false;
+    EXT_RAM_BSS_ATTR static char shown[ZHAC_TEXT_MAX];   // both under g_wake_mtx, off the caller's stack
+    EXT_RAM_BSS_ATTR static zhac_wake::Frame gone;
     if (xSemaphoreTake(g_wake_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
+        const bool known = value && g_state_text && g_state_text(ieee, key, shown, sizeof(shown));
+        const std::uint32_t wanted = value ? mark_of(*value) : 0;
+        std::uint32_t before = known ? zhac_wake::text_mark(shown) : 0;
+        // Switching on, a boolean or in words: any report ends it (wake_queue.hpp).
+        if (before == zhac_wake::number_mark(0) && wanted == zhac_wake::number_mark(1) &&
+            (value->type == zhc::ValueType::Bool || std::isalpha(static_cast<unsigned char>(shown[0])) ||
+             (value->type == zhc::ValueType::StringRef && std::isalpha(static_cast<unsigned char>(value->str[0])))))
+            before = 0;
+        gone.used = false;
         held = g_wake.hold(ieee, key, query, ep, cluster, bytes, len, wake_now_ms(), sent_tsn, profile, src_ep, part,
-                           gap_ms, msg);
+                           gap_ms, msg, before, wanted, &gone);
+        if (gone.used)
+            ESP_LOGW(TAG, "[wake] %u frames wait for sleeping devices already -- dropped 0x%016llx %s to keep 0x%016llx %s",
+                     unsigned(zhac_wake::kSlots), static_cast<unsigned long long>(gone.ieee), gone.key,
+                     static_cast<unsigned long long>(ieee), key);
         xSemaphoreGive(g_wake_mtx);
     }
     if (held) {
@@ -2329,8 +2362,11 @@ void wake_hold(uint64_t ieee, const char* key, bool query, uint8_t ep,
 void wake_seen(uint64_t ieee, uint16_t nwk, const zhc::DispatchResult* result) {
     if (!g_wake_mtx || !g_wake_task) return;
     if (xSemaphoreTake(g_wake_mtx, pdMS_TO_TICKS(50)) != pdTRUE) return;
-    const std::size_t due = g_wake.on_wake(ieee, nwk, wake_now_ms(), [result](const char* k) {
-        return result && result->merged.find(k) != nullptr;
+    const std::size_t due = g_wake.on_wake(ieee, nwk, wake_now_ms(), [result](const char* k) -> std::uint32_t {
+        const zhc::Value* v = result ? result->merged.find(k) : nullptr;
+        if (!v) return 0;
+        // A boolean false ends a write of ON, whatever type the ON had (wake_queue.hpp).
+        return v->type == zhc::ValueType::Bool && !v->b ? zhac_wake::kNewValue : mark_of(*v);
     });
     // The definition says the device listens now (EER53000's thermostat report): its held settings go (W6-H4).
     const std::size_t held = result && result->flush_queue ? g_held.flush(ieee, nwk) : 0;
@@ -2917,7 +2953,7 @@ bool send_encoded(uint64_t ieee, const char* key, const zhc::Value& value, uint1
     // Also when the send failed: a device asleep is exactly when it does. A held setting sent on its report is not.
     if (!flush)
         wake_hold(ieee, key, false, target_ep, r.cluster_id, frame, r.frame_size, sent_tsn, r.profile_id,
-                  r.src_endpoint, part, r.gap_ms, msg);
+                  r.src_endpoint, part, r.gap_ms, msg, &value);
     if (!main) return sent;
     // The reads the converter asked for go to the endpoint the command went to. Only after a command that left: a
     // read of a state nothing changed tells nothing.

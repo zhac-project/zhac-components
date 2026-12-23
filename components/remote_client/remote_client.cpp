@@ -124,6 +124,7 @@ struct RxItem {
     char*  json;
     size_t len;
 };
+static constexpr int kRxDepth = 32;   // a client opening its device list sends up to 30 commands at once
 
 // ── Hot path: publish_event ──────────────────────────────────────────────
 
@@ -277,8 +278,12 @@ static void ws_event_handler(void* /*arg*/, esp_event_base_t /*base*/,
                          d->payload_len, d->fin);
             if (!s.frame) break;
             RxItem item{ s.frame, s.len };
+            static bool warned = false;   // one line each time the queue fills up, not one per frame
+            if (uxQueueMessagesWaiting(s_rx_queue) == 0) warned = false;
             if (xQueueSend(s_rx_queue, &item, 0) != pdTRUE) {
                 heap_caps_free(s.frame);
+                if (!warned) ESP_LOGW(TAG, "rx: %d commands wait already, dropping new ones", kRxDepth);
+                warned = true;
             }
             // Wake the remote task to drain + dispatch RX now, instead of waiting out the 1 s
             // xEventGroupWaitBits timeout — that delay is why cloud commands/reconcile felt
@@ -325,18 +330,17 @@ static void send_auth_frame() {
 
 // ── RX dispatch ──────────────────────────────────────────────────────────
 
-// HL-02 (review 2026-11-26): while the relay dispatches a cloud write to the Alarm device, the start of the answer
-// to a change the dispatcher made ({"id":<id>,"ok":true), and whether that answer came. Only the task that set
+// HL-02 (review 2026-11-26): while the relay dispatches a cloud write to the Alarm device, the id of that command, and
+// whether the dispatcher answered that the change is in effect (remote_reply_change_live). Only the task that set
 // s_alarm_watch_task (task_remote, in handle_rx_frame) touches the rest; a reply from any other task is not read.
-static char                      s_alarm_watch[32];
-static size_t                    s_alarm_watch_len = 0;
+static uint32_t                  s_alarm_watch_id = 0;
 static bool                      s_alarm_taken = false;
 static std::atomic<TaskHandle_t> s_alarm_watch_task{nullptr};
 
 extern "C" void remote_client_send_reply(const char* json, size_t len) {
     // Before the link check: the hub took the change even when its answer cannot go out.
-    if (s_alarm_watch_task.load(std::memory_order_relaxed) == xTaskGetCurrentTaskHandle() && json &&
-        s_alarm_watch_len > 0 && len >= s_alarm_watch_len && std::memcmp(json, s_alarm_watch, s_alarm_watch_len) == 0)
+    if (s_alarm_watch_task.load(std::memory_order_relaxed) == xTaskGetCurrentTaskHandle() &&
+        remote_reply_change_live(json, len, s_alarm_watch_id))
         s_alarm_taken = true;
     if (!s_ws || s_state.load(std::memory_order_acquire) != REMOTE_STATE_READY) return;
     // The cloud's UTF-8 guard (utf8_seq.h), as in publish_event. The caller's buffer is const and almost
@@ -464,12 +468,10 @@ static void handle_rx_frame(const char* data, size_t len) {
         ESP_LOGI("cloud", "%s", line);
     }
 
-    // R19: the hub tells its owner of every cloud write to the Alarm device it took. The dispatcher answers a change
-    // it made {"id":<id>,"ok":true...}, sent synchronously from this task (remote_client_send_reply notes it).
+    // R19: the hub tells its owner of every cloud write to the Alarm device it took. The dispatcher's answer is sent
+    // synchronously from this task (remote_client_send_reply notes it).
     if (alarm_write) {
-        const int wn = snprintf(s_alarm_watch, sizeof(s_alarm_watch), "{\"id\":%lu,\"ok\":true",
-                                (unsigned long)(doc["id"] | (uint32_t)0));   // the id as dispatch_envelope reads it
-        s_alarm_watch_len = wn > 0 && (size_t)wn < sizeof(s_alarm_watch) ? (size_t)wn : 0;
+        s_alarm_watch_id = doc["id"] | (uint32_t)0;   // as dispatch_envelope reads it
         s_alarm_taken = false;
         s_alarm_watch_task.store(xTaskGetCurrentTaskHandle(), std::memory_order_relaxed);
     }
@@ -613,6 +615,12 @@ static void task_remote_body(void*) {
         // event handler may have posted data without setting a bit).
         RxItem rx{};
         while (xQueueReceive(s_rx_queue, &rx, 0) == pdTRUE) {
+            // An alert does not wait behind them: up to kRxDepth, and a bind alone can take 10 s. A failed send
+            // leaves READY (as below), so it is tried once, not before every command.
+            if (s_state.load(std::memory_order_acquire) == REMOTE_STATE_READY && !send_queued(s_alert_queue, true)) {
+                ESP_LOGW(TAG, "send failed: reconnecting");
+                step(REMOTE_EV_WSS_ERROR);
+            }
             handle_rx_frame(rx.json, rx.len);
             heap_caps_free(rx.json);
         }
@@ -766,7 +774,7 @@ static void remote_objects_init_once(void) {
     s_tx_queue   = xQueueCreate(CONFIG_ZHAC_REMOTE_TX_QUEUE_DEPTH, sizeof(TxItem));
     // As deep as the shared queue was: during an outage it held only alerts (nothing else waits offline).
     s_alert_queue = xQueueCreate(CONFIG_ZHAC_REMOTE_TX_QUEUE_DEPTH, sizeof(TxItem));
-    s_rx_queue   = xQueueCreate(4, sizeof(RxItem));
+    s_rx_queue   = xQueueCreate(kRxDepth, sizeof(RxItem));
     s_remote_evt = xEventGroupCreate();
 
     // Register the ws_server reply hook so dispatch_envelope replies

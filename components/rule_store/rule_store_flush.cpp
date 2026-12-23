@@ -4,8 +4,10 @@
 //
 // PSRAM-backed writeback cache for RuleSlot NVS commits. Mirrors the
 // zap_store_flush pattern. User-triggered edits (REST / WebUI) are
-// queued in RAM and flushed by a 1 s tick task, either on age (≥5 s) or
-// explicit `rule_store_flush_now()` (shutdown / OTA).
+// queued in RAM and written by the flush task: on its next 1 s tick, at once
+// when `rule_store_wait_saved()` wakes it, or by an explicit
+// `rule_store_flush_now()` (shutdown / OTA). A refused write is tried again
+// once a minute: each try can write and erase flash.
 //
 // Read consistency: `rule_store_load` + `rule_store_load_all` consult
 // the dirty table first — callers never observe stale NVS state even
@@ -34,7 +36,8 @@ static const char* TAG = "rule_flush";
 extern "C" esp_err_t rule_store_delete_err(uint16_t rule_id);
 
 static constexpr uint32_t FLUSH_TICK_MS   = 1000;
-static constexpr uint32_t MAX_AGE_MS      = 5 * 1000;
+static constexpr uint32_t RETRY_MS        = 60 * 1000;   // a refused write; a new edit of the rule goes at once
+static constexpr uint32_t SAVE_WAIT_MAX_MS = 2000;       // rule_store_wait_saved
 static constexpr size_t   DIRTY_CAP       = 64;  // concurrent dirty rules
 static constexpr uint32_t FLUSH_WAIT_POLL_MS = 10;    // barrier poll period
 // Barrier upper bound — ≫ worst-case NVS commit incl. page GC (tens of
@@ -52,7 +55,7 @@ enum DirtyState : uint8_t { CLEAN = 0, WRITE = 1, TOMBSTONE = 2 };
 //       flushes next cycle (the flusher's older snapshot is discarded —
 //       newer wins, no duplicate entry for the same rule_id possible).
 //   flushing + NVS failure → settle leaves state+payload untouched and
-//       retries next tick in place — no re-queue into a free slot, so a
+//       retries after RETRY_MS in place — no re-queue into a free slot, so a
 //       stale snapshot can never race a newer mark into a second slot.
 //
 // `state` keeps carrying the op while the write is in flight, so the
@@ -72,14 +75,15 @@ struct DirtySlot {
     uint8_t     state;       // DirtyState — pending op; CLEAN = slot free
     bool        flushing;    // NVS op for this slot is in flight
     bool        remarked;    // newer mark landed while flushing
-    uint32_t    marked_ms;
+    bool        failed;      // flash refused this op; cleared by a new mark
+    uint32_t    failed_ms;   // when, for RETRY_MS
     RuleSlot    slot;        // full payload for WRITE; zeroed for TOMBSTONE
 };
 }  // namespace
 
 static DirtySlot*        s_dirty = nullptr;  // allocated in PSRAM
 static SemaphoreHandle_t s_mtx   = nullptr;
-static bool              s_task_started = false;
+static TaskHandle_t      s_task  = nullptr;  // null: marks write at once
 
 static uint32_t now_ms() {
     return (uint32_t)(esp_timer_get_time() / 1000ULL);
@@ -123,19 +127,19 @@ static bool flush_slot(size_t idx) {
     if (snap.state == WRITE) {
         ok = rule_store_save(&snap.slot);
         if (!ok)
-            ESP_LOGE(TAG, "flush failed rule_id=0x%04x — retrying next tick",
+            ESP_LOGE(TAG, "flush failed rule_id=0x%04x — trying again in a minute",
                      snap.rule_id);
     } else if (snap.state == TOMBSTONE) {
         // Tri-state settle (P1-T8): not-found is fine for a tombstone
         // created before any commit landed — nothing to erase, settle it.
         // A genuine erase/commit failure must keep the tombstone pending
-        // (retry next tick per the FLUSHING protocol): settling it would
+        // (retry later per the FLUSHING protocol): settling it would
         // let the deleted rule resurrect from NVS on reboot.
         esp_err_t de = rule_store_delete_err(snap.rule_id);
         ok = (de == ESP_OK) || (de == ESP_ERR_NVS_NOT_FOUND);
         if (!ok)
             ESP_LOGE(TAG, "tombstone flush failed rule_id=0x%04x: %s — "
-                          "retrying next tick",
+                          "trying again in a minute",
                      snap.rule_id, esp_err_to_name(de));
     }
 
@@ -153,67 +157,71 @@ static bool flush_slot(size_t idx) {
         s_dirty[idx].remarked = false;
     } else if (ok) {
         s_dirty[idx].state = CLEAN;    // durable — readers may use NVS now
+    } else {
+        // The slot still holds the same op+payload → retried in place. No
+        // free-slot hunt, nothing to drop on a full table — supersedes the
+        // F37 re-queue fallback.
+        s_dirty[idx].failed    = true;
+        s_dirty[idx].failed_ms = now_ms();
     }
-    // (!ok && !remarked): slot still holds the same op+payload → retried
-    // next tick in place. No free-slot hunt, nothing to drop on a full
-    // table — supersedes the F37 re-queue fallback.
     xSemaphoreGive(s_mtx);
     return ok;
 }
 
-void rule_store_mark_dirty(const RuleSlot* slot) {
-    if (!slot) return;
-    if (!s_mtx || !s_task_started || !s_dirty) {
-        if (!rule_store_save(slot))
-            ESP_LOGE(TAG, "rule 0x%04x NOT saved -- store not initialised? (rule_store_init)",
-                     slot->rule_id);
-        return;
-    }
-    xSemaphoreTake(s_mtx, portMAX_DELAY);
-    int idx = find_slot_locked(slot->rule_id);
-    if (idx < 0) idx = find_free_locked();
-    if (idx < 0) {
-        xSemaphoreGive(s_mtx);
-        ESP_LOGW(TAG, "dirty table full — immediate save rule_id=0x%04x",
-                 slot->rule_id);
-        if (!rule_store_save(slot))
-            ESP_LOGE(TAG, "rule 0x%04x NOT saved -- store not initialised? (rule_store_init)",
-                     slot->rule_id);
-        return;
-    }
-    s_dirty[idx].rule_id   = slot->rule_id;
-    s_dirty[idx].state     = WRITE;
-    s_dirty[idx].marked_ms = now_ms();
-    s_dirty[idx].slot      = *slot;
-    // Mark landed while this slot's previous op is mid-NVS-write: tell the
-    // flusher to leave the slot pending so this newer payload flushes too.
-    s_dirty[idx].remarked  = s_dirty[idx].flushing;
-    xSemaphoreGive(s_mtx);
+// Without the task or a free slot: written on the caller's task, which gets the result here.
+static bool save_now(const RuleSlot* slot) {
+    if (rule_store_save(slot)) return true;
+    ESP_LOGE(TAG, "rule 0x%04x NOT saved -- flash full, or store not initialised? (rule_store_init)",
+             slot->rule_id);
+    return false;
+}
+static bool delete_now(uint16_t rule_id) {
+    const esp_err_t e = rule_store_delete_err(rule_id);
+    return e == ESP_OK || e == ESP_ERR_NVS_NOT_FOUND;
 }
 
-void rule_store_mark_delete(uint16_t rule_id) {
-    if (!s_mtx || !s_task_started || !s_dirty) {
-        rule_store_delete(rule_id);
-        return;
-    }
+// Puts an op into the rule's slot, or a free one. False: the table is full.
+static bool mark(uint16_t rule_id, DirtyState op, const RuleSlot* slot) {
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     int idx = find_slot_locked(rule_id);
     if (idx < 0) idx = find_free_locked();
-    if (idx < 0) {
-        xSemaphoreGive(s_mtx);
-        ESP_LOGW(TAG, "dirty table full — immediate delete rule_id=0x%04x",
-                 rule_id);
-        rule_store_delete(rule_id);
-        return;
+    if (idx >= 0) {
+        DirtySlot& d = s_dirty[idx];
+        d.rule_id = rule_id;
+        d.state   = op;
+        d.failed  = false;
+        if (slot) d.slot = *slot;
+        else      memset(&d.slot, 0, sizeof(d.slot));
+        // Mark landed while this slot's previous op is mid-NVS-write: tell the
+        // flusher to leave the slot pending so this newer op is applied too.
+        d.remarked = d.flushing;
     }
-    s_dirty[idx].rule_id   = rule_id;
-    s_dirty[idx].state     = TOMBSTONE;
-    s_dirty[idx].marked_ms = now_ms();
-    memset(&s_dirty[idx].slot, 0, sizeof(RuleSlot));
-    // See rule_store_mark_dirty: keep the slot pending if a write for its
-    // previous op is in flight — the tombstone must still be applied.
-    s_dirty[idx].remarked  = s_dirty[idx].flushing;
     xSemaphoreGive(s_mtx);
+    if (idx < 0) ESP_LOGW(TAG, "dirty table full — writing rule_id=0x%04x at once", rule_id);
+    return idx >= 0;
+}
+
+bool rule_store_mark_dirty(const RuleSlot* slot) {
+    if (!slot) return false;
+    return (s_task && mark(slot->rule_id, WRITE, slot)) || save_now(slot);
+}
+
+bool rule_store_mark_delete(uint16_t rule_id) {
+    return (s_task && mark(rule_id, TOMBSTONE, nullptr)) || delete_now(rule_id);
+}
+
+bool rule_store_wait_saved(uint16_t rule_id) {
+    if (!s_task) return true;   // written by the mark
+    xTaskNotifyGive(s_task);
+    for (uint32_t waited = 0;; waited += FLUSH_WAIT_POLL_MS) {
+        xSemaphoreTake(s_mtx, portMAX_DELAY);
+        const int  idx    = find_slot_locked(rule_id);
+        const bool failed = idx >= 0 && s_dirty[idx].failed;
+        xSemaphoreGive(s_mtx);
+        if (idx < 0) return true;
+        if (failed || waited >= SAVE_WAIT_MAX_MS) return false;
+        vTaskDelay(pdMS_TO_TICKS(FLUSH_WAIT_POLL_MS));
+    }
 }
 
 // Durability barrier: wait (bounded) until no slot has an NVS op in
@@ -261,7 +269,7 @@ void rule_store_flush_now() {
 // F-02 fix: distinguish "found-as-tombstone" from "not in overlay" via
 // out_tombstoned (NULL allowed). Both still return false, but the
 // caller (rule_store_load) checks the flag to skip the NVS fallthrough
-// — otherwise a deleted rule reappears until flush_task fires (~5 s),
+// — otherwise a deleted rule reappears until flush_task fires,
 // and permanently if power is cut before flush.
 extern "C" bool rule_store_load_overlay(uint16_t rule_id, RuleSlot* out,
                                          bool* out_tombstoned) {
@@ -304,18 +312,17 @@ extern "C" void rule_store_foreach_dirty(
 }
 
 static void flush_task(void*) {
-    ESP_LOGI(TAG, "rule_store flush task started (cap=%u, max_age=%lums)",
-             (unsigned)DIRTY_CAP, (unsigned long)MAX_AGE_MS);
+    ESP_LOGI(TAG, "rule_store flush task started (cap=%u)", (unsigned)DIRTY_CAP);
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(FLUSH_TICK_MS));
-        const uint32_t now = now_ms();
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(FLUSH_TICK_MS));   // rule_store_wait_saved wakes it
         size_t due[DIRTY_CAP];
         size_t due_n = 0;
         xSemaphoreTake(s_mtx, portMAX_DELAY);
+        const uint32_t now = now_ms();   // under the lock: never before a failed_ms that flush_now set
         for (size_t i = 0; i < DIRTY_CAP; i++) {
             // flushing slots are owned by another flusher — skip.
             if (s_dirty[i].state == CLEAN || s_dirty[i].flushing) continue;
-            if (now - s_dirty[i].marked_ms >= MAX_AGE_MS) {
+            if (!s_dirty[i].failed || now - s_dirty[i].failed_ms >= RETRY_MS) {
                 due[due_n++] = i;
             }
         }
@@ -325,7 +332,7 @@ static void flush_task(void*) {
 }
 
 void rule_store_flush_init() {
-    if (s_task_started) return;
+    if (s_task) return;
     if (!s_mtx) s_mtx = xSemaphoreCreateMutex();
     configASSERT(s_mtx);
     if (!s_dirty) {
@@ -335,20 +342,17 @@ void rule_store_flush_init() {
         if (!s_dirty) {
             ESP_LOGE(TAG, "PSRAM alloc failed — writeback disabled, "
                           "edits go direct to NVS");
-            s_task_started = false;
             return;
         }
     }
-    s_task_started = true;
     // 3072 was overflowing under burst: due[DIRTY_CAP]=256B + NVS commit
     // path (~2 KB) + printf in log line (~1.5 KB) easily exceeds. 6144
     // gives ~2x headroom and matches other NVS-touching tasks.
     if (zhac_task_create(flush_task, "rule_flush", zhac::stack::kRuleFlush,
-                    nullptr, 3, nullptr) != pdPASS) {
-        // P1-T8: with the flag left true, marks would defer into a table
-        // no task ever drains. Roll back so they fall through to the
-        // direct rule_store_save/_delete path.
-        s_task_started = false;
+                    nullptr, 3, &s_task) != pdPASS) {
+        // P1-T8: marks must not defer into a table no task ever drains;
+        // without a handle they take the direct rule_store_save/_delete path.
+        s_task = nullptr;
         ESP_LOGE(TAG, "flush task create failed — writeback disabled, "
                       "edits go direct to NVS");
     }

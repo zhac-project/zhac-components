@@ -63,22 +63,24 @@ int main() {
     g_close_fn(nullptr, 101);                // httpd runs the close
 
     g_closes.clear();
-    g_now_us += 1000; add_client(103);       // the table: 102 (signed in), 103, 104 (not yet)
+    for (int fd : {106, 107, 108}) { add_client(fd); ws_server_fd_set_authed(fd); }
+    CHECK(g_closes.empty() && ws_server_client_count() == 4, "a tablet, a desktop tab and two phones are open together");
+    g_now_us += 1000; add_client(103);       // the table: four signed in, 103, 104 (not yet)
     g_now_us += 1000; add_client(104);
     g_now_us += 1000; add_client(105);       // full: the oldest unsigned (103) makes room
-    CHECK(closed(103) && !closed(104) && !closed(102) && !closed(105) && ws_server_client_count() == 3,
+    CHECK(closed(103) && !closed(104) && !closed(102) && !closed(105) && ws_server_client_count() == 6,
           "full table: the oldest socket that has not signed in is closed to admit the new one");
     g_closes.clear();
     httpd_req_t frame{HTTP_DELETE, reinterpret_cast<void*>(static_cast<intptr_t>(103))};
     g_ws_uri->handler(&frame);               // a frame from 103 before its close ran
-    CHECK(g_closes.empty() && ws_server_client_count() == 3, "a socket being closed is not adopted again by its next frame");
+    CHECK(g_closes.empty() && ws_server_client_count() == 6, "a socket being closed is not adopted again by its next frame");
     g_close_fn(nullptr, 103);
 
     ws_server_set_api_token(nullptr);
     g_now_us += 10'000'000;
     ws_server_sign_in_sweep(g_now_us);
     CHECK(!closed(104), "sign-in deadline: nothing is closed while no token is set");
-    for (int fd : {102, 104, 105}) g_close_fn(nullptr, fd);
+    for (int fd : {102, 104, 105, 106, 107, 108}) g_close_fn(nullptr, fd);
 
     // ── HS-03: the request deadline ───────────────────────────────────────
     int sv[2];

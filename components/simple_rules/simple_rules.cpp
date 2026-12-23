@@ -726,18 +726,20 @@ static uint8_t execute_rule(const ParsedRule& rule, const char* event_val,
                 if (tmr && xTimerStop(tmr, 0) != pdPASS) fail();
                 break;
             }
+            // Not pdMS_TO_TICKS: it multiplies in 32 bits, so 2 h came out as 48 minutes.
+            const TickType_t ticks = (TickType_t)((uint64_t)ms * configTICK_RATE_HZ / 1000);
             // P1-T8: block-time-0 timer commands return pdFAIL on a full
             // timer command queue — previously ignored, so the rule's
             // timer action was silently lost. Warn (once per boot, this
             // can fire per event under a storm) so it's visible.
             bool armed = true;
             if (tmr) {
-                if (xTimerChangePeriod(tmr, pdMS_TO_TICKS(ms), 0) != pdPASS)
+                if (xTimerChangePeriod(tmr, ticks, 0) != pdPASS)
                     armed = false;
                 if (xTimerReset(tmr, 0) != pdPASS)
                     armed = false;
             } else {
-                tmr = xTimerCreate("rule_tmr", pdMS_TO_TICKS(ms),
+                tmr = xTimerCreate("rule_tmr", ticks,
                                    pdFALSE, (void*)(uintptr_t)(uint8_t)idx, timer_cb);
                 if (!tmr || xTimerStart(tmr, 0) != pdPASS)
                     armed = false;
@@ -1159,6 +1161,28 @@ static void name_parse_failure(ParseResult r) {
     }
 }
 
+// Takes a rule out of the cache. Caller holds s_mutex.
+static bool uncache_locked(uint16_t rule_id) {
+    for (uint16_t i = 0; i < s_rule_count; i++) {
+        if (s_rules[i].rule_id != rule_id) continue;
+        s_rules[i] = s_rules[--s_rule_count];
+        cron_cache_invalidate();   // F27: slot→rule mapping changed
+        return true;
+    }
+    return false;
+}
+
+// The end of a change to an existing rule, with s_mutex given back: waits for the flash write. Refused, the change
+// stays in effect and the flush task keeps trying, so what comes back is a warning in dsl_last_error().
+static bool change_saved(uint16_t rule_id, bool queued) {
+    if (queued && rule_store_wait_saved(rule_id)) return true;
+    xSemaphoreTakeRecursive(s_mutex, portMAX_DELAY);
+    dsl_set_last_error("Not saved: the hub's storage is full or did not answer. The change works until a restart; "
+                       "the hub tries to save it again every minute.");
+    xSemaphoreGiveRecursive(s_mutex);
+    return false;
+}
+
 bool simple_rules_check(const char* dsl, char* err, size_t cap) {
     if (err && cap) err[0] = '\0';
     xSemaphoreTakeRecursive(s_mutex, portMAX_DELAY);
@@ -1223,10 +1247,8 @@ bool simple_rules_add(const char* name, const char* dsl,
     }
     slot.src_len      = (uint16_t)dsl_len;   // validated < sizeof(slot.src) above
     memcpy(slot.src, dsl, dsl_len);
-    // Deferred NVS commit — in-memory s_rules is authoritative at runtime;
-    // PSRAM writeback task flushes to flash ≤5 s later. Saves ~10–50 ms
-    // per REST round-trip and cuts flash wear on rapid edits.
-    rule_store_mark_dirty(&slot);
+    // Queued here, under the lock; the flush task writes it, and the wait for that comes after the lock.
+    const bool queued = rule_store_mark_dirty(&slot);
     r.enabled = enabled;
     memcpy(r.name, slot.name, sizeof(r.name));
     ParsedRule& added = s_rules[s_rule_count++];
@@ -1234,10 +1256,20 @@ bool simple_rules_add(const char* name, const char* dsl,
     simple_rules_resolve_names(&added, 1);
     seed(added, nullptr);      // the door already open: its heartbeat must not fire
     cron_cache_invalidate();   // F27
-    if (out_rule_id) *out_rule_id = id;
     xSemaphoreGiveRecursive(s_mutex);
-    publish_changed(id, RULE_CHANGE_ADDED);
-    return true;
+    publish_changed(id, RULE_CHANGE_ADDED);   // live from here on, so announced before the wait
+    if (queued && rule_store_wait_saved(id)) {
+        if (out_rule_id) *out_rule_id = id;
+        return true;
+    }
+    // Taken back everywhere: the cache, the pending table, and flash in case a late write still lands.
+    xSemaphoreTakeRecursive(s_mutex, portMAX_DELAY);
+    uncache_locked(id);
+    rule_store_mark_delete(id);
+    dsl_set_last_error("Not saved: the hub's storage is full or did not answer. The rule was not added.");
+    xSemaphoreGiveRecursive(s_mutex);
+    publish_changed(id, RULE_CHANGE_DELETED);
+    return false;
 }
 
 bool simple_rules_update(uint16_t rule_id,
@@ -1293,7 +1325,7 @@ bool simple_rules_update(uint16_t rule_id,
     }
     slot.src_len      = (uint16_t)dsl_len;   // validated < sizeof(slot.src) above
     memcpy(slot.src, dsl, dsl_len);
-    rule_store_mark_dirty(&slot);  // deferred NVS commit (see simple_rules_add)
+    const bool queued = rule_store_mark_dirty(&slot);
     if (cache_idx >= 0) {
         ParsedRule& cur = s_rules[cache_idx];
         r.enabled = was_enabled;
@@ -1306,31 +1338,26 @@ bool simple_rules_update(uint16_t rule_id,
     }
     xSemaphoreGiveRecursive(s_mutex);
     publish_changed(rule_id, RULE_CHANGE_UPDATED);
-    return true;
+    return change_saved(rule_id, queued);
 }
 
 bool simple_rules_delete(uint16_t rule_id) {
     xSemaphoreTakeRecursive(s_mutex, portMAX_DELAY);
-    bool found = false;
-    for (uint16_t i = 0; i < s_rule_count; i++) {
-        if (s_rules[i].rule_id == rule_id) {
-            s_rules[i] = s_rules[--s_rule_count];
-            cron_cache_invalidate();   // F27: slot→rule mapping changed
-            found = true;
-            break;
+    // Not in the cache: a rule may exist on disk alone, if MAX_CACHED_RULES
+    // was exceeded at load time. Only emit the tombstone when either side had it.
+    if (!uncache_locked(rule_id)) {
+        RuleSlot tmp{};
+        if (!rule_store_load(rule_id, &tmp)) {
+            dsl_set_last_error("rule not found");
+            xSemaphoreGiveRecursive(s_mutex);
+            return false;
         }
     }
+    // Under the lock: a reload in between would take the rule from the store again.
+    const bool queued = rule_store_mark_delete(rule_id);
     xSemaphoreGiveRecursive(s_mutex);
-    // Also check the NVS-backed store — a rule may exist on disk but be
-    // absent from the in-memory cache if MAX_CACHED_RULES was exceeded
-    // at load time. Only emit the tombstone when either side had it.
-    if (!found) {
-        RuleSlot tmp{};
-        if (!rule_store_load(rule_id, &tmp)) return false;
-    }
-    rule_store_mark_delete(rule_id);  // deferred NVS commit
     publish_changed(rule_id, RULE_CHANGE_DELETED);
-    return true;
+    return change_saved(rule_id, queued);
 }
 
 bool simple_rules_enable(uint16_t rule_id, bool enabled) {
@@ -1338,9 +1365,13 @@ bool simple_rules_enable(uint16_t rule_id, bool enabled) {
     // write would otherwise be overwritten with the old text (review LU-06).
     xSemaphoreTakeRecursive(s_mutex, portMAX_DELAY);
     RuleSlot slot{};
-    if (!rule_store_load(rule_id, &slot)) { xSemaphoreGiveRecursive(s_mutex); return false; }
+    if (!rule_store_load(rule_id, &slot)) {
+        dsl_set_last_error("rule not found");
+        xSemaphoreGiveRecursive(s_mutex);
+        return false;
+    }
     slot.enabled = enabled ? 1 : 0;
-    rule_store_mark_dirty(&slot);  // deferred NVS commit
+    const bool queued = rule_store_mark_dirty(&slot);
     for (uint16_t i = 0; i < s_rule_count; i++) {
         if (s_rules[i].rule_id == rule_id) {
             s_rules[i].enabled = enabled;
@@ -1363,7 +1394,7 @@ bool simple_rules_enable(uint16_t rule_id, bool enabled) {
     }
     xSemaphoreGiveRecursive(s_mutex);
     publish_changed(rule_id, RULE_CHANGE_UPDATED);
-    return true;
+    return change_saved(rule_id, queued);
 }
 
 uint16_t simple_rules_list(RuleSlot* out, uint16_t max_count) {

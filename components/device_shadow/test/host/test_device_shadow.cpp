@@ -1225,6 +1225,18 @@ int main() {
         device_shadow_process(&md, &sides[1], 1);
         CHECK(g_stub_change_period_calls == arms1 + 1 && g_stub_last_period == pdMS_TO_TICKS(120u * 1000u),
               "both clear: the 120 s count starts");
+
+        // Hours: 7200 s in milliseconds times the tick rate does not fit 32 bits.
+        CHECK(device_shadow_set_no_occupancy_since(M, 65535), "the longest interval");
+        zcl_attr_set_int(&sides[0], "occupancy_left", 1, VAL_BOOL);
+        device_shadow_process(&md, sides, 1);
+        zcl_attr_set_int(&sides[0], "occupancy_left", 0, VAL_BOOL);
+        device_shadow_process(&md, sides, 1);
+        CHECK(g_stub_last_period == 65535u * 1000u, "no_occupancy_since 65535 starts at 65535 s");
+        CHECK(device_shadow_set_no_occupancy_since(M, 0) && device_shadow_set_occupancy_timeout(M, 7200), "a 2 h occupancy timeout");
+        zcl_attr_set_int(&sides[0], "occupancy_left", 1, VAL_BOOL);
+        device_shadow_process(&md, sides, 1);
+        CHECK(g_stub_last_period == 7200u * 1000u, "occupancy_timeout 7200 starts at two hours, not 48 minutes");
     }
 
     // ── G20 optimistic text value (an enum the device reported as text) ────
@@ -1533,6 +1545,9 @@ int main() {
         device_shadow_process(&wd, va, 1);
         CHECK(g_stub_change_period_calls == arms0 + 2 && device_shadow_get_vibration_timeout(W) == 0,
               "no default: no timer");
+        CHECK(device_shadow_set_vibration_default(V, 7200), "a definition's 2 h reset");
+        device_shadow_process(&vd, va, 1);
+        CHECK(g_stub_last_period == 7200u * 1000u, "it starts at two hours");
         device_shadow_remove(V);
         CHECK(device_shadow_get_vibration_timeout(V) == 0, "a hard remove forgets it");
     }

@@ -13,20 +13,19 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(COMPONENTS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../..)
 
-add_executable(rule_store_host_test
-    test_rule_store.cpp
-    stubs/nvs_stub.cpp
-    ${COMPONENTS_DIR}/rule_store/rule_store.cpp
-    ${COMPONENTS_DIR}/rule_store/rule_store_flush.cpp
-)
-
-target_include_directories(rule_store_host_test PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/stubs
-    ${COMPONENTS_DIR}/rule_store/include
-    ${COMPONENTS_DIR}/zap_common/include
-)
-
-target_compile_options(rule_store_host_test PRIVATE -Wall -Wextra -Werror)
-
 enable_testing()
-add_test(NAME rule_store_host COMMAND rule_store_host_test)
+foreach(t rule_store save_result)
+    add_executable(${t}_host_test
+        test_${t}.cpp
+        stubs/nvs_stub.cpp
+        ${COMPONENTS_DIR}/rule_store/rule_store.cpp
+        ${COMPONENTS_DIR}/rule_store/rule_store_flush.cpp
+    )
+    target_include_directories(${t}_host_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/stubs
+        ${COMPONENTS_DIR}/rule_store/include
+        ${COMPONENTS_DIR}/zap_common/include
+    )
+    target_compile_options(${t}_host_test PRIVATE -Wall -Wextra -Werror)
+    add_test(NAME ${t}_host COMMAND ${t}_host_test)
+endforeach()

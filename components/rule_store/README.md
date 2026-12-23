@@ -2,8 +2,8 @@
 
 NVS-backed persistence for `RuleSlot` blobs with a PSRAM writeback
 cache. `simple_rules` parses and dispatches; `rule_store` keeps the
-authoritative on-flash copy. CRUD is synchronous, NVS commits are
-batched on a 1 s tick task to spare flash wear in the REST edit path.
+authoritative on-flash copy. CRUD is synchronous; an edit is queued and
+written by one flush task, and the caller can wait for the result.
 
 ## Where it sits
 
@@ -13,7 +13,7 @@ REST / WS  ──► simple_rules_add/update/delete
                           ▼
                   rule_store_mark_dirty()        ─┐
                   rule_store_mark_delete()       ─┤  PSRAM dirty table (cap 64)
-                                                  │
+                  rule_store_wait_saved()        ─┤  (wakes the task, up to 2 s)
                                                   ▼
                                        1 s flush_task ──► nvs_set_blob / nvs_erase_key
                                                                    │
@@ -48,12 +48,13 @@ defined in `zap_common.h` so this header is small (~50 lines).
 | Symbol | Notes |
 |---|---|
 | `void rule_store_flush_init()` | Spawn the 1 s flush task. Idempotent. |
-| `void rule_store_mark_dirty(const RuleSlot*)` | Queue a save into the PSRAM dirty table. Flushed on age ≥ 5 s or on `rule_store_flush_now`. |
-| `void rule_store_mark_delete(uint16_t rule_id)` | Queue a tombstone. Overrides any pending dirty-write for the same id. |
+| `bool rule_store_mark_dirty(const RuleSlot*)` | Queue a save into the PSRAM dirty table. Written on the task's next tick, or at once by `rule_store_wait_saved` / `rule_store_flush_now`. False only when it had to be written on the spot (no task, table full) and flash refused it. |
+| `bool rule_store_mark_delete(uint16_t rule_id)` | Queue a tombstone. Overrides any pending dirty-write for the same id. False as above. |
+| `bool rule_store_wait_saved(uint16_t rule_id)` | Wake the flush task and wait, 2 s at most, until the rule's latest edit is in flash. False: refused, or not in time; the edit stays pending. |
 | `void rule_store_flush_now()` | Synchronous full flush. Call from shutdown handlers / OTA handoff. |
 
 `rule_store_load` / `_load_all` consult the dirty table first, so
-read-after-write is consistent inside the 5 s flush window.
+read-after-write is consistent while an edit is pending.
 
 ## Important constants & sizes
 
@@ -65,7 +66,8 @@ read-after-write is consistent inside the 5 s flush window.
 | `ZAP_MAX_RULES` | 256 | upper bound on stored rules |
 | `DIRTY_CAP` | 64 | concurrent dirty writeback slots |
 | `FLUSH_TICK_MS` | 1000 | flush_task wake interval |
-| `MAX_AGE_MS` | 5000 | age that triggers commit |
+| `RETRY_MS` | 60000 | pause before a refused write is tried again |
+| `SAVE_WAIT_MAX_MS` | 2000 | longest `rule_store_wait_saved` |
 | Schema version | implicit via blob length | length mismatch = wipe row |
 
 NVS partition sized to comfortably hold 256 × 536 B blobs + namespace
@@ -94,7 +96,7 @@ every load verifies. Mismatch / wrong size → log + erase the key
 ## Threading & concurrency
 
 - One internal task: `flush_task` (low priority, small stack), wakes
-  every `FLUSH_TICK_MS`.
+  every `FLUSH_TICK_MS` or when `rule_store_wait_saved` notifies it.
 - One mutex (`s_mtx`) protects the dirty table; the synchronous
   CRUD helpers lock briefly around `nvs_*` calls.
 - `rule_store_flush_now` is the only path that drains the dirty
@@ -107,9 +109,9 @@ every load verifies. Mismatch / wrong size → log + erase the key
 | `nvs_open` fails at init | Logs error; CRUD returns false; `simple_rules` runs in RAM-only mode |
 | Blob length ≠ `sizeof(RuleSlot)` on load | Logs `"size mismatch key=r_XXXX — queued for erase"`, erased on the same iteration |
 | CRC32 mismatch on load | Logs `"CRC32 mismatch key=r_XXXX — queued for erase"`, erased |
-| Power loss inside the 5 s flush window | Up to 5 s of REST edits lost — accepted trade for flash wear |
-| `DIRTY_CAP` exceeded | Mark functions log warning; oldest writes flushed inline |
-| `nvs_set_blob` ENOSPC | Logs; `simple_rules_add` propagates failure to UI |
+| Power loss before the write | The edit is lost; its caller has not been told "saved" yet |
+| `DIRTY_CAP` exceeded | Mark functions log a warning and write on the caller's task |
+| `nvs_set_blob` ENOSPC | Logs; `rule_store_wait_saved` returns false, `simple_rules_*` tell the UI; tried again once a minute |
 
 ## Integration example
 
@@ -128,7 +130,8 @@ slot.enabled = 1;
 slot.src_len = (uint16_t)strlen(dsl);
 strncpy(slot.name, name, sizeof(slot.name)-1);
 memcpy(slot.src, dsl, slot.src_len);
-rule_store_mark_dirty(&slot);   // returns immediately; commit within 5 s
+bool ok = rule_store_mark_dirty(&slot);           // returns immediately
+ok = ok && rule_store_wait_saved(slot.rule_id);   // holding no lock
 
 // Shutdown / OTA:
 rule_store_flush_now();
@@ -140,8 +143,8 @@ rule_store_flush_now();
   blob grew 512 → 536 B. Old 512-byte rows fail length validation
   and are erased on first load (early-dev migration).
 - **PSRAM writeback cache** (mirrors `zap_store_flush`): REST edits
-  queue into the dirty table; the 1 s flush_task batches commits to
-  spare flash. Reads consult the dirty table for consistency.
+  queue into the dirty table; the flush_task writes them. Reads consult
+  the dirty table for consistency.
 
 ## Cross-references
 
