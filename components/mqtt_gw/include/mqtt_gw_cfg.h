@@ -2,13 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // mqtt_gw_cfg — the local MQTT client's settings, NVS-backed (namespace
-// "mqtt_cfg": enabled, broker_url, root_topic, client_id). One implementation
-// for every build that runs the client itself (wired, mono); the dual-chip S3
-// keeps its own settings handler with the RainMaker uplink logic.
-//
-// Before this file the single-chip build's setters did not persist and
-// nothing loaded the settings at boot, so a broker configured in Settings
-// was gone after the next reboot.
+// "mqtt_cfg": enabled, broker_url, root_topic, client_id).
 #pragma once
 #include "ArduinoJson.h"
 

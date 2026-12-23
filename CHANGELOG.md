@@ -71,8 +71,25 @@ Not tested on hardware yet.
 - **Registry components at exact versions** (review 2026-12-16 R20): `espressif/esp_websocket_client` 1.8.0 and
   `georgik/lua` 5.5.0~7 (were `^1.5` and `^5.5.0~7`), what the firmware builds resolved and were tested with.
 
+### Removed
+
+- **The parts of the two-chip hub**: `hap_protocol`, `hap_session`, `hap_json`, `znp_driver`, the ZNP half of `zigbee_mgr`,
+  the P4 relay variants of `mqtt_gw` and `tg_gw`, and the uplink mode in `zap_store`. No firmware compiled them.
+  `zigbee_mgr` now holds only what every build uses, and `mqtt_gw` needs no build property any more.
+- **Functions nobody called**: `lua_engine_dispatch`, `lua_engine_scheduler_stop`, `simple_rules_set_error_cb`,
+  `device_backend_find_by_ieee` and nine members of `DeviceBackend`, the stack table and the unused sizes in
+  `task_stacks.h`, the adapter's own timer pool.
+- **remote_client: the weak defaults of the hooks in `remote_allow.h`.** The firmware defines them all; a missing one is a
+  link error now, not a silent refusal. Names of commands and events no hub has are gone from the allow lists.
+
 ### Fixed
 
+- **Rules that could never run are refused when they are saved**, with the reason: a schedule the hub cannot read (Sunday
+  as `7`, `MON`, `@daily`), a timer outside 1 to 8 or a time like `5m`, text after `ENDON`, words behind an action's last
+  argument. Until now all of them were saved as OK. A rule that is already stored still loads.
+- **Motion that was on at a restart ends again.** A motion or vibration state stayed on until the sensor's next report,
+  and a running "no motion since" count was lost, so a light waiting for the end of motion stayed on.
+  `zhc_shadow_resume_timers()` starts these countdowns again at boot.
 - **Report throttle no longer loses values** (`device_shadow`, option `throttle_ms`). Every report inside the window was
   dropped, so a sensor that sends one value per message, 40 ms apart (air monitor `_TZE200_mja3fuja`), kept almost only
   the first: with 500 ms, 2 % of its CO2 readings got through. The first report still passes at once; the later ones wait,
