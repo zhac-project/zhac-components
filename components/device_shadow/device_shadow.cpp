@@ -909,23 +909,24 @@ static void reset_apply_locked(DeviceShadowEntry* e) {
 // Seconds in ticks. Not pdMS_TO_TICKS(s * 1000): its product with the tick rate wraps above 71 minutes.
 static TickType_t ticks_of_s(uint16_t s) { return (TickType_t)((uint64_t)s * configTICK_RATE_HZ); }
 
+// (Re)start one of the entry's one-shot timers, created on first use, for `s` seconds. False: no timer heap.
+// Caller holds s_mutex.
+static bool arm_reset(TimerHandle_t* t, const char* name, DeviceShadowEntry* e, uint16_t s, TimerCallbackFunction_t cb) {
+    if (!*t) *t = xTimerCreate(name, ticks_of_s(s), pdFALSE, static_cast<void*>(e), cb);
+    if (!*t) return false;
+    xTimerChangePeriod(*t, ticks_of_s(s), 0);
+    xTimerReset(*t, 0);
+    return true;
+}
+
 // Carry out one NoOccupancySince step. Caller holds s_emit_mutex + s_mutex
 // and publishes after release (a step that publishes stages a ZCL_ATTR, so
 // rules see `no_occupancy_since` like any reported attribute).
 static void no_occ_do_locked(DeviceShadowEntry* e, const NoOccupancySince::Step& s) {
     if (s.disarm && e->no_occ_timer) xTimerStop(e->no_occ_timer, 0);
     if (s.arm) {
-        const TickType_t period = ticks_of_s(e->no_occ.interval_s);
-        if (!e->no_occ_timer) {
-            e->no_occ_timer = xTimerCreate("no_occ", period, pdFALSE,
-                                           static_cast<void*>(e), no_occ_timer_cb);
-        }
-        if (e->no_occ_timer) {
-            xTimerChangePeriod(e->no_occ_timer, period, 0);
-            xTimerReset(e->no_occ_timer, 0);
-        } else {
+        if (!arm_reset(&e->no_occ_timer, "no_occ", e, e->no_occ.interval_s, no_occ_timer_cb))
             e->no_occ.counting = false;   // no timer heap: nothing will fire
-        }
     }
     if (s.publish) {
         ZclAttribute synthetic{};
@@ -1100,14 +1101,7 @@ static void apply_pipeline_and_stage(DeviceShadowEntry* e,
         for (uint8_t i = 0; i < n; i++) {
             if (zcl_attr_key_channel(filtered[i].key, KEY_OCCUPANCY) >= 0   // a channel's too (occupancy_left)
                 && filtered[i].int_val == 1) {
-                if (!e->occupancy_timer) {
-                    e->occupancy_timer = xTimerCreate("occ_ttl", ticks_of_s(occ_s),
-                        pdFALSE, static_cast<void*>(e), occupancy_timeout_cb);
-                }
-                if (e->occupancy_timer) {
-                    xTimerChangePeriod(e->occupancy_timer, ticks_of_s(occ_s), 0);
-                    xTimerReset(e->occupancy_timer, 0);
-                }
+                arm_reset(&e->occupancy_timer, "occ_ttl", e, occ_s, occupancy_timeout_cb);
                 break;
             }
         }
@@ -1138,15 +1132,7 @@ static void apply_pipeline_and_stage(DeviceShadowEntry* e,
             // sensor reports only vibration = true.
             if (filtered[i].int_val == 0 && rkey == KEY_RUNNING && e->reset_timer) xTimerStop(e->reset_timer, 0);
             if (filtered[i].int_val == 1) {
-                const TickType_t period = ticks_of_s(reset_s);
-                if (!e->reset_timer) {
-                    e->reset_timer = xTimerCreate("reset_ttl", period, pdFALSE,
-                                                      static_cast<void*>(e), reset_timer_cb);
-                }
-                if (e->reset_timer) {
-                    xTimerChangePeriod(e->reset_timer, period, 0);
-                    xTimerReset(e->reset_timer, 0);
-                }
+                arm_reset(&e->reset_timer, "reset_ttl", e, reset_s, reset_timer_cb);
                 break;
             }
         }
@@ -2184,6 +2170,28 @@ uint16_t device_shadow_get_no_occupancy_since(uint64_t ieee) {
     const uint16_t s = e ? e->no_occ.interval_s : 0;
     xSemaphoreGive(s_mutex);
     return s;
+}
+
+void device_shadow_resume_timers(uint64_t ieee) {
+    if (!s_mutex) return;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (DeviceShadowEntry* e = find_entry(ieee)) {
+        const char* const rkey = e->reset_key ? e->reset_key : KEY_VIBRATION;
+        bool occ_known = false, occupied = false, resetting = false, published = false;
+        for (uint16_t j = 0; j < e->attr_count; j++) {
+            const ShadowAttr& a = e->attrs[j];
+            if (a.val_type == VAL_STR) continue;
+            if (zcl_attr_key_channel(a.key, KEY_OCCUPANCY) >= 0) { occ_known = true; occupied = occupied || a.int_val != 0; }
+            else if (strncmp(a.key, rkey, ATTR_KEY_MAX) == 0) resetting = a.int_val == 1;
+            else if (strncmp(a.key, KEY_NO_OCC_SINCE, ATTR_KEY_MAX) == 0) published = a.int_val != 0;
+        }
+        if (const uint16_t s = occupancy_interval(e); s > 0 && occupied)
+            arm_reset(&e->occupancy_timer, "occ_ttl", e, s, occupancy_timeout_cb);
+        if (e->reset_default_s > 0 && resetting)
+            arm_reset(&e->reset_timer, "reset_ttl", e, e->reset_default_s, reset_timer_cb);
+        if (occ_known) no_occ_do_locked(e, e->no_occ.resume(occupied, published));
+    }
+    xSemaphoreGive(s_mutex);
 }
 
 bool device_shadow_set_transition_ds(uint64_t ieee, uint16_t ds) {

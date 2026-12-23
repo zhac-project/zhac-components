@@ -339,6 +339,12 @@ inline uint16_t device_shadow_occupancy_effective(const DeviceConfig& c, uint16_
 bool     device_shadow_set_no_occupancy_since(uint64_t ieee, uint16_t seconds);
 uint16_t device_shadow_get_no_occupancy_since(uint64_t ieee);
 
+// Once after boot, with the device's options and its definition's defaults set: starts the countdowns a restart
+// cut off, each with its full interval, for the values the restore brought back -- occupancy = 1, vibration /
+// running = 1, and "no motion since" on occupancy = 0. Without it a sensor that never reports "no motion" stays
+// occupied until its next motion, and what waits for the end of motion never runs.
+void device_shadow_resume_timers(uint64_t ieee);
+
 // A light's default fade (z2m option transition), in tenths of a second as on
 // the wire: device_cmd takes it for every command that carries no transition of
 // its own. 0 = an instant change, 0xFFFF = none (also the answer for an unknown

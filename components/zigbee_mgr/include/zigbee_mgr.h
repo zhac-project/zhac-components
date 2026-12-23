@@ -218,3 +218,8 @@ bool zigbee_miboxer_fut089z_finalize(uint16_t nwk_addr, uint8_t dst_ep);
 // table) regardless of any ESP-side NVS wipes. Returns true on
 // successful wipe.
 bool zigbee_force_recommission();
+
+// Once at boot, when the pool, the shadow and the device options are restored and rules listen: gives every sensor
+// its definition's "no motion" / vibration / running interval and starts the countdowns the restart cut off
+// (device_shadow_resume_timers). zhc_shadow_bridge.cpp.
+void zhc_shadow_resume_timers();

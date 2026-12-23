@@ -820,6 +820,32 @@ int main() {
         zigbee_interview_flush_join_queue();
     }
 
+    // ── G12b: after a restart nothing has reported yet, so nobody has set the definitions' intervals: boot does ──
+    {
+        printf("\nG12b resets resumed at boot\n");
+        pool_clear();
+        device_shadow_init();
+        auto dev = [](uint64_t ieee, const char* model, const char* key) {
+            ZapDevice* z = pool_add();
+            z->ieee_addr = ieee;
+            strcpy(z->model_id, model);
+            ZclAttribute a[1]{};
+            zcl_attr_set_int(&a[0], key, 1, VAL_BOOL);
+            device_shadow_process_ieee(ieee, a, 1);   // the restored value; no definition asked
+        };
+        dev(0x2222000000000021ULL, "lumi.sensor_motion.aq2", "occupancy");
+        dev(0x2222000000000022ULL, "TERNCY-PP01", "occupancy_left");
+        dev(0x2222000000000023ULL, "lumi.vibration.aq1", "vibration");
+        dev(0x2222000000000024ULL, "TS0601", "running");
+        dev(0x2222000000000025ULL, "TS011F", "state");
+        CHECK(device_shadow_get_occupancy_timeout(0x2222000000000021ULL) == 0, "before: no interval");
+        zhc_shadow_resume_timers();
+        CHECK(device_shadow_get_occupancy_timeout(0x2222000000000021ULL) == 90, "a motion sensor has its 90 s");
+        CHECK(device_shadow_get_occupancy_timeout(0x2222000000000022ULL) == 90, "a channel's occupancy too");
+        CHECK(device_shadow_get_vibration_timeout(0x2222000000000023ULL) == 90, "a vibration sensor has its reset");
+        CHECK(device_shadow_get_reset_timeout(0x2222000000000024ULL, "running") == 3, "a curtain motor has its 3 s");
+    }
+
     // ── G13: meter-poll device source (zhc_shadow_bridge) ───────────────
     // zhc_adapter's meter polling walks the pool through this hook: it must
     // list live devices with their nwk/power source/identity, blank removed

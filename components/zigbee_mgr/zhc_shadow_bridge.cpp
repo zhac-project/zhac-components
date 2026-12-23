@@ -12,6 +12,7 @@
 #include "device_shadow.h"
 #include "zap_store.h"
 #include "zigbee_interview_utils.h"   // zigbee_copy_text
+#include "zigbee_mgr.h"
 #include "zigbee_pool.h"
 #include "event_bus.h"
 
@@ -101,6 +102,22 @@ void hand_over_report() {
     device_shadow_process_ieee(s_report.ieee, s_report.attrs, n);
 }
 }  // namespace
+
+// The definition's reset for `key`, before the shadow arms it: a sensor that reports motion but never "no motion"
+// (z2m option occupancy_timeout; a channel's too, occupancy_left, occupancy_2: the shadow's TTL clears each), one that
+// reports vibration but never its end (z2m vibration_timeout), and a legacy Tuya curtain motor's `running`, false 3 s
+// after its last movement report (z2m legacy.fz.tuya_cover; W6-H4), which only a definition that has one sets: a
+// vibration sensor keeps its own.
+static void set_reset_default(uint64_t ieee, const char* key, const char* model, const char* manuf) {
+    if (zcl_attr_key_channel(key, "occupancy") >= 0) {
+        device_shadow_set_occupancy_default(ieee, zhac_adapter_occupancy_timeout_default(model, manuf));
+    } else if (std::strcmp(key, "vibration") == 0) {
+        device_shadow_set_vibration_default(ieee, zhac_adapter_vibration_timeout_default(model, manuf));
+    } else if (std::strcmp(key, "running") == 0) {
+        if (const uint16_t s = zhac_adapter_running_reset_default(model, manuf))
+            device_shadow_set_reset_default(ieee, "running", s);
+    }
+}
 
 extern "C" void zhc_shadow_update_cb(uint64_t ieee,
                                       const char* key,
@@ -196,28 +213,8 @@ extern "C" void zhc_shadow_update_cb(uint64_t ieee,
             return;   // None / BytesRef / ObjectRef — not shadowable
     }
 
-    // A sensor that reports motion but never "no motion" gets its def's
-    // interval (z2m option occupancy_timeout) before the report arms the
-    // shadow's TTL. Passed with every occupancy report: the lookup is
-    // memoized, and a late identity (zigbee_identity) changes the def. A
-    // channel's occupancy too (occupancy_left, occupancy_2: the shadow's TTL
-    // clears each, zcl_attr_key_channel).
-    if (zcl_attr_key_channel(attr.key, "occupancy") >= 0) {
-        device_shadow_set_occupancy_default(
-            ieee, zhac_adapter_occupancy_timeout_default(id.model, id.manuf));
-    }
-    // Likewise a sensor that reports vibration but never its end: its def's
-    // reset (z2m option vibration_timeout) before the report arms it.
-    if (std::strcmp(attr.key, "vibration") == 0) {
-        device_shadow_set_vibration_default(
-            ieee, zhac_adapter_vibration_timeout_default(id.model, id.manuf));
-    }
-    // And a legacy Tuya curtain motor's `running`, false 3 s after its last movement report (z2m
-    // legacy.fz.tuya_cover; W6-H4). Only a definition that has one sets it: a vibration sensor keeps its own.
-    if (std::strcmp(attr.key, "running") == 0) {
-        if (const uint16_t s = zhac_adapter_running_reset_default(id.model, id.manuf))
-            device_shadow_set_reset_default(ieee, "running", s);
-    }
+    // Passed with every such report: the lookup is memoized, and a late identity (zigbee_identity) changes the def.
+    set_reset_default(ieee, attr.key, id.model, id.manuf);
     if (s_report.count != 0 && (s_report.ieee != ieee || s_report.count == kReportMax)) hand_over_report();
     s_report.ieee = ieee;
     s_report.attrs[s_report.count++] = attr;
@@ -425,6 +422,25 @@ bool zhc_attr_blob_save(uint64_t ieee, const uint8_t* blob, size_t len) {
 }
 
 }  // namespace
+
+void zhc_shadow_resume_timers() {
+    zhac_poll_device_t d;
+    for (uint16_t i = 0; zhc_poll_device_at(i, &d); ++i) {
+        if (d.ieee == 0) continue;
+        // Collected first: the visitor runs under the shadow's lock, and only these devices need a definition lookup.
+        struct Has { bool occupancy, vibration, running; } has{};
+        device_shadow_visit_attrs(d.ieee, [](const ShadowAttr& a, void* c) {
+            auto* h = static_cast<Has*>(c);
+            h->occupancy = h->occupancy || zcl_attr_key_channel(a.key, "occupancy") >= 0;
+            h->vibration = h->vibration || std::strcmp(a.key, "vibration") == 0;
+            h->running   = h->running || std::strcmp(a.key, "running") == 0;
+        }, &has);
+        if (has.occupancy) set_reset_default(d.ieee, "occupancy", d.model_id, d.manufacturer_name);
+        if (has.vibration) set_reset_default(d.ieee, "vibration", d.model_id, d.manufacturer_name);
+        if (has.running) set_reset_default(d.ieee, "running", d.model_id, d.manufacturer_name);
+        if (has.occupancy || has.vibration || has.running) device_shadow_resume_timers(d.ieee);
+    }
+}
 
 extern "C" void zhc_shadow_bridge_register(void) {
     zhac_adapter_register_attr_blob(&zhc_attr_blob_load, &zhc_attr_blob_save);
