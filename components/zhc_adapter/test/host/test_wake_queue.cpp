@@ -45,6 +45,48 @@ static void test_report_of_the_key_confirms() {
     assert(n == 0 && q.pending(kTrv) == 0);
 }
 
+// A report is proof only when it says something new: a sleeping valve's hourly report repeats the value it had before
+// the write it has not heard.
+static bool keep(Queue& q, std::uint32_t t, std::uint32_t reported) {   // still held after this report?
+    q.on_wake(kTrv, 0x12EC, t, [reported](const char*) { return reported; });
+    return q.pending(kTrv) != 0;
+}
+static void write(Queue& q, std::uint32_t t, double shown, double wanted) {
+    assert(q.hold(kTrv, "setpoint", false, 1, 0xEF00, kTuyaSet, sizeof(kTuyaSet), t, 0, 0, 0, 0, 0, 0,
+                  number_mark(shown), number_mark(wanted)));
+}
+static void test_report_of_the_old_value_keeps_the_write() {
+    Queue q;
+    Frame f{};
+    write(q, 1000, 17, 21);
+    assert(keep(q, 60000, number_mark(17)) && q.take_due(60000, f) && f.tries == 1);   // sent again
+    assert(!keep(q, 61000, number_mark(21)));                       // applied
+    write(q, 1000, 17, 21);
+    assert(!keep(q, 60000, number_mark(19)));                       // turned by hand: newer than the write
+    write(q, 1000, 21, 21);
+    assert(!keep(q, 60000, number_mark(21)));                       // written again as it was: nothing to wait for
+    // Two writes before the valve woke: it may still report what it had, or the first one.
+    write(q, 1000, 17, 21);
+    write(q, 2000, 21, 22);
+    assert(keep(q, 60000, number_mark(17)) && keep(q, 61000, number_mark(21)) && !keep(q, 62000, number_mark(22)));
+    write(q, 1000, 17, 21);
+    write(q, 2000, 21, 17);                                         // and back
+    assert(keep(q, 60000, number_mark(21)) && !keep(q, 61000, number_mark(17)));
+    // A write of two frames, the second held once the page showed the new value already (it went after a pause).
+    assert(q.hold(kTrv, "setpoint", false, 1, 0xEF00, kTuyaSet, sizeof(kTuyaSet), 1000, 0, 0, 0, 0, 0, 7,
+                  number_mark(17), number_mark(21)));
+    assert(q.hold(kTrv, "setpoint", false, 1, 0xEF00, kTuyaSet, sizeof(kTuyaSet), 1500, 0, 0, 0, 1, 500, 7));
+    assert(keep(q, 60000, number_mark(17)) && q.pending(kTrv) == 2 && !keep(q, 61000, number_mark(21)));
+}
+
+static void test_marks() {
+    assert(number_mark(21) == number_mark(21.0f) && number_mark(21) == text_mark("21") && number_mark(21.3f) == text_mark("21.3"));
+    assert(number_mark(17) != number_mark(21) && number_mark(-1) != number_mark(1));
+    assert(text_mark("ON") == number_mark(1) && text_mark("true") == text_mark("on") && text_mark("OFF") == number_mark(0));
+    assert(text_mark("heat") == text_mark("heat") && text_mark("heat") != text_mark("auto") && text_mark("21:00") != text_mark("21"));
+    assert(number_mark(0) && text_mark("") && text_mark("") != text_mark("0"));   // 0 stands for "no value"
+}
+
 // z2m keys reach 47 characters (z2m parity C2): two that share their first 28
 // are two settings, and the report of one confirms only that one.
 static void test_long_keys_are_whole() {
@@ -126,6 +168,28 @@ static void test_full_queue_drops_the_oldest() {
     bool k0 = false;
     assert(q.on_wake(kTrv, 0x12EC, 60000, [&k0](const char* k) { if (std::strcmp(k, "k0") == 0) k0 = true; return false; }) == kSlots);
     assert(!k0);                                                    // k0 was the oldest
+}
+
+// One rule sets the night temperature on 24 valves, three of them a week's schedule: all kept. Past the last place
+// the oldest goes, and the caller is told whose it was.
+static void test_a_house_of_valves_fits() {
+    Queue q;
+    Frame gone{};
+    char key[16];
+    for (unsigned v = 0; v < 24; ++v)
+        assert(q.hold(kTrv + v, "setpoint", false, 1, 0xEF00, kTuyaSet, sizeof(kTuyaSet), 1000 + v, 0, 0, 0, 0, 0, 0, 0, 0, &gone));
+    for (unsigned d = 0; d < 21; ++d) {
+        std::snprintf(key, sizeof(key), "day%u", d % 7);
+        assert(q.hold(kTrv + d / 7, key, false, 1, 0xEF00, kTuyaSet, sizeof(kTuyaSet), 2000 + d, 0, 0, 0, 0, 0, 0, 0, 0, &gone));
+    }
+    assert(!gone.used && q.pending(kTrv) == 8 && q.pending(kTrv + 23) == 1);
+    for (unsigned i = 45; i < kSlots; ++i) {
+        std::snprintf(key, sizeof(key), "k%u", i);
+        assert(q.hold(kOther, key, false, 1, 0xEF00, kTuyaSet, sizeof(kTuyaSet), 3000, 0, 0, 0, 0, 0, 0, 0, 0, &gone));
+    }
+    assert(!gone.used);
+    assert(q.hold(kOther, "late", false, 1, 0xEF00, kTuyaSet, sizeof(kTuyaSet), 4000, 0, 0, 0, 0, 0, 0, 0, 0, &gone));
+    assert(gone.used && gone.ieee == kTrv && std::strcmp(gone.key, "setpoint") == 0 && q.pending(kTrv) == 7);
 }
 
 static void test_refuses_what_does_not_fit() {
@@ -385,7 +449,7 @@ static void test_profile_kept() {
         seen[k] = f.profile;
     }
     assert((seen[0] == 0xC001 && seen[1] == 0) || (seen[0] == 0 && seen[1] == 0xC001));
-    assert(sizeof(Frame) == 184);   // W6-H4: part / gap / write / order (16 B a slot, 16 slots in PSRAM)
+    assert(sizeof(Frame) == 192);   // 64 slots in PSRAM: 12 KB
 }
 
 // W6-H4: every frame of a write is held, the frames go again in the order they went, each with its pause; a newer
@@ -519,6 +583,9 @@ static void test_later_queue() {
 int main() {
     test_holdable();
     test_report_of_the_key_confirms();
+    test_report_of_the_old_value_keeps_the_write();
+    test_marks();
+    test_a_house_of_valves_fits();
     test_long_keys_are_whole();
     test_resend_on_wake_then_give_up();
     test_expires_after_an_hour();

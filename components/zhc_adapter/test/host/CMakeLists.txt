@@ -93,6 +93,25 @@ find_package(Threads REQUIRED)
 target_link_libraries(adapter_glue_host_test PRIVATE Threads::Threads)   # the device's answer from another task
 add_test(NAME adapter_glue COMMAND adapter_glue_host_test)
 set_tests_properties(adapter_glue PROPERTIES TIMEOUT 60)   # an 8-bit loop over 300 exposes never ends
+# wake_hold and wake_seen, cut out the same way, on the real wake queue: which report ends a held write.
+set(WAKE_SLICE ${CMAKE_CURRENT_BINARY_DIR}/wake_glue.inc)
+add_custom_command(
+    OUTPUT ${WAKE_SLICE}
+    COMMAND sh -c "sed -n -e '/^std::uint32_t mark_of(/,/^}/p' -e '/^.. .sent_tsn.: the TSN /,/^}/p' -e '/^void wake_seen(.*{$/,/^}/p' \"$0\" > \"$1\"" ${ZHC_ADAPTER_CPP} ${WAKE_SLICE}
+    DEPENDS ${ZHC_ADAPTER_CPP}
+    VERBATIM)
+add_executable(wake_glue_host_test
+    test_wake_glue.cpp
+    ${WAKE_SLICE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../src/wake_queue.cpp)
+target_include_directories(wake_glue_host_test PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../src
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../zap_common/include
+    ${EZHC_INCLUDE})
+target_compile_options(wake_glue_host_test PRIVATE -Wall -Wextra -Werror)
+add_test(NAME wake_glue COMMAND wake_glue_host_test)
 # One set message (several keys, several frames) through the library's real dispatcher (src/tz_send.hpp, W6-T2).
 add_executable(tz_send_host_test
     test_tz_send.cpp

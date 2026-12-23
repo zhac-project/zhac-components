@@ -223,7 +223,8 @@ struct WakeHold { std::string key; std::size_t len; std::uint16_t profile; std::
                   std::uint32_t msg; };
 static std::vector<WakeHold> g_holds;
 static void wake_hold(uint64_t, const char* key, bool, uint8_t, uint16_t, const uint8_t*, size_t len, uint8_t,
-                      uint16_t profile, uint8_t src_ep = 0, uint8_t part = 0, uint16_t gap_ms = 0, uint32_t msg = 0) {
+                      uint16_t profile, uint8_t src_ep = 0, uint8_t part = 0, uint16_t gap_ms = 0, uint32_t msg = 0,
+                      const zhc::Value* = nullptr) {
     g_holds.push_back({key, len, profile, src_ep, part, gap_ms, msg});
 }
 // W6-H4: a setting held for the device's next report, and a frame after its pause (the wake task's queues).
