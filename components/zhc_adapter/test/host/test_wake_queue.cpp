@@ -69,6 +69,13 @@ static void test_report_of_the_old_value_keeps_the_write() {
     write(q, 1000, 17, 21);
     write(q, 2000, 21, 22);
     assert(keep(q, 60000, number_mark(17)) && keep(q, 61000, number_mark(21)) && !keep(q, 62000, number_mark(22)));
+    // Quick presses: the valve may have heard any of them.
+    write(q, 1000, 17, 17.5);
+    write(q, 2000, 17.5, 18);
+    write(q, 3000, 18, 18.5);
+    write(q, 4000, 18.5, 19);
+    assert(keep(q, 60000, number_mark(17.5)) && keep(q, 61000, number_mark(18)) && keep(q, 62000, number_mark(18.5)) &&
+           keep(q, 63000, number_mark(17)) && !keep(q, 64000, number_mark(19)));
     write(q, 1000, 17, 21);
     write(q, 2000, 21, 17);                                         // and back
     assert(keep(q, 60000, number_mark(21)) && !keep(q, 61000, number_mark(17)));
@@ -190,6 +197,10 @@ static void test_a_house_of_valves_fits() {
     assert(!gone.used);
     assert(q.hold(kOther, "late", false, 1, 0xEF00, kTuyaSet, sizeof(kTuyaSet), 4000, 0, 0, 0, 0, 0, 0, 0, 0, &gone));
     assert(gone.used && gone.ieee == kTrv && std::strcmp(gone.key, "setpoint") == 0 && q.pending(kTrv) == 7);
+    // The place of one that waited for more than an hour is free: nothing is lost with it.
+    gone = Frame{};
+    assert(q.hold(kOther, "later", false, 1, 0xEF00, kTuyaSet, sizeof(kTuyaSet), 1001 + kMaxAgeMs + 1, 0, 0, 0, 0, 0, 0, 0, 0, &gone));
+    assert(!gone.used);
 }
 
 static void test_refuses_what_does_not_fit() {
@@ -449,7 +460,7 @@ static void test_profile_kept() {
         seen[k] = f.profile;
     }
     assert((seen[0] == 0xC001 && seen[1] == 0) || (seen[0] == 0 && seen[1] == 0xC001));
-    assert(sizeof(Frame) == 192);   // 64 slots in PSRAM: 12 KB
+    assert(sizeof(Frame) == 200);   // 64 slots in PSRAM: 12.5 KB
 }
 
 // W6-H4: every frame of a write is held, the frames go again in the order they went, each with its pause; a newer

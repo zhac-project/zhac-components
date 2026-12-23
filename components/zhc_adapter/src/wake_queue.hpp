@@ -20,8 +20,10 @@
 // host test (test/host); the adapter adds the lock, the task and the radio.
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 
 namespace zhac_wake {
 
@@ -59,9 +61,9 @@ struct Frame {
     std::uint16_t gap_ms;
     std::uint32_t msg;
     std::uint32_t seq;
-    // The values (marks, below) a device that has not heard the write may still report: what the hub showed just before
-    // it, and before the oldest write of the key that it replaced unconfirmed. 0 = none.
-    std::uint32_t before[2];
+    // The values (marks, below) a device that has not heard the write may still report. [0]: what the hub showed before
+    // the oldest unconfirmed write of the key; then what it showed before this one and the two before it. 0 = none.
+    std::uint32_t before[4];
 };
 
 // Safe to send twice: Tuya setData (0x00 / 0x04) and dataQuery (0x03) on
@@ -106,7 +108,10 @@ public:
             if (!e.used || e.ieee != ieee) continue;
             if (now_ms - e.born_ms > kMaxAgeMs) { e = Frame{}; continue; }
             const std::uint32_t mark = e.query ? 0 : reported(static_cast<const char*>(e.key));
-            if (mark && mark != e.before[0] && mark != e.before[1]) { e = Frame{}; continue; }
+            if (mark && std::find(std::begin(e.before), std::end(e.before), mark) == std::end(e.before)) {
+                e = Frame{};
+                continue;
+            }
             if (e.due) { e.nwk = nwk; ++due; continue; }
             if (now_ms - e.last_ms < kMinGapMs) continue;
             if (e.tries >= (e.query ? 1 : kMaxTries)) { e = Frame{}; continue; }

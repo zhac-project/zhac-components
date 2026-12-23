@@ -51,13 +51,15 @@ bool Queue::hold(std::uint64_t ieee, const char* key, bool query, std::uint8_t e
     if (!query && (!bytes || len == 0)) return false;
 
     Frame* slot = nullptr;
-    std::uint32_t before[2] = {shown, shown};
+    std::uint32_t before[4] = {shown, shown, 0, 0};
     for (auto& e : slots_) {
         if (!e.used || e.ieee != ieee || std::strncmp(e.key, key, kKeyMax) != 0) continue;
         if (msg && e.msg == msg) {                      // its first frame knows: the hub may show the new value by now
             std::memcpy(before, e.before, sizeof(before));
-        } else if (e.before[1]) {
-            before[1] = e.before[1];
+        } else {                                        // an unconfirmed write this one replaces
+            if (e.before[0]) before[0] = e.before[0];
+            before[2] = e.before[1];
+            before[3] = e.before[2];
         }
         if (msg && e.msg != msg) { e = Frame{}; continue; }   // a frame of an older write of the key
         if (e.part == part && !slot) slot = &e;
@@ -72,7 +74,7 @@ bool Queue::hold(std::uint64_t ieee, const char* key, bool query, std::uint8_t e
         for (auto& e : slots_) {
             if (now_ms - e.born_ms > now_ms - slot->born_ms) slot = &e;
         }
-        if (gone) *gone = *slot;
+        if (gone && now_ms - slot->born_ms <= kMaxAgeMs) *gone = *slot;   // an expired one is no loss
     }
     *slot = Frame{};
     slot->used    = true;
@@ -93,7 +95,7 @@ bool Queue::hold(std::uint64_t ieee, const char* key, bool query, std::uint8_t e
     slot->gap_ms  = gap_ms;
     slot->msg     = msg;
     slot->seq     = ++seq_;
-    for (int i = 0; i < 2; ++i) slot->before[i] = before[i] == wanted ? 0 : before[i];
+    for (int i = 0; i < 4; ++i) slot->before[i] = before[i] == wanted ? 0 : before[i];
     return true;
 }
 
