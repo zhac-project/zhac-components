@@ -4,7 +4,7 @@ menu "Metrics engine"
 
 config METRICS_ENABLED
     bool "Count internal metrics and serve them at GET /metrics"
-    default n
+    default y
     help
         Counts decode times, dropped messages and Lua use inside the
         firmware. The hub serves the numbers as Prometheus text at

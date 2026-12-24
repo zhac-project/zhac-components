@@ -1,30 +1,30 @@
 # metrics — counters and timers inside the firmware
 
-A build option, **off by default**. When it is on, the firmware counts decode
-times, dropped MQTT messages, Zigbee frames and Lua use in fixed memory: no
-heap, no locks. The hub serves the numbers as Prometheus text at
-`GET /metrics` (`zhac-wired-core/main/api_metrics.cpp`), while Metrics is on
-in Settings.
+A build option, **on by default**. The firmware counts decode times, dropped
+MQTT messages, Zigbee frames and Lua use in fixed memory: no heap, no locks.
+The hub serves the numbers as Prometheus text at `GET /metrics`
+(`zhac-wired-core/main/api_metrics.cpp`), while Metrics is on in Settings.
 
 These are not the numbers of the Info page and of "Stream metrics to MQTT":
 those come from `zhac-wired-core/main/sys_diag.cpp` and do not need this
 component.
 
-## Turn it on
+## Leave it out
 
 `idf.py menuconfig` → Component config → Metrics engine → "Count internal
 metrics and serve them at GET /metrics", or in an `sdkconfig.defaults` file:
 
 ```
-CONFIG_METRICS_ENABLED=y
+CONFIG_METRICS_ENABLED=n
 ```
 
-When it is off, every `_METRIC_*` macro compiles to nothing and the functions
-are empty stubs, so no call site needs an `#if`.
+That saves about 7 KB of flash and 1 KB of internal RAM. Every `_METRIC_*`
+macro then compiles to nothing and the functions are empty stubs, so no call
+site needs an `#if`.
 
 | Option | Default | What it does |
 |--------|---------|--------------|
-| `CONFIG_METRICS_ENABLED` | n | the whole engine |
+| `CONFIG_METRICS_ENABLED` | y | the whole engine |
 | `CONFIG_METRICS_NUM_SHARDS` | 2 | one set of counters per core |
 | `CONFIG_METRICS_ENABLE_MEMORY_METRICS` | y | heap values in `update_memory_snapshot()` |
 | `CONFIG_METRICS_ENABLE_TEXT_DUMP` | y | `dump_text()` |
