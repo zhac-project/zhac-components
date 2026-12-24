@@ -19,7 +19,7 @@
 // last, the Web UI 404s ("Nothing matches the given URI") while REST/WS keep
 // working, with only one `httpd_uri: no slots left` line in the boot log.
 // Headroom is deliberate so adding a route doesn't require touching this.
-static constexpr size_t WS_SERVER_MAX_URI_HANDLERS = 64;
+static constexpr size_t WS_SERVER_MAX_URI_HANDLERS = 72;
 
 using WsRxCallback = void(*)(int fd, const char* data, size_t len);
 

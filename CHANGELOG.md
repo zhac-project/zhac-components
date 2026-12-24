@@ -47,6 +47,11 @@ Not tested on hardware yet.
 
 ### Changed
 
+- **metrics: the hub serves the internal counters at `GET /metrics`** (zhac-wired-core). `CONFIG_METRICS_ENABLED=n`
+  (menuconfig → Component config → Metrics engine) leaves the engine and the address out of a build. The counters of
+  the two-chip hub (`hap_*`, `znp_*`) are gone. The Info page and "Stream metrics to MQTT" use other numbers and do not
+  change.
+- **ws_server: room for 72 routes** (`WS_SERVER_MAX_URI_HANDLERS`, was 64 and full).
 - **mqtt_gw: `mqtt_gw_connections()`; a full queue drops before copying** (review 2026-12-16 R18): a count of
   connections since boot (a caller sees each reconnect), and `mqtt_gw_publish` checks the queue's room before it
   allocates and copies the message.
