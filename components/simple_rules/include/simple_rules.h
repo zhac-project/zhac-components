@@ -7,6 +7,7 @@
 #include "zcl_attribute.h"
 #include "expr_eval.h"
 #include <cstdint>
+#include <ctime>
 #include <stdbool.h>
 
 // ── In-memory IR ──────────────────────────────────────────────────────────
