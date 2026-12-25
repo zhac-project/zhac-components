@@ -173,6 +173,10 @@ Not tested on hardware yet.
   "offline" before it leaves the broker; until now the last values looked live and the switches did nothing. The same
   before a new root topic or broker address. **A new root topic reconnects the client at once**, so availability,
   commands and the entities in Home Assistant move to it without a restart.
+- **A new address or token for the remote link is used at once.** With the link up, Connect kept the old connection
+  until it dropped or the hub restarted. It also ends the wait (up to a minute) before the next try, and connecting
+  right after disconnecting no longer starts with a failed try. The page's RTT is the time the last sign-in took, not
+  always 0.
 
 ## [v2026121002] - 2026-12-10
 

@@ -74,7 +74,7 @@ typedef struct {
     uint8_t  state;            // RemoteState enum value (see remote_state.h)
     uint32_t connected_since;  // unix seconds, 0 if not connected
     uint32_t last_event_at;    // unix seconds of last successful tx
-    uint16_t rtt_ms;           // last app-level ping RTT, 0 if unknown
+    uint16_t rtt_ms;           // how long the last answer to remote.auth took, 0 if unknown
     uint32_t tx_drops;         // counter
     uint32_t auth_fails;       // counter
 } RemoteStatusSnap;
