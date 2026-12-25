@@ -600,11 +600,13 @@ void handle_command(const Msg& m) {
 }
 
 void task(void*) {
-    bool more = false;   // a device waits in publish_next: look at the queue, do not sleep on it
+    // A device waits in publish_next: one tick only, but never none -- a device that cannot go for want of memory comes
+    // up again at once, and the idle task has to run.
+    bool more = false;
     for (;;) {
         s_gave_up = false;
         Msg m;
-        if (xQueueReceive(s_q, &m, more ? 0 : pdMS_TO_TICKS(1000)) == pdTRUE) {
+        if (xQueueReceive(s_q, &m, more ? 1 : pdMS_TO_TICKS(1000)) == pdTRUE) {
             switch (m.op) {
                 case Op::RepublishAll: republish_all(); break;
                 case Op::RetractAll:   retract_all(); break;

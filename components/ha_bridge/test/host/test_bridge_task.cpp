@@ -96,7 +96,14 @@ BaseType_t xQueueReceive(QueueHandle_t h, void* item, TickType_t ticks) {
         q->q.pop_front();
         return pdTRUE;
     }
-    if (ticks == 0) return pdFALSE;
+    if (ticks == 0) {
+        std::printf("FAIL the task looks at its queue without a sleep: the idle task's watchdog restarts the hub\n");
+        exit(1);
+    }
+    if (ticks == 1) {   // a device waits: only as long as a tick
+        g_now_us += 1000;
+        return pdFALSE;
+    }
     broker_takes();
     if (g_sleeps-- == 0) throw Slept{};
     g_now_us += ticks * 1000LL;
