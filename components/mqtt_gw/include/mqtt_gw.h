@@ -20,6 +20,9 @@ void mqtt_gw_init();
  * burst (ha_bridge's discovery) use it for back-pressure; others ignore it. */
 bool mqtt_gw_publish(const char* topic, const char* payload, size_t payload_len,
                      int qos, bool retain);
+/* Whether `topic` can be published to at all: 1 to 159 bytes, no wildcard, no
+ * control character. mqtt_gw_publish refuses any other, however often. */
+bool mqtt_gw_topic_ok(const char* topic);
 /* Reconfigure broker URL and restart client */
 void mqtt_gw_set_broker_url(const char* url);
 

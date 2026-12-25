@@ -4,6 +4,7 @@
 // The bridge as a whole: the real ha_bridge.cpp and ha_discovery.cpp with their task, a FreeRTOS queue, an NVS and an
 // MQTT client that behave as the hub's do. mqtt_gw's queue holds 16 messages and refuses the next one; the broker
 // empties it while a task sleeps, unless it stalls. run() lets the bridge's task work until it has slept n seconds.
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -49,7 +50,9 @@ static std::function<void()> g_while_waiting;          // another task's work wh
 const char* mqtt_gw_get_root_topic(void) { return g_root.c_str(); }
 bool        mqtt_gw_is_connected() { return g_connected; }
 uint32_t    mqtt_gw_connections() { return g_connections; }
+bool        mqtt_gw_topic_ok(const char* t) { return t[0] && strlen(t) < 160 && !strpbrk(t, "+#"); }
 bool mqtt_gw_publish(const char* topic, const char* payload, size_t n, int, bool retain) {
+    if (!mqtt_gw_topic_ok(topic)) return false;
     if (g_mqtt_q.size() >= 16) return false;
     std::string t = topic;                             // the topic rule of mqtt_gw_publish
     if (t[0] == '/') t.erase(0, 1);
@@ -145,7 +148,7 @@ esp_err_t nvs_get_stats(const char*, nvs_stats_t* st) {
 // --- the hub's devices
 struct Dev { std::string name, exposes; std::map<std::string, std::string> attrs; };
 static std::map<uint64_t, Dev> g_pool;
-struct Cmd { uint64_t ieee; std::string key, value; size_t arrived; };   // arrived: messages the broker had by then
+struct Cmd { uint64_t ieee; std::string key, value; size_t arrived; int64_t at_us; };   // arrived: messages the broker had
 static std::vector<Cmd> g_cmds;
 
 static bool get_device(uint64_t ieee, HaDeviceCb cb, void* ctx) {
@@ -165,7 +168,7 @@ static void for_each_device(HaDeviceCb cb, void* ctx) {
     for (uint64_t ieee : all) get_device(ieee, cb, ctx);
 }
 static bool set_attr(uint64_t ieee, const char* key, const char* value) {
-    g_cmds.push_back({ieee, key, value, g_arrived.size()});
+    g_cmds.push_back({ieee, key, value, g_arrived.size(), g_now_us});
     return true;
 }
 static const HaBridgePlatform kHub = {"test", for_each_device, get_device, set_attr, nullptr};
@@ -297,9 +300,74 @@ static void test_values_past_a_full_queue() {
     expect("a short break is noticed: every value goes again", kept("6") == 30);
 }
 
+static void set_from_home_assistant(uint64_t ieee, const char* key, const char* value) {
+    char t[128];
+    std::snprintf(t, sizeof(t), "zhac/devices/%016llX/%s/set", (unsigned long long)ieee, key);
+    ha_bridge_on_mqtt_rx(t, (int)strlen(t), value, (int)strlen(value));
+}
+
+// The hub announces 40 devices with 30 values each: commands do not wait for the end.
+static void test_commands_during_the_pass() {
+    reset();
+    for (uint64_t i = 0; i < 40; i++) g_pool[kA + i] = meter("1");
+    size_t sent = 0, posted = 0, late = 0;       // commands; the most messages one of them had to wait for
+    g_while_waiting = [&] {                      // one after the other, as a person or an automation sends them
+        if (g_cmds.size() < sent || sent == 60) return;
+        if (sent) late = std::max(late, g_cmds.back().arrived - posted);
+        sent++;
+        posted = g_arrived.size();
+        set_from_home_assistant(kA, "state", "1");
+    };
+    connect();
+    run();
+    g_while_waiting = nullptr;
+    // One device is 62 messages (30 configs, 30 values, its availability); the whole pass about 2500.
+    expect("commands are taken between two devices", sent > 20 && g_cmds.size() == sent && late <= 2 * 62);
+    size_t whole = 0;
+    for (uint64_t i = 0; i < 40; i++) {
+        char t[96];
+        std::snprintf(t, sizeof(t), "zhac/devices/%016llX/k29", (unsigned long long)(kA + i));
+        whole += keeps(t);
+    }
+    expect("  and every device is announced with its values", whole == 40);
+
+    // A broker that takes nothing: a command waits for one 2 s try, not for one try per message.
+    disconnect();
+    run();
+    g_cmds.clear();
+    g_stalled = true;
+    int64_t sent_at = 0;
+    g_while_waiting = [&] {
+        if (sent_at) return;
+        sent_at = g_now_us;
+        set_from_home_assistant(kA, "state", "0");
+    };
+    connect();
+    run(1);
+    expect("a stalled broker holds a command up for seconds, not minutes",
+           g_cmds.size() == 1 && g_cmds[0].at_us - sent_at <= 3 * 1000000LL);
+    g_while_waiting = nullptr;
+    g_stalled = false;
+    g_retained.clear();
+    run(3);
+    expect("  and the devices it did not take are announced later",
+           keeps("homeassistant/sensor/zhac_00158d0007a1b2c3_k00/config") &&
+               keeps("homeassistant/sensor/zhac_00158d0007a1b2ea_k29/config"));
+
+    // A key that makes no MQTT topic is left out; it does not send the bridge round in circles.
+    reset();
+    g_pool[kA] = {"Plug", kPlug, {{"a#b", "1"}, {"state", "1"}}};
+    connect();
+    run(3);
+    g_arrived.clear();
+    run(5);
+    expect("a key that is no topic is not tried forever", keeps(kValues + "state") && g_arrived.empty());
+}
+
 int main() {
     test_root_that_starts_the_prefix();
     test_values_past_a_full_queue();
+    test_commands_during_the_pass();
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail ? 1 : 0;
 }

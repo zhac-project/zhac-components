@@ -79,7 +79,8 @@ struct Published {
     bool     offline;         // what the device's availability topic says
     bool     avail_ok;        // the broker took it; until then the tick sends it again (review 2026-11-19 P3 #2)
     volatile bool     live;          // written from the state publisher's task: a value went out since the last snapshot
-    volatile bool     resend;        // the values are to go again (tick_values): one found no room, or see publish_attrs
+    bool     announce;        // its configs and values are to go out (publish_next)
+    volatile bool     resend;        // its values alone are to go again: one found no room, or see publish_attrs
     volatile uint32_t last_seen_s;   // written from the state publisher's task; 32-bit, atomic
 };
 
@@ -90,6 +91,8 @@ char                    s_prefix[kPrefixCap] = "homeassistant";
 Published*              s_pub  = nullptr;
 char*                   s_bridge_topic = nullptr;   // hub entity, retracted with the rest
 uint32_t                s_connection = 0;           // the mqtt_gw_connections() everything was published on
+bool                    s_bridge_due = false;       // the hub entity is to go out (publish_next)
+bool                    s_gave_up = false;          // publish(): a message was not taken in this round of the task's loop
 
 void* ext_alloc(size_t n) {
     void* p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -118,7 +121,11 @@ void bridge_id(char* out, size_t cap) { ha::bridge_id(out, cap, mqtt_gw_get_root
 // Publish with back-pressure: the mqtt_gw queue is 16 deep and a full
 // discovery pass is dozens of messages. The leading '/' tells mqtt_gw the
 // topic is absolute (no root prefix) — discovery lives under <prefix>/.
+// After one message the broker did not take, the round's other ones fail at
+// once: 2 s is the longest a stalled broker holds the task (its commands).
 bool publish(const char* topic, const char* payload, int qos, bool retain) {
+    if (s_gave_up) return false;
+    if (!mqtt_gw_topic_ok(topic)) return true;   // never taken: nothing to try again
     char abs[168];
     const char* t = topic;
     const size_t root = strlen(mqtt_gw_get_root_topic());
@@ -126,12 +133,12 @@ bool publish(const char* topic, const char* payload, int qos, bool retain) {
         snprintf(abs, sizeof(abs), "/%s", topic);
         t = abs;
     }
-    for (int i = 0; i < 40; i++) {
-        if (!mqtt_gw_is_connected()) return false;
+    for (int i = 0; i < 40 && mqtt_gw_is_connected(); i++) {
         if (mqtt_gw_publish(t, payload, strlen(payload), qos, retain)) return true;
         vTaskDelay(pdMS_TO_TICKS(50));
     }
-    ESP_LOGW(TAG, "gave up publishing %s", topic);
+    s_gave_up = true;
+    if (mqtt_gw_is_connected()) ESP_LOGW(TAG, "no room for %s, trying again later", topic);
     return false;
 }
 
@@ -195,7 +202,8 @@ void retract_device(uint64_t ieee) {
     *s = Published{};
 }
 
-// Collects a device's config topics while ha::build_device emits them.
+// Collects a device's config topics while ha::build_device emits them, also
+// one the broker did not take (still the device's).
 // 16 KB (PSRAM, per publish): device triggers add one topic per press value
 // (research 2026-11-18 A11) -- a 6-button remote alone has ~30 of ~80 B --
 // and the registry's longest exposes list has 102 entities (round 2026-12-07
@@ -205,8 +213,8 @@ struct Collect {
     char   buf[16384];
     size_t len  = 0;
     bool   full = false;
-    // Every config the pass produced, also one the broker did not take (still the device's): what
-    // clear_leftovers compares with the last pass. Lines are a third of a topic: this fills after buf.
+    // The same configs, shorter: what clear_leftovers compares with the last pass. Lines are a third of a topic:
+    // this fills after buf.
     char   list[8192];
     bool   list_full = false;
 };
@@ -218,8 +226,8 @@ void emit_config(const char*, const char* topic, const char* payload, void* user
         // Past the payload cap (review C8 M4): not sent, still the device's -- a config an earlier pass sent keeps
         // working, so it is neither cleared as a leftover nor forgotten at removal.
         ESP_LOGW(TAG, "%s: discovery config too long, not sent", topic);
-    } else if (!publish(topic, payload, 1, true)) {
-        return;
+    } else {
+        publish(topic, payload, 1, true);   // not taken: publish_device marks the device, all of it goes again
     }
     const size_t n = strlen(topic);
     if (c->len + n + 2 < sizeof(c->buf)) {
@@ -408,6 +416,7 @@ void publish_device(const HaDeviceSnapshot& d, void*) {
     free(col);
     if (ha::names_secret(d.exposes)) clear_secret_state(d.ieee, d.exposes);
     publish_attrs(d.ieee, d.attrs);   // HA shows the current values right away
+    if (Published* s = s_gave_up ? slot_for(d.ieee, false) : nullptr) s->announce = true;   // all of it again
 }
 
 // A device left the network: its configs go (from the RAM list, as ever) and so does its kept list.
@@ -416,7 +425,7 @@ void remove_device(uint64_t ieee) {
     store_list(ieee, nullptr, 0);
 }
 
-// Once a second on the bridge task. Battery devices silent for too long go
+// About once a second on the bridge task. Battery devices silent for too long go
 // offline, and the first report brings them back. Mains devices follow the
 // availability ping's verdict, read from the adapter: DEVICE_OFFLINE and
 // DEVICE_SEEN only make it quicker, and a lost one is repaired here. A publish
@@ -426,7 +435,7 @@ void tick_availability() {
     const uint32_t now = now_s();
     for (size_t i = 0; i < kMaxDevices; i++) {
         Published& p = s_pub[i];
-        if (!p.ieee) continue;
+        if (!p.ieee || p.announce) continue;   // its announcement says it
         bool off = p.offline;
         if (p.passive) {
             off = (now - p.last_seen_s) > kPassiveSilenceS;
@@ -458,31 +467,40 @@ void publish_bridge() {
         }, nullptr);
 }
 
+// Marks the hub's own entity and every device: publish_next sends them, one by one.
 void republish_all() {
     if (!s_enabled || !s_plat || !mqtt_gw_is_connected()) return;
     ESP_LOGI(TAG, "publishing discovery under %s/", s_prefix);
-    publish_bridge();
-    for (size_t i = 0; s_pub && i < kMaxDevices; i++) {
-        s_pub[i].live   = false;
-        s_pub[i].resend = false;
-    }
-    s_plat->for_each_device(publish_device, nullptr);
+    s_bridge_due = true;
+    // shortcut: builds every snapshot for its address only; a list of addresses in HaBridgePlatform if that ever shows
+    s_plat->for_each_device([](const HaDeviceSnapshot& d, void*) {
+        if (Published* s = slot_for(d.ieee, true)) s->announce = true;
+    }, nullptr);
 }
 
-// Once a second on the bridge task: the values of the devices marked `resend`, fresh from the shadow.
-void tick_values() {
-    if (!s_enabled || !s_pub || !s_plat || !mqtt_gw_is_connected()) return;
-    for (size_t i = 0; i < kMaxDevices; i++) {
-        Published& p = s_pub[i];
-        if (!p.ieee || !p.resend) continue;
-        p.live   = false;   // both before the snapshot: a value that comes after it sets them again
-        p.resend = false;
-        bool sent = true;
-        s_plat->get_device(p.ieee, [](const HaDeviceSnapshot& d, void* ctx) {
-            *static_cast<bool*>(ctx) = publish_attrs(d.ieee, d.attrs);
-        }, &sent);
-        if (!sent) break;   // the broker takes nothing now, and each try waits 2 s: the next tick goes on
+// The hub's entity, then the next marked device: its configs and values, or its values alone, fresh from the pool and
+// the shadow. One a call, so that the task takes the commands between two devices. True when it may go on at once.
+bool publish_next() {
+    if (!s_enabled || !s_pub || !s_plat || !mqtt_gw_is_connected() || s_gave_up) return false;
+    if (s_bridge_due) {
+        publish_bridge();
+        s_bridge_due = s_gave_up;
+        return !s_gave_up;
     }
+    static size_t at = 0;   // in turn: a device that has to go again does not hold up the others
+    for (size_t k = 0; k < kMaxDevices; k++) {
+        at = (at + 1) % kMaxDevices;
+        Published& p = s_pub[at];
+        if (!p.ieee || !(p.announce || p.resend)) continue;
+        const HaDeviceCb cb = p.announce ? publish_device
+                                         : [](const HaDeviceSnapshot& d, void*) { publish_attrs(d.ieee, d.attrs); };
+        p.announce = false;
+        p.live     = false;   // like `resend`, before the snapshot: a value that comes after it sets them again
+        p.resend   = false;
+        if (!s_plat->get_device(p.ieee, cb, nullptr) && !p.topics) p = Published{};   // gone before it was announced
+        return !s_gave_up;
+    }
+    return false;
 }
 
 void retract_all() {
@@ -505,9 +523,11 @@ void handle_command(const Msg& m) {
 }
 
 void task(void*) {
+    bool more = false;   // a device waits in publish_next: look at the queue, do not sleep on it
     for (;;) {
+        s_gave_up = false;
         Msg m;
-        if (xQueueReceive(s_q, &m, pdMS_TO_TICKS(1000)) == pdTRUE) {
+        if (xQueueReceive(s_q, &m, more ? 0 : pdMS_TO_TICKS(1000)) == pdTRUE) {
             switch (m.op) {
                 case Op::RepublishAll: republish_all(); break;
                 case Op::RetractAll:   retract_all(); break;
@@ -516,11 +536,12 @@ void task(void*) {
                 case Op::Online:       set_online(m.ieee, true); break;
                 case Op::Offline:      set_online(m.ieee, false); break;
                 case Op::Device:
-                    if (s_enabled && s_plat && mqtt_gw_is_connected())
-                        s_plat->get_device(m.ieee, publish_device, nullptr);
+                    if (Published* s = s_enabled ? slot_for(m.ieee, true) : nullptr) s->announce = true;
                     break;
             }
             heap_caps_free(m.big);
+            more = true;   // the other messages first
+            continue;
         }
         // mqtt_gw has no connect callback: watch its count of connections, which also shows a break shorter than a
         // look at it. A new connection means a new session, maybe a restarted broker — publish everything.
@@ -530,8 +551,8 @@ void task(void*) {
             s_connection = connection;
             republish_all();
         }
-        tick_availability();
-        tick_values();
+        more = publish_next();
+        if (!more) tick_availability();
     }
 }
 
@@ -561,7 +582,8 @@ bool post(Op op, uint64_t ieee = 0, const char* key = nullptr, const char* value
 bool publish_value(uint64_t ieee, const char* key, const char* value_json, bool wait) {
     char topic[128];
     char small[kValueJsonCap];
-    if (ha::state_topic(topic, sizeof(topic), mqtt_gw_get_root_topic(), ieee, key) < 0) return true;
+    if (ha::state_topic(topic, sizeof(topic), mqtt_gw_get_root_topic(), ieee, key) < 0 || !mqtt_gw_topic_ok(topic))
+        return true;   // nothing to send again
     auto send = [&](const char* p) {
         return wait ? publish(topic, p, 0, ha::state_retained(key))
                     : mqtt_gw_publish(topic, p, strlen(p), 0, ha::state_retained(key));

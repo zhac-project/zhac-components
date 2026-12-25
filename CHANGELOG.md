@@ -162,6 +162,10 @@ Not tested on hardware yet.
   slow, values past the queue's 16 messages were dropped, and an entity showed an old value or "unknown" until the
   device's next report. They now wait for room or go again within seconds. A connection that breaks and returns within a
   second is noticed too.
+- **Commands from Home Assistant no longer wait until every device is announced.** After a reconnect to the broker or a
+  start, a light switched in Home Assistant waited for the whole pass, and a large scene lost commands. The bridge now
+  takes the waiting commands after each device, and a broker that takes nothing holds a command up for about 2 s at
+  most. A device whose announcement did not fit goes again instead of staying incomplete. `mqtt_gw_topic_ok()` is public.
 
 ## [v2026121002] - 2026-12-10
 

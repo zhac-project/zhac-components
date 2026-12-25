@@ -108,7 +108,7 @@ static const char* redact_userinfo(const char* url) {
 // the whole gateway. Also reject NUL/control bytes (U+0000 is outright
 // forbidden; control chars are ill-advised) and overlong names. The
 // cap matches the fmt_topic staging buffer in mqtt_gw_publish.
-static bool mqtt_topic_ok(const char* t) {
+bool mqtt_gw_topic_ok(const char* t) {
     if (!t || !t[0]) return false;
     size_t n = 0;
     for (const unsigned char* p = (const unsigned char*)t; *p; ++p, ++n) {
@@ -676,7 +676,7 @@ bool mqtt_gw_publish(const char* topic, const char* payload, size_t payload_len,
     // broker drop the connection (MQTT 3.1.1 §4.7) → one bad rule/Lua
     // topic = reconnect churn for the whole gateway. Validate the
     // effective (post-prefix) name and drop on failure.
-    if (!mqtt_topic_ok(eff)) {
+    if (!mqtt_gw_topic_ok(eff)) {
         _METRIC_COUNTER_INC(METRIC_MQTT_DROPPED_MSGS, 1);
         return false;
     }

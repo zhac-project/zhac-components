@@ -17,6 +17,7 @@
 struct Pub { std::string topic, payload; bool retain; };
 static std::vector<Pub> g_pubs;
 static const char* mqtt_gw_get_root_topic() { return "zhac"; }
+static bool mqtt_gw_topic_ok(const char*) { return true; }
 static bool mqtt_gw_publish(const char* topic, const char* payload, size_t n, int, bool retain) {
     g_pubs.push_back({topic, std::string(payload, n), retain});
     return true;

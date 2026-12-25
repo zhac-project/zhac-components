@@ -75,8 +75,13 @@ static esp_err_t nvs_get_stats(const char*, nvs_stats_t* st) {
 static std::vector<std::pair<std::string, std::string>> g_sent;
 static bool g_clears_fail = false;   // the broker takes configs but no clears (gave up for 2 s)
 static std::string g_refused;        // a config the broker did not take
+static bool s_gave_up = false;       // as ha_bridge.cpp: after one refusal the rest of the pass fails at once
 static bool publish(const char* topic, const char* payload, int, bool) {
-    if ((g_clears_fail && !payload[0]) || (payload[0] && g_refused == topic)) return false;
+    if (s_gave_up) return false;
+    if ((g_clears_fail && !payload[0]) || (payload[0] && g_refused == topic)) {
+        s_gave_up = true;
+        return false;
+    }
     g_sent.emplace_back(topic, payload);
     return true;
 }
@@ -89,7 +94,7 @@ static const char* mqtt_gw_get_root_topic() { return "zhac"; }
 static void  bridge_id(char* out, size_t cap) { std::snprintf(out, cap, "zhac"); }
 static void* ext_alloc(size_t n) { return std::malloc(n); }
 static char* dup_str(const char* s) { return strdup(s); }
-struct Published { uint64_t ieee; char* topics; };
+struct Published { uint64_t ieee; char* topics; bool announce; };
 static Published g_slots[8];
 static Published* slot_for(uint64_t ieee, bool create) {
     for (Published& s : g_slots) if (s.ieee == ieee) return &s;
@@ -117,6 +122,7 @@ constexpr uint64_t kA = 0x00158D0007A1B2C3ULL, kB = 0x00158D0007A1B2C4ULL, kC = 
 static void pass(uint64_t ieee, const char* exposes, const char (*gangs)[ATTR_KEY_MAX] = nullptr, size_t ng = 0,
                  bool partial = false) {
     g_sent.clear();
+    s_gave_up = false;
     const HaDeviceSnapshot d{ieee, "dev", "Vendor", "Model", exposes, nullptr, false, false, gangs, ng, partial};
     publish_device(d, nullptr);
 }
@@ -315,8 +321,10 @@ static void test_guards() {
     pass(kA, kPlugBare);
     g_refused = cfg(kA, "sensor", "power");
     pass(kA, kPlugL1);
-    CHECK(cleared(cfg(kA, "switch", "state")) == 1 && cleared(g_refused) == 0);
+    CHECK(cleared(g_refused) == 0 && slot_for(kA, false)->announce);   // and the device goes again, whole
     g_refused.clear();
+    pass(kA, kPlugL1);
+    CHECK(published(cfg(kA, "sensor", "power")) && cleared(cfg(kA, "switch", "state")) == 1 && clean());
 
     // Storage short (under a quarter free): the list is not written, the device store keeps the room.
     reset();
