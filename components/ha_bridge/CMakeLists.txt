@@ -8,5 +8,5 @@ idf_component_register(
     SRCS "ha_discovery.cpp" "ha_bridge.cpp"
     INCLUDE_DIRS "include"
     REQUIRES mqtt_gw zap_common arduinojson   # ha_discovery.h: ArduinoJson::Allocator
-    PRIV_REQUIRES nvs_flash esp_app_format esp_timer freertos zap_store
+    PRIV_REQUIRES nvs_flash esp_app_format esp_timer freertos zap_store zigbee_mgr
 )

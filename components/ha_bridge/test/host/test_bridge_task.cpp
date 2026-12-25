@@ -17,6 +17,7 @@
 
 #include "esp_err.h"
 #include "nvs.h"
+#include "zigbee_pool.h"
 struct nvs_stats_t { size_t used_entries, free_entries, available_entries, total_entries, namespace_count; };
 esp_err_t nvs_get_stats(const char* part, nvs_stats_t* st);
 #define tskIDLE_PRIORITY 0
@@ -38,7 +39,7 @@ int64_t esp_timer_get_time(void) { return g_now_us; }
 BaseType_t xTaskCreate(void (*)(void*), const char*, uint32_t, void*, UBaseType_t, TaskHandle_t*) { return pdPASS; }
 
 // --- the MQTT client and the broker
-struct Pub { std::string topic, payload; bool retain; };
+struct Pub { std::string topic, payload; bool retain; int qos; };
 static std::string g_root = "zhac";
 static bool     g_connected = false, g_stalled = false;
 static uint32_t g_connections = 0;
@@ -51,13 +52,13 @@ const char* mqtt_gw_get_root_topic(void) { return g_root.c_str(); }
 bool        mqtt_gw_is_connected() { return g_connected; }
 uint32_t    mqtt_gw_connections() { return g_connections; }
 bool        mqtt_gw_topic_ok(const char* t) { return t[0] && strlen(t) < 160 && !strpbrk(t, "+#"); }
-bool mqtt_gw_publish(const char* topic, const char* payload, size_t n, int, bool retain) {
+bool mqtt_gw_publish(const char* topic, const char* payload, size_t n, int qos, bool retain) {
     if (!mqtt_gw_topic_ok(topic)) return false;
     if (g_mqtt_q.size() >= 16) return false;
     std::string t = topic;                             // the topic rule of mqtt_gw_publish
     if (t[0] == '/') t.erase(0, 1);
     else if (t.compare(0, g_root.size() + 1, g_root + "/") != 0) t = g_root + "/" + t;
-    g_mqtt_q.push_back({t, std::string(payload, n), retain});
+    g_mqtt_q.push_back({t, std::string(payload, n), retain, qos});
     return true;
 }
 static void broker_takes() {
@@ -96,7 +97,14 @@ BaseType_t xQueueReceive(QueueHandle_t h, void* item, TickType_t ticks) {
         q->q.pop_front();
         return pdTRUE;
     }
-    if (ticks == 0) return pdFALSE;
+    if (ticks == 0) {
+        std::printf("FAIL the task looks at its queue without a sleep: the idle task's watchdog restarts the hub\n");
+        exit(1);
+    }
+    if (ticks == 1) {   // a device waits: only as long as a tick
+        g_now_us += 1000;
+        return pdFALSE;
+    }
     broker_takes();
     if (g_sleeps-- == 0) throw Slept{};
     g_now_us += ticks * 1000LL;
@@ -171,12 +179,22 @@ esp_err_t nvs_get_stats(const char*, nvs_stats_t* st) {
 // --- the hub's devices
 struct Dev { std::string name, exposes; std::map<std::string, std::string> attrs; };
 static std::map<uint64_t, Dev> g_pool;
+static bool g_pool_loaded = true, g_store_ready = true;
+static bool g_no_memory = false;                                         // for a device's snapshot
+bool zap_store_is_ready() { return g_store_ready; }
+void zigbee_pool_lock() {}
+void zigbee_pool_unlock() {}
+uint16_t pool_count() { return g_pool_loaded ? static_cast<uint16_t>(g_pool.size()) : 0; }
+ZapDevice* pool_find_by_ieee(uint64_t ieee) {
+    static ZapDevice d;
+    return g_pool_loaded && g_pool.count(ieee) ? &d : nullptr;
+}
 struct Cmd { uint64_t ieee; std::string key, value; size_t arrived; int64_t at_us; };   // arrived: messages the broker had
 static std::vector<Cmd> g_cmds;
 
 static bool get_device(uint64_t ieee, HaDeviceCb cb, void* ctx) {
     auto it = g_pool.find(ieee);
-    if (it == g_pool.end()) return false;
+    if (it == g_pool.end() || g_no_memory || !g_pool_loaded) return false;
     const Dev d = it->second;                                            // a snapshot, as the hub takes one
     std::string attrs = "{";
     for (auto& [k, v] : d.attrs) attrs += (attrs.size() > 1 ? ",\"" : "\"") + k + "\":" + v;
@@ -417,13 +435,28 @@ static void remove(uint64_t ieee) {
 }
 
 // Home Assistant and the broker forget a device that left, whatever the broker did meanwhile.
+// esp-mqtt sends a QoS 1 message again when its answer is late: a clear would then wipe what came after it.
+static int clears_that_may_come_late() {
+    int n = 0;
+    for (size_t i = 0; i < g_arrived.size(); i++) {
+        const Pub& c = g_arrived[i];
+        if (!c.payload.empty() || !c.retain || c.qos == 0) continue;
+        n += std::any_of(g_arrived.begin() + i, g_arrived.end(),
+                         [&](const Pub& p) { return p.topic == c.topic && p.retain && !p.payload.empty(); });
+    }
+    return n;
+}
+
 static void test_removed_devices() {
     lamp_and_plug();
     const int plug = traces(kB);
     expect("a lamp and a plug are on the broker", traces(kA) > 5 && plug == 5);
+    g_arrived.clear();
     remove(kA);
     run(2);
     expect("removed: its configs, values and availability go, the plug stays", traces(kA) == 0 && traces(kB) == plug);
+    expect("  each clear is sent until the broker has it",
+           !g_arrived.empty() && std::all_of(g_arrived.begin(), g_arrived.end(), [](const Pub& p) { return p.qos == 1; }));
 
     lamp_and_plug();
     disconnect();
@@ -479,12 +512,53 @@ static void test_removed_devices() {
     ha_bridge_device_changed(kA);
     run();
     connect();
+    g_arrived.clear();
     run(3);
     expect("removed and paired again while the broker was away: it is there", traces(kA) == lamp);
+    expect("  and no late clear takes it away", clears_that_may_come_late() == 0);
+    g_arrived.clear();
+    ha_bridge_configure(false, nullptr);
+    ha_bridge_configure(true, nullptr);
+    run(3);
+    expect("discovery off and on at once: the same", traces(kA) == lamp && clears_that_may_come_late() == 0);
     boot();
     connect();
     run(3);
     expect("  also after a restart", traces(kA) == lamp);
+
+    // The bridge never heard of the removal: its queue was full, or the hub restarted first.
+    lamp_and_plug();
+    g_pool.erase(kA);
+    boot();
+    connect();
+    run(3);
+    expect("a removal that was lost: cleared at the next connection", traces(kA) == 0 && traces(kB) == plug);
+    expect("  and its list with it", g_nvs.size() == 2);   // the discovery switch, the plug's list
+
+    lamp_and_plug();
+    boot();
+    g_no_memory = true;
+    connect();
+    run(3);
+    g_no_memory = false;
+    expect("no memory for the devices' snapshots: nobody left", traces(kA) == lamp && traces(kB) == plug);
+
+    lamp_and_plug();
+    boot();
+    g_pool_loaded = false;
+    connect();
+    run(3);
+    g_pool_loaded = true;
+    expect("the hub has not loaded its devices: nobody left", traces(kA) == lamp && traces(kB) == plug);
+
+    lamp_and_plug();
+    boot();
+    g_store_ready = false;                                               // its devices are not in the pool,
+    g_pool = {{kB + 1, {"New", kPlug, {}}}};                                 // but one paired since is
+    connect();
+    run(3);
+    g_store_ready = true;
+    expect("the hub cannot read its devices: nobody left", traces(kA) == lamp && traces(kB) == plug);
 
     reset();
     boot(/*discovery=*/false);

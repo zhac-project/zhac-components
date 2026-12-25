@@ -25,6 +25,7 @@
 #include "nvs_namespaces.h"  // zap_nvs::HA_PUB
 #include "zap_store.h"       // zap_store_data_part: the device lists live beside the device store
 #include "zcl_attribute.h"   // zcl_attr_key_is_secret, zcl_attr_key_is_timer_read
+#include "zigbee_pool.h"
 #include "zhac_task.h"   // zhac_task_create: PSRAM stacks only where flash access is safe
 
 static const char* TAG = "ha_bridge";
@@ -156,7 +157,7 @@ Published* slot_for(uint64_t ieee, bool create) {
     return create ? empty : nullptr;
 }
 
-void retract_topics(const char* topics) {
+void retract_topics(const char* topics, int qos) {
     if (!topics) return;
     const char* p = topics;
     while (*p) {
@@ -166,7 +167,7 @@ void retract_topics(const char* topics) {
         if (n < sizeof(t)) {
             memcpy(t, p, n);
             t[n] = '\0';
-            publish(t, "", 1, true);   // empty retained config = entity removed
+            publish(t, "", qos, true);   // empty retained config = entity removed
         }
         if (!nl) break;
         p = nl + 1;
@@ -303,17 +304,19 @@ void retract_device(Published& p) {
         return;
     }
     if (load_list('p', p.ieee, list) <= 0) load_list('g', p.ieee, list);
-    retract_topics(p.topics);
+    // QoS 1 may come twice, the second time after what follows it: not before the same device's new configs and values.
+    const int qos = p.announce ? 0 : 1;
+    retract_topics(p.topics, qos);
     char t[160];
     for (const char* l = list; *l; l = strchr(l, '\n') + 1) {   // every line ends in '\n'
-        if (!p.topics && ha::list_topic(t, sizeof(t), s_prefix, p.ieee, l) > 0) publish(t, "", 1, true);
+        if (!p.topics && ha::list_topic(t, sizeof(t), s_prefix, p.ieee, l) > 0) publish(t, "", qos, true);
         // With discovery off <root>/devices/<IEEE>/state is the device's JSON state, not ours.
         if (!s_enabled && strstr(l, "/state\n") == strchr(l, '/')) continue;
-        if (ha::list_value_topic(t, sizeof(t), mqtt_gw_get_root_topic(), p.ieee, l) > 0) publish(t, "", 1, true);
+        if (ha::list_value_topic(t, sizeof(t), mqtt_gw_get_root_topic(), p.ieee, l) > 0) publish(t, "", qos, true);
     }
     clear_secret_state(p.ieee);
     // The availability too, or HA keeps a stale value should the device ever be re-added under this address.
-    if (ha::device_availability_topic(t, sizeof(t), mqtt_gw_get_root_topic(), p.ieee) >= 0) publish(t, "", 1, true);
+    if (ha::device_availability_topic(t, sizeof(t), mqtt_gw_get_root_topic(), p.ieee) >= 0) publish(t, "", qos, true);
     if (!s_gave_up) {
         for (const char kind : {'p', 'g'}) store_list(kind, p.ieee, nullptr, 0);
         free(p.topics);
@@ -528,7 +531,7 @@ void republish_all() {
 bool publish_next() {
     if (!s_pub || !s_plat || !mqtt_gw_is_connected() || s_gave_up) return false;
     if (s_bridge_gone) {
-        if (publish(s_bridge_topic, "", 1, true)) {
+        if (publish(s_bridge_topic, "", s_bridge_due ? 0 : 1, true)) {   // as retract_device's
             free(s_bridge_topic);
             s_bridge_topic = nullptr;
             s_bridge_gone  = false;
@@ -560,15 +563,28 @@ bool publish_next() {
     return false;
 }
 
-// Marks the devices whose clears the broker did not take before a restart: the ones that left the network and, with
-// discovery off, every one with a list (then the hub's entity is there too).
+// The hub has its devices and this one is not among them. From the pool alone: get_device is also false when memory is
+// short. A hub that could not load its devices says so of nobody.
+bool left_the_network(uint64_t ieee) {
+    if (!zap_store_is_ready()) return false;
+    zigbee_pool_lock();
+    const ZapDevice* d = pool_find_by_ieee(ieee);
+    const bool left = pool_count() > 0 && (!d || zap_dev_is_removed(d));
+    zigbee_pool_unlock();
+    return left;
+}
+
+// Marks the devices whose clears the broker did not take before a restart: the ones that left the network -- also one
+// whose removal the bridge missed -- and, with discovery off, every one with a list (then the hub's entity is there too).
 void mark_gone_lists() {
     nvs_iterator_t it = nullptr;
     esp_err_t      e  = nvs_entry_find(zap_store_data_part(), kListNs, NVS_TYPE_BLOB, &it);
     for (; e == ESP_OK; e = nvs_entry_next(&it)) {
         nvs_entry_info_t i;
-        if (nvs_entry_info(it, &i) != ESP_OK || (s_enabled && i.key[0] != 'g')) continue;
-        if (Published* s = slot_for(strtoull(i.key + 1, nullptr, 36), true)) s->gone = true;
+        if (nvs_entry_info(it, &i) != ESP_OK) continue;
+        const uint64_t ieee = strtoull(i.key + 1, nullptr, 36);
+        if (s_enabled && i.key[0] != 'g' && !left_the_network(ieee)) continue;
+        if (Published* s = slot_for(ieee, true)) s->gone = true;
         if (!s_enabled && !s_bridge_topic) name_bridge();
     }
     nvs_release_iterator(it);
@@ -600,11 +616,13 @@ void handle_command(const Msg& m) {
 }
 
 void task(void*) {
-    bool more = false;   // a device waits in publish_next: look at the queue, do not sleep on it
+    // A device waits in publish_next: one tick only, but never none -- a device that cannot go for want of memory comes
+    // up again at once, and the idle task has to run.
+    bool more = false;
     for (;;) {
         s_gave_up = false;
         Msg m;
-        if (xQueueReceive(s_q, &m, more ? 0 : pdMS_TO_TICKS(1000)) == pdTRUE) {
+        if (xQueueReceive(s_q, &m, more ? 1 : pdMS_TO_TICKS(1000)) == pdTRUE) {
             switch (m.op) {
                 case Op::RepublishAll: republish_all(); break;
                 case Op::RetractAll:   retract_all(); break;
