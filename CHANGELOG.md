@@ -169,6 +169,27 @@ Not tested on hardware yet.
 - **Tuya parity (Task 40 review): the device labels follow the definition that decodes the device** (`zhc_adapter`). `zhac_adapter_resolve_labels` takes an optional trailing `ieee` and looks the definition up with the device's kept Basic applicationVersion, as the dispatch, configure and exposes do. A definition whose fingerprint names a version (the TLSR82xx 2 button remote, ZXB3-125, HOBEIAN ZG-101Z/D) now gives its own vendor and model to a caller that passes the device; without `ieee` (the callers of zhac-wired-core until they pass it) the lookup has no version, as before.
 
 - **Tuya parity (Task 67): a rule's `on`/`off`/`true`/`false` stays a word for an enum or a text key** (`simple_rules`, `zhc_adapter`). `zigbee.set` turned the four words into `1`/`0` for every key, so `zigbee.set t system_mode off` reached the converter as enum index 0 (`auto` or `manual` on several thermostats, the heating stays on; one TRV is inverted) and `power_on_behavior on` as 1 (`off` on HY08WE). New `zhac_adapter_key_expose_type` (the type of the device's expose for a key: definition, Tuya datapoint map, supplement; `ZHAC_EXPOSE_*`); the words go out as the lower-case text for an Enum or String expose, and stay `1`/`0` for a Binary one, a Numeric one and a key without an expose. Host tests `simple_rules_action_shadow`, `adapter_glue`.
+- **Home Assistant finds the devices also when the MQTT root topic is the start of the discovery prefix** (root `home`,
+  prefix `homeassistant`): they were announced under `home/homeassistant/…`, where nothing looks.
+- **Home Assistant gets every value also when the MQTT queue is full.** Right after a reconnect, or while the broker was
+  slow, values past the queue's 16 messages were dropped, and an entity showed an old value or "unknown" until the
+  device's next report. They now wait for room or go again within seconds. A connection that breaks and returns within a
+  second is noticed too.
+- **Commands from Home Assistant no longer wait until every device is announced.** After a reconnect to the broker or a
+  start, a light switched in Home Assistant waited for the whole pass, and a large scene lost commands. The bridge now
+  takes the waiting commands after each device, and a broker that takes nothing holds a command up for about 2 s at
+  most. A device whose announcement did not fit goes again instead of staying incomplete. `mqtt_gw_topic_ok()` is public.
+- **Home Assistant forgets a removed device also when the broker was away at that moment**, or the hub restarted in
+  between; the same when discovery is switched off. The hub remembers what it still has to clear and does it at the next
+  connection. The device's own values (`<root>/devices/<IEEE>/<key>`) are cleared as well, not only its entities.
+- **Home Assistant shows the devices as unavailable once MQTT is switched off on the hub.** The hub now publishes
+  "offline" before it leaves the broker; until now the last values looked live and the switches did nothing. The same
+  before a new root topic or broker address. **A new root topic reconnects the client at once**, so availability,
+  commands and the entities in Home Assistant move to it without a restart.
+- **A new address or token for the remote link is used at once.** With the link up, Connect kept the old connection
+  until it dropped or the hub restarted. It also ends the wait (up to a minute) before the next try, and connecting
+  right after disconnecting no longer starts with a failed try. The page's RTT is the time the last sign-in took, not
+  always 0.
 
 ## [v2026121002] - 2026-12-10
 

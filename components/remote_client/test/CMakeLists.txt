@@ -90,3 +90,15 @@ add_custom_command(
 add_executable(remote_rx_loop_tests remote_rx_loop_test.cpp ${RX_LOOP} ../remote_state.cpp)
 target_include_directories(remote_rx_loop_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ../include)
 add_test(NAME remote_rx_loop COMMAND remote_rx_loop_tests)
+
+# The whole task, reload_cfg and stop_ws_client, cut out the same way.
+set(RELINK_DECL ${CMAKE_CURRENT_BINARY_DIR}/remote_relink_decl.inc)
+set(RELINK_TASK ${CMAKE_CURRENT_BINARY_DIR}/remote_relink_task.inc)
+add_custom_command(
+    OUTPUT ${RELINK_DECL} ${RELINK_TASK}
+    COMMAND sh -c "sed -n '/^static constexpr EventBits_t EVB_/p;/^struct RemoteCfg {/,/^};/p' \"$0\" > \"$1\" && test -s \"$1\" && sed -n '/^static void stop_ws_client() {/,/^}/p;/^static .*bool reload_cfg() {/,/^}/p;/^static void task_remote_body(void/,/^}/p' \"$0\" > \"$2\" && test -s \"$2\"" ${REMOTE_CLIENT_CPP} ${RELINK_DECL} ${RELINK_TASK}
+    DEPENDS ${REMOTE_CLIENT_CPP}
+    VERBATIM)
+add_executable(remote_relink_tests remote_relink_test.cpp ${RELINK_DECL} ${RELINK_TASK} ../remote_state.cpp)
+target_include_directories(remote_relink_tests PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ../include)
+add_test(NAME remote_relink COMMAND remote_relink_tests)

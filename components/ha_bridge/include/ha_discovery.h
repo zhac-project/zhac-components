@@ -125,6 +125,18 @@ bool list_add(char* list, size_t cap, const char* topic);
 // The config topic of the line `line` points at (up to its '\n'). Returns length, or -1.
 int list_topic(char* out, size_t cap, const char* prefix, uint64_t ieee, const char* line);
 
+// The values a device keeps on the broker (<root>/devices/<IEEE>/<key>) are on the same list, so that they can be
+// cleared once it is gone: a config line stands for the value of its key too, and one more line, "/<key>\n", for each
+// other value -- a light's `brightness`, or one no expose names. list_topic gives -1 for such a line.
+// Adds `key` unless a line has it or it is never retained (state_retained). What does not fit is left out.
+void list_add_value(char* list, size_t cap, const char* key);
+// The same for every key an exposes list (JSON array text) names.
+void list_add_values(char* list, size_t cap, const char* exposes_json);
+// The same for the "/<key>" lines of `before`.
+void list_keep_values(char* list, size_t cap, const char* before);
+// The value topic of the line at `line`. Returns length, or -1 (a device trigger has none).
+int list_value_topic(char* out, size_t cap, const char* root, uint64_t ieee, const char* line);
+
 // Into `out`: the lines of `before` that `now` lacks -- an earlier pass's configs to clear. False when they do not
 // all fit.
 bool list_stale(const char* before, const char* now, char* out, size_t cap);
