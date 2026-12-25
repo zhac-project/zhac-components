@@ -188,6 +188,7 @@ bool zap_store_delete_device(uint64_t) {
 void device_shadow_remove(uint64_t) { g_store.shadow_removes++; }
 extern "C" void zhac_adapter_invalidate_def_cache(uint64_t) { g_store.def_cache_invalidates++; }
 extern "C" void zhac_adapter_fallback_clear(uint64_t) { g_store.fallback_clears++; }
+extern "C" void zhac_adapter_drop_waiting(uint64_t) { g_store.held_drops++; }
 void zb_diag_forget(uint64_t ieee) { g_store.diag_forgets++; g_store.diag_forget_ieee = ieee; }
 bool zigbee_pool_remove(uint64_t ieee) {
     g_store.pool_removes++;

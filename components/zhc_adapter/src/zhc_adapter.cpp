@@ -1405,6 +1405,8 @@ extern "C" void zhac_adapter_fallback_clear(uint64_t ieee) {
     attr_forget(ieee);   // device removed (device_cmd): its meter pairs too
 }
 
+extern "C" void zhac_adapter_drop_waiting(uint64_t ieee) { held_forget(ieee); }
+
 extern "C" int zhac_adapter_app_version(uint64_t ieee) { return ieee ? app_version_of(ieee) : -1; }
 
 extern "C" void zhac_adapter_set_app_version(uint64_t ieee, int app_version) {
@@ -2112,6 +2114,9 @@ void held_forget(std::uint64_t ieee) {
     if (xSemaphoreTake(g_wake_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
         n = g_held.drop(ieee) + g_wake.drop(ieee);
         xSemaphoreGive(g_wake_mtx);
+    } else {
+        ESP_LOGW(TAG, "[queue] 0x%016llx removed: its waiting settings not dropped (queue busy)",
+                 static_cast<unsigned long long>(ieee));
     }
     if (n) ESP_LOGI(TAG, "[queue] 0x%016llx removed: %u waiting settings dropped", static_cast<unsigned long long>(ieee),
                     static_cast<unsigned>(n));
