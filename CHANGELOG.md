@@ -158,6 +158,10 @@ Not tested on hardware yet.
 - **Tuya parity (Task 67): a rule's `on`/`off`/`true`/`false` stays a word for an enum or a text key** (`simple_rules`, `zhc_adapter`). `zigbee.set` turned the four words into `1`/`0` for every key, so `zigbee.set t system_mode off` reached the converter as enum index 0 (`auto` or `manual` on several thermostats, the heating stays on; one TRV is inverted) and `power_on_behavior on` as 1 (`off` on HY08WE). New `zhac_adapter_key_expose_type` (the type of the device's expose for a key: definition, Tuya datapoint map, supplement; `ZHAC_EXPOSE_*`); the words go out as the lower-case text for an Enum or String expose, and stay `1`/`0` for a Binary one, a Numeric one and a key without an expose. Host tests `simple_rules_action_shadow`, `adapter_glue`.
 - **Home Assistant finds the devices also when the MQTT root topic is the start of the discovery prefix** (root `home`,
   prefix `homeassistant`): they were announced under `home/homeassistant/…`, where nothing looks.
+- **Home Assistant gets every value also when the MQTT queue is full.** Right after a reconnect, or while the broker was
+  slow, values past the queue's 16 messages were dropped, and an entity showed an old value or "unknown" until the
+  device's next report. They now wait for room or go again within seconds. A connection that breaks and returns within a
+  second is noticed too.
 
 ## [v2026121002] - 2026-12-10
 

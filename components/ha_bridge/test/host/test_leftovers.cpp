@@ -99,7 +99,7 @@ static Published* slot_for(uint64_t ieee, bool create) {
 }
 static void sync_availability(Published&, bool, bool) {}
 static void clear_secret_state(uint64_t, const char* = nullptr) {}
-static void publish_attrs(uint64_t, const char*) {}
+static bool publish_attrs(uint64_t, const char*) { return true; }
 // ha_bridge's PSRAM allocator, counted: publish_device must hand it to build_device (C4 I-1).
 static int g_psram_allocs = 0;
 struct PsramJson : ArduinoJson::Allocator {

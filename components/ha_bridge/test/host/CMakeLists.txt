@@ -67,7 +67,7 @@ add_test(NAME ha_availability COMMAND ha_availability_host_test)
 set(PA_SLICE ${CMAKE_CURRENT_BINARY_DIR}/publish_attrs.inc)
 add_custom_command(
     OUTPUT ${PA_SLICE}
-    COMMAND sh -c "sed -n -e '/^struct PsramJson /,/^};/p' -e '/^void publish_attrs(.*) {$/,/^}/p' \"$0\" > \"$1\"" ${HA_BRIDGE_CPP} ${PA_SLICE}
+    COMMAND sh -c "sed -n -e '/^struct PsramJson /,/^};/p' -e '/^bool publish_attrs(.*) {$/,/^}/p' \"$0\" > \"$1\"" ${HA_BRIDGE_CPP} ${PA_SLICE}
     DEPENDS ${HA_BRIDGE_CPP}
     VERBATIM)
 add_executable(ha_publish_attrs_host_test test_publish_attrs.cpp ${PA_SLICE} ${COMPONENTS_DIR}/ha_bridge/ha_discovery.cpp)
@@ -85,7 +85,7 @@ add_test(NAME ha_publish_attrs COMMAND ha_publish_attrs_host_test)
 set(PV_SLICE ${CMAKE_CURRENT_BINARY_DIR}/publish_value.inc)
 add_custom_command(
     OUTPUT ${PV_SLICE}
-    COMMAND sh -c "sed -n -e '/^void clear_secret_topic(/,/^}/p' -e '/^void clear_secret_state(/,/^}/p' -e '/^void publish_value(/,/^}/p' \"$0\" > \"$1\"" ${HA_BRIDGE_CPP} ${PV_SLICE}
+    COMMAND sh -c "sed -n -e '/^void clear_secret_topic(/,/^}/p' -e '/^void clear_secret_state(/,/^}/p' -e '/^bool publish_value(/,/^}/p' \"$0\" > \"$1\"" ${HA_BRIDGE_CPP} ${PV_SLICE}
     DEPENDS ${HA_BRIDGE_CPP}
     VERBATIM)
 add_executable(ha_publish_value_host_test test_publish_value.cpp ${PV_SLICE} ${COMPONENTS_DIR}/ha_bridge/ha_discovery.cpp)

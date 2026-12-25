@@ -49,7 +49,15 @@ void heap_caps_free(void* p) {
 [[maybe_unused]] static const char* TAG = "ha_bridge";
 static constexpr size_t kValueJsonCap = 2 * ATTR_STR_MAX + 8;   // as ha_bridge.cpp
 static std::vector<std::pair<std::string, std::string>> g_pub;
-static void publish_value(uint64_t, const char* key, const char* value_json) { g_pub.emplace_back(key, value_json); }
+static size_t g_room = SIZE_MAX;   // values the MQTT queue takes
+static bool publish_value(uint64_t, const char* key, const char* value_json, bool wait) {
+    if (!wait || g_pub.size() >= g_room) return false;
+    g_pub.emplace_back(key, value_json);
+    return true;
+}
+struct Published { volatile bool live, resend; };
+static Published  g_slot{};
+static Published* slot_for(uint64_t, bool) { return &g_slot; }
 
 #include "publish_attrs.inc"
 
@@ -118,6 +126,17 @@ int main() {
         "\"temperature\":21.5}", -1);
     expect("a republish sends no momentary key (action, action_1, click, event, scene)",
            g_pub.size() == 1 && g_pub[0].first == "temperature");
+
+    // No room for a value: the rest is not tried (each try waits 2 s), and the device is marked to go again.
+    expect("values that all went leave no mark", !g_slot.resend);
+    g_room = 1;
+    run("{\"temperature\":21.5,\"battery\":80,\"humidity\":40}", -1);
+    expect("a value the queue refuses marks the device", g_pub.size() == 1 && g_slot.resend);
+    g_room = SIZE_MAX;
+    g_slot.resend = false;
+    g_slot.live = true;
+    run("{\"temperature\":21.5}", -1);
+    expect("  as does one that went out live meanwhile", g_pub.size() == 1 && g_slot.resend);
 
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail ? 1 : 0;

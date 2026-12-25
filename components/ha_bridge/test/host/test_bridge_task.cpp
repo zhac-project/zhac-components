@@ -170,6 +170,12 @@ static bool set_attr(uint64_t ieee, const char* key, const char* value) {
 }
 static const HaBridgePlatform kHub = {"test", for_each_device, get_device, set_attr, nullptr};
 
+// The shadow took a value: the event pump tells the bridge.
+static void report(uint64_t ieee, const std::string& key, const char* value) {
+    g_pool[ieee].attrs[key] = value;
+    ha_bridge_publish_state(ieee, key.c_str(), value);
+}
+
 constexpr uint64_t kA = 0x00158D0007A1B2C3ULL;
 static const char* kPlug = R"([{"name":"state","type":"binary","access":7},
     {"name":"power","type":"numeric","access":5,"unit":"W"}])";
@@ -219,8 +225,81 @@ static void test_root_that_starts_the_prefix() {
     }
 }
 
+// A device with 30 values, k00 to k29.
+static Dev meter(const char* value) {
+    Dev d{"Meter", "[", {}};
+    for (int i = 0; i < 30; i++) {
+        char k[8];
+        std::snprintf(k, sizeof(k), "k%02d", i);
+        d.exposes += (i ? "," : "") + std::string(R"({"name":")") + k + R"(","type":"numeric","access":1})";
+        d.attrs[k] = value;
+    }
+    d.exposes += "]";
+    return d;
+}
+static const std::string kValues = "zhac/devices/00158D0007A1B2C3/";
+// How many of the 30 the broker keeps at `value`.
+static int kept(const std::string& value) {
+    int n = 0;
+    for (auto& [t, v] : g_retained) n += t.compare(0, kValues.size() + 1, kValues + "k") == 0 && v == value;
+    return n;
+}
+
+// Values find the MQTT queue full: they wait or go again, and the broker ends with what the hub holds.
+static void test_values_past_a_full_queue() {
+    reset();
+    g_pool[kA] = meter("1");
+    connect();
+    run();
+    expect("a device's 30 values all reach the broker after a connect", kept("1") == 30);
+
+    // Live values while the broker stalls: 16 fit in the queue.
+    g_stalled = true;
+    for (auto& [k, v] : meter("2").attrs) report(kA, k, v.c_str());
+    g_stalled = false;
+    run(3);
+    expect("30 live values, 14 of them refused: all go within seconds", kept("2") == 30);
+    g_arrived.clear();
+    run(5);
+    expect("  and then the bridge is quiet", g_arrived.empty());
+
+    // The broker takes nothing for a while: the bridge does not wait once per value, and gets there in the end.
+    g_stalled = true;
+    for (auto& [k, v] : meter("3").attrs) report(kA, k, v.c_str());
+    const int64_t before = g_now_us;
+    run(1);
+    expect("a stalled broker costs the bridge 2 s a try, not 2 s a value", g_now_us - before <= 5 * 1000000LL);
+    g_stalled = false;
+    run(3);
+    expect("  the values go when it takes them again", kept("3") == 30);
+
+    // A value changes while the bridge sends the older ones: the newest one stays on the broker.
+    g_pool[kA] = meter("4");
+    bool changed = false;
+    g_while_waiting = [&] {
+        if (changed) return;
+        changed = true;
+        for (const char* k : {"k28", "k29"}) report(kA, k, "5");
+    };
+    disconnect();
+    run();
+    connect();
+    run(3);
+    g_while_waiting = nullptr;
+    expect("a value that changed during the pass is the one the broker keeps",
+           changed && kept("4") == 28 && kept("5") == 2);
+
+    // A connection that broke and came back between two looks at it: what went out meanwhile is gone.
+    disconnect();
+    for (auto& [k, v] : meter("6").attrs) report(kA, k, v.c_str());
+    connect();
+    run(3);
+    expect("a short break is noticed: every value goes again", kept("6") == 30);
+}
+
 int main() {
     test_root_that_starts_the_prefix();
+    test_values_past_a_full_queue();
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail ? 1 : 0;
 }

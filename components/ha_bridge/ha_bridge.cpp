@@ -78,6 +78,8 @@ struct Published {
     bool     passive;         // battery: offline after 48 h of silence, not by the ping
     bool     offline;         // what the device's availability topic says
     bool     avail_ok;        // the broker took it; until then the tick sends it again (review 2026-11-19 P3 #2)
+    volatile bool     live;          // written from the state publisher's task: a value went out since the last snapshot
+    volatile bool     resend;        // the values are to go again (tick_values): one found no room, or see publish_attrs
     volatile uint32_t last_seen_s;   // written from the state publisher's task; 32-bit, atomic
 };
 
@@ -87,6 +89,7 @@ volatile bool           s_enabled = false;
 char                    s_prefix[kPrefixCap] = "homeassistant";
 Published*              s_pub  = nullptr;
 char*                   s_bridge_topic = nullptr;   // hub entity, retracted with the rest
+uint32_t                s_connection = 0;           // the mqtt_gw_connections() everything was published on
 
 void* ext_alloc(size_t n) {
     void* p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -330,7 +333,7 @@ void clear_leftovers(uint64_t ieee, const char* now) {
     free(before);
 }
 
-void publish_attrs(uint64_t ieee, const char* attrs_json);
+bool publish_attrs(uint64_t ieee, const char* attrs_json);
 
 uint32_t now_s() { return static_cast<uint32_t>(esp_timer_get_time() / 1000000); }
 
@@ -459,7 +462,27 @@ void republish_all() {
     if (!s_enabled || !s_plat || !mqtt_gw_is_connected()) return;
     ESP_LOGI(TAG, "publishing discovery under %s/", s_prefix);
     publish_bridge();
+    for (size_t i = 0; s_pub && i < kMaxDevices; i++) {
+        s_pub[i].live   = false;
+        s_pub[i].resend = false;
+    }
     s_plat->for_each_device(publish_device, nullptr);
+}
+
+// Once a second on the bridge task: the values of the devices marked `resend`, fresh from the shadow.
+void tick_values() {
+    if (!s_enabled || !s_pub || !s_plat || !mqtt_gw_is_connected()) return;
+    for (size_t i = 0; i < kMaxDevices; i++) {
+        Published& p = s_pub[i];
+        if (!p.ieee || !p.resend) continue;
+        p.live   = false;   // both before the snapshot: a value that comes after it sets them again
+        p.resend = false;
+        bool sent = true;
+        s_plat->get_device(p.ieee, [](const HaDeviceSnapshot& d, void* ctx) {
+            *static_cast<bool*>(ctx) = publish_attrs(d.ieee, d.attrs);
+        }, &sent);
+        if (!sent) break;   // the broker takes nothing now, and each try waits 2 s: the next tick goes on
+    }
 }
 
 void retract_all() {
@@ -482,7 +505,6 @@ void handle_command(const Msg& m) {
 }
 
 void task(void*) {
-    bool was_connected = false;
     for (;;) {
         Msg m;
         if (xQueueReceive(s_q, &m, pdMS_TO_TICKS(1000)) == pdTRUE) {
@@ -500,13 +522,16 @@ void task(void*) {
             }
             heap_caps_free(m.big);
         }
-        // mqtt_gw has no connect callback: watch for the edge. A reconnect
-        // means a new session, maybe a restarted broker — publish everything.
+        // mqtt_gw has no connect callback: watch its count of connections, which also shows a break shorter than a
+        // look at it. A new connection means a new session, maybe a restarted broker — publish everything.
         // ponytail: 1 s poll; a CONNECTED hook in mqtt_gw if this ever matters.
-        const bool connected = mqtt_gw_is_connected();
-        if (connected && !was_connected) republish_all();
-        was_connected = connected;
+        const uint32_t connection = mqtt_gw_connections();
+        if (connection != s_connection && mqtt_gw_is_connected()) {
+            s_connection = connection;
+            republish_all();
+        }
         tick_availability();
+        tick_values();
     }
 }
 
@@ -530,32 +555,42 @@ bool post(Op op, uint64_t ieee = 0, const char* key = nullptr, const char* value
 }
 
 // Values arrive as JSON text; publish them as HA matches them. A press and a
-// keypad code go without retain (ha::state_retained).
-void publish_value(uint64_t ieee, const char* key, const char* value_json) {
+// keypad code go without retain (ha::state_retained). False when it did not go
+// (the queue full, no memory). `wait`: up to 2 s for room, on the bridge's own
+// task only; a live value comes on the event pump, which must not block.
+bool publish_value(uint64_t ieee, const char* key, const char* value_json, bool wait) {
     char topic[128];
     char small[kValueJsonCap];
-    if (ha::state_topic(topic, sizeof(topic), mqtt_gw_get_root_topic(), ieee, key) < 0) return;
+    if (ha::state_topic(topic, sizeof(topic), mqtt_gw_get_root_topic(), ieee, key) < 0) return true;
+    auto send = [&](const char* p) {
+        return wait ? publish(topic, p, 0, ha::state_retained(key))
+                    : mqtt_gw_publish(topic, p, strlen(p), 0, ha::state_retained(key));
+    };
     // The payload is never longer than its JSON; a long text (C10) in PSRAM, not on the publisher's stack.
     const size_t cap = strlen(value_json) + 1;
     char* payload = cap <= sizeof(small) ? small : static_cast<char*>(ext_alloc(cap));
+    bool sent = payload != nullptr;
     if (payload && ha::state_payload(value_json, payload, cap <= sizeof(small) ? sizeof(small) : cap)) {
-        mqtt_gw_publish(topic, payload, strlen(payload), 0, ha::state_retained(key));
+        sent = send(payload);
         // An event z2m clears at once (notificationComplete): "" after it, as z2m publishes (W6-B6).
-        if (payload[0] && ha::state_cleared_after(key)) mqtt_gw_publish(topic, "", 0, 0, ha::state_retained(key));
+        if (payload[0] && ha::state_cleared_after(key)) send("");
     }
     if (payload != small) heap_caps_free(payload);
+    return sent;
 }
 
-void publish_attrs(uint64_t ieee, const char* attrs_json) {
-    if (!attrs_json || !attrs_json[0]) return;
+// False when the broker did not take them all: the device is marked, and tick_values() sends them again.
+bool publish_attrs(uint64_t ieee, const char* attrs_json) {
+    if (!attrs_json || !attrs_json[0]) return true;
     static PsramJson psram;
     JsonDocument doc(&psram);
     if (const DeserializationError err = deserializeJson(doc, attrs_json)) {
         // NoMemory included: none of them, never the keys parsed so far.
         ESP_LOGW(TAG, "0x%016llx: attributes not published: %s", (unsigned long long)ieee, err.c_str());
-        return;
+        return true;
     }
-    if (!doc.is<JsonObjectConst>()) return;
+    if (!doc.is<JsonObjectConst>()) return true;
+    bool sent = true;
     for (JsonPairConst kv : doc.as<JsonObjectConst>()) {
         const char* key = kv.key().c_str();
         if (!key || key[0] == '_') continue;          // internal keys
@@ -568,9 +603,13 @@ void publish_attrs(uint64_t ieee, const char* attrs_json) {
         const size_t cap = measureJson(kv.value()) + 1;
         char* val = cap <= sizeof(small) ? small : static_cast<char*>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM));
         const size_t n = val ? serializeJson(kv.value(), val, cap <= sizeof(small) ? sizeof(small) : cap) : 0;
-        if (n > 0 && n < cap) publish_value(ieee, key, val);
+        if (n > 0 && n < cap) sent = publish_value(ieee, key, val, true);
         if (val != small) heap_caps_free(val);
+        if (!sent) break;   // the rest would wait 2 s each
     }
+    // `live`: a value changed after this snapshot and went out on its own, maybe before the older one from here.
+    if (Published* s = slot_for(ieee, false); s && (!sent || s->live)) s->resend = true;
+    return sent;
 }
 
 }  // namespace
@@ -667,9 +706,11 @@ void ha_bridge_publish_state(uint64_t ieee, const char* key, const char* value_j
     // Heard from, also while the broker is away (else a long outage would publish every battery device offline at
     // the reconnect): the bridge task notices a timed-out device is back. A device timer's on_at / off_at
     // (on_at_<gang>, off_at_<gang>) is the hub's own news, not the device's.
-    if (Published* s = zcl_attr_key_is_timer_read(key) ? nullptr : slot_for(ieee, false)) s->last_seen_s = now_s();
-    if (!mqtt_gw_is_connected()) return;
-    publish_value(ieee, key, value_json);
+    Published* s = slot_for(ieee, false);
+    if (s && !zcl_attr_key_is_timer_read(key)) s->last_seen_s = now_s();
+    if (!mqtt_gw_is_connected()) return;   // the bridge sends every value again once it is connected
+    if (s) s->live = true;                 // before the publish: publish_attrs looks at it after its own
+    if (!publish_value(ieee, key, value_json, false) && s) s->resend = true;
 }
 
 bool ha_bridge_on_mqtt_rx(const char* topic, int topic_len, const char* data, int data_len) {
