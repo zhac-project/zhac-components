@@ -17,6 +17,7 @@
 
 #include "esp_err.h"
 #include "nvs.h"
+#include "zigbee_pool.h"
 struct nvs_stats_t { size_t used_entries, free_entries, available_entries, total_entries, namespace_count; };
 esp_err_t nvs_get_stats(const char* part, nvs_stats_t* st);
 #define tskIDLE_PRIORITY 0
@@ -178,12 +179,22 @@ esp_err_t nvs_get_stats(const char*, nvs_stats_t* st) {
 // --- the hub's devices
 struct Dev { std::string name, exposes; std::map<std::string, std::string> attrs; };
 static std::map<uint64_t, Dev> g_pool;
+static bool g_pool_loaded = true, g_store_ready = true;
+static bool g_no_memory = false;                                         // for a device's snapshot
+bool zap_store_is_ready() { return g_store_ready; }
+void zigbee_pool_lock() {}
+void zigbee_pool_unlock() {}
+uint16_t pool_count() { return g_pool_loaded ? static_cast<uint16_t>(g_pool.size()) : 0; }
+ZapDevice* pool_find_by_ieee(uint64_t ieee) {
+    static ZapDevice d;
+    return g_pool_loaded && g_pool.count(ieee) ? &d : nullptr;
+}
 struct Cmd { uint64_t ieee; std::string key, value; size_t arrived; int64_t at_us; };   // arrived: messages the broker had
 static std::vector<Cmd> g_cmds;
 
 static bool get_device(uint64_t ieee, HaDeviceCb cb, void* ctx) {
     auto it = g_pool.find(ieee);
-    if (it == g_pool.end()) return false;
+    if (it == g_pool.end() || g_no_memory || !g_pool_loaded) return false;
     const Dev d = it->second;                                            // a snapshot, as the hub takes one
     std::string attrs = "{";
     for (auto& [k, v] : d.attrs) attrs += (attrs.size() > 1 ? ",\"" : "\"") + k + "\":" + v;
@@ -492,6 +503,40 @@ static void test_removed_devices() {
     connect();
     run(3);
     expect("  also after a restart", traces(kA) == lamp);
+
+    // The bridge never heard of the removal: its queue was full, or the hub restarted first.
+    lamp_and_plug();
+    g_pool.erase(kA);
+    boot();
+    connect();
+    run(3);
+    expect("a removal that was lost: cleared at the next connection", traces(kA) == 0 && traces(kB) == plug);
+    expect("  and its list with it", g_nvs.size() == 2);   // the discovery switch, the plug's list
+
+    lamp_and_plug();
+    boot();
+    g_no_memory = true;
+    connect();
+    run(3);
+    g_no_memory = false;
+    expect("no memory for the devices' snapshots: nobody left", traces(kA) == lamp && traces(kB) == plug);
+
+    lamp_and_plug();
+    boot();
+    g_pool_loaded = false;
+    connect();
+    run(3);
+    g_pool_loaded = true;
+    expect("the hub has not loaded its devices: nobody left", traces(kA) == lamp && traces(kB) == plug);
+
+    lamp_and_plug();
+    boot();
+    g_store_ready = false;                                               // its devices are not in the pool,
+    g_pool = {{kB + 1, {"New", kPlug, {}}}};                                 // but one paired since is
+    connect();
+    run(3);
+    g_store_ready = true;
+    expect("the hub cannot read its devices: nobody left", traces(kA) == lamp && traces(kB) == plug);
 
     reset();
     boot(/*discovery=*/false);

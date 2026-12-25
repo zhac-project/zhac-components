@@ -167,7 +167,7 @@ Not tested on hardware yet.
   takes the waiting commands after each device, and a broker that takes nothing holds a command up for about 2 s at
   most. A device whose announcement did not fit goes again instead of staying incomplete. `mqtt_gw_topic_ok()` is public.
 - **Home Assistant forgets a removed device also when the broker was away at that moment**, or the hub restarted in
-  between; the same when discovery is switched off. The hub remembers what it still has to clear and does it at the next
+  between or was too busy to notice; the same when discovery is switched off. The hub remembers what it still has to clear and does it at the next
   connection. The device's own values (`<root>/devices/<IEEE>/<key>`) are cleared as well, not only its entities.
 - **Home Assistant shows the devices as unavailable once MQTT is switched off on the hub.** The hub now publishes
   "offline" before it leaves the broker; until now the last values looked live and the switches did nothing. The same

@@ -128,6 +128,7 @@ target_include_directories(ha_bridge_task_host_test PRIVATE
     ${COMPONENTS_DIR}/mqtt_gw/include
     ${COMPONENTS_DIR}/arduinojson/src
     ${COMPONENTS_DIR}/zap_common/include
+    ${COMPONENTS_DIR}/zigbee_mgr/include
 )
 target_compile_options(ha_bridge_task_host_test PRIVATE -Wall -Wextra -Werror -fsanitize=address,undefined)
 target_link_options(ha_bridge_task_host_test PRIVATE -fsanitize=address,undefined)

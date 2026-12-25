@@ -25,6 +25,7 @@
 #include "nvs_namespaces.h"  // zap_nvs::HA_PUB
 #include "zap_store.h"       // zap_store_data_part: the device lists live beside the device store
 #include "zcl_attribute.h"   // zcl_attr_key_is_secret, zcl_attr_key_is_timer_read
+#include "zigbee_pool.h"
 #include "zhac_task.h"   // zhac_task_create: PSRAM stacks only where flash access is safe
 
 static const char* TAG = "ha_bridge";
@@ -560,15 +561,28 @@ bool publish_next() {
     return false;
 }
 
-// Marks the devices whose clears the broker did not take before a restart: the ones that left the network and, with
-// discovery off, every one with a list (then the hub's entity is there too).
+// The hub has its devices and this one is not among them. From the pool alone: get_device is also false when memory is
+// short. A hub that could not load its devices says so of nobody.
+bool left_the_network(uint64_t ieee) {
+    if (!zap_store_is_ready()) return false;
+    zigbee_pool_lock();
+    const ZapDevice* d = pool_find_by_ieee(ieee);
+    const bool left = pool_count() > 0 && (!d || zap_dev_is_removed(d));
+    zigbee_pool_unlock();
+    return left;
+}
+
+// Marks the devices whose clears the broker did not take before a restart: the ones that left the network -- also one
+// whose removal the bridge missed -- and, with discovery off, every one with a list (then the hub's entity is there too).
 void mark_gone_lists() {
     nvs_iterator_t it = nullptr;
     esp_err_t      e  = nvs_entry_find(zap_store_data_part(), kListNs, NVS_TYPE_BLOB, &it);
     for (; e == ESP_OK; e = nvs_entry_next(&it)) {
         nvs_entry_info_t i;
-        if (nvs_entry_info(it, &i) != ESP_OK || (s_enabled && i.key[0] != 'g')) continue;
-        if (Published* s = slot_for(strtoull(i.key + 1, nullptr, 36), true)) s->gone = true;
+        if (nvs_entry_info(it, &i) != ESP_OK) continue;
+        const uint64_t ieee = strtoull(i.key + 1, nullptr, 36);
+        if (s_enabled && i.key[0] != 'g' && !left_the_network(ieee)) continue;
+        if (Published* s = slot_for(ieee, true)) s->gone = true;
         if (!s_enabled && !s_bridge_topic) name_bridge();
     }
     nvs_release_iterator(it);
