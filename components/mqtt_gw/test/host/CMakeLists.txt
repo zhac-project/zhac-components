@@ -46,7 +46,29 @@ add_executable(mqtt_gw_url_host_test
 target_include_directories(mqtt_gw_url_host_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../include)
 target_compile_options(mqtt_gw_url_host_test PRIVATE -Wall -Wextra -Werror)
 
+# The real mqtt_gw.cpp over a fake esp-mqtt client and brokers (mqtt_gw_host.h).
+set(COMPONENTS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../..)
+add_executable(mqtt_gw_client_host_test
+    test_mqtt_gw_client.cpp
+)
+set_source_files_properties(test_mqtt_gw_client.cpp PROPERTIES
+    OBJECT_DEPENDS ${COMPONENTS_DIR}/mqtt_gw/mqtt_gw.cpp)
+target_include_directories(mqtt_gw_client_host_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/stubs
+    ${COMPONENTS_DIR}/ha_bridge/test/host/stubs   # freertos/queue.h
+    ${COMPONENTS_DIR}/mqtt_gw/include
+    ${COMPONENTS_DIR}/zap_common/include
+    ${COMPONENTS_DIR}/zap_tls/include
+    ${COMPONENTS_DIR}/metrics/include
+    ${COMPONENTS_DIR}/zap_store/test/host/stubs
+)
+# IDF builds without the first of the two; with the logs compiled out some helpers have no caller.
+target_compile_options(mqtt_gw_client_host_test PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter
+    -Wno-unused-function -fsanitize=address,undefined)
+target_link_options(mqtt_gw_client_host_test PRIVATE -fsanitize=address,undefined)
+
 enable_testing()
 add_test(NAME mqtt_gw_helpers_host COMMAND mqtt_gw_helpers_host_test)
 add_test(NAME mqtt_gw_matrix_host  COMMAND mqtt_gw_matrix_host_test)
 add_test(NAME mqtt_gw_url_host     COMMAND mqtt_gw_url_host_test)
+add_test(NAME mqtt_gw_client_host  COMMAND mqtt_gw_client_host_test)

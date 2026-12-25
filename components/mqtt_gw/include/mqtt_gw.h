@@ -39,8 +39,9 @@ void mqtt_gw_set_tls_pin(const char* hex);
  * settings flag at runtime so the change takes effect without a reboot. */
 void mqtt_gw_start();
 
-/* Stop and destroy the MQTT client. Publishes become no-ops until
- * `mqtt_gw_start()` (or broker-url change) runs again. */
+/* Say "offline" on <root>/availability, then stop and destroy the MQTT
+ * client. Publishes become no-ops until `mqtt_gw_start()` (or broker-url
+ * change) runs again. */
 void mqtt_gw_stop();
 
 /* Store broker URL / root / client-id without starting the client.
@@ -77,7 +78,8 @@ void mqtt_gw_set_client_id(const char* id);
 /* Root topic prefix used for every ZHAC-originated MQTT publish. Default
  * `zhac`. Letting the operator override this lets two controllers
  * coexist on one broker (e.g. `home/zhac-kitchen` vs `home/zhac-garage`).
- * NVS-persisted under mqtt_cfg::root_topic. */
+ * NVS-persisted under mqtt_cfg::root_topic. A new root reconnects a running
+ * client: "offline" goes to the old root, the last will moves to the new one. */
 void mqtt_gw_set_root_topic(const char* root);
 
 /* Build a topic by joining the configured root and `suffix` with '/'.

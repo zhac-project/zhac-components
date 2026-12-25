@@ -137,15 +137,29 @@ static void ensure_default_client_id() {
     }
 }
 
+// Ends the client, if there is one. The caller holds s_client_mtx.
+static void destroy_client_locked() {
+    if (!s_client) return;
+    esp_mqtt_client_stop(s_client);
+    esp_mqtt_client_destroy(s_client);
+    s_client    = nullptr;
+    s_connected = false;
+}
+
+// "offline", retained, where the hub announced itself: a client that stops says goodbye, and the broker then keeps
+// the last will to itself. Goes out ahead of the goodbye on the same connection; without one it is dropped (QoS 0)
+// and the last will has done it. The caller holds s_client_mtx.
+static void say_offline_locked() {
+    char av[160];
+    if (s_client && mqtt_gw_format_topic(av, sizeof(av), "availability") > 0)
+        esp_mqtt_client_publish(s_client, av, "offline", 7, 0, 1);
+}
+
 // (Re-)start the MQTT client with current broker URL + client id.
 // Assumes the caller already holds s_client_mtx — every callsite takes
 // the mutex itself around this call (there is no locking wrapper).
 static void restart_client_locked() {
-    if (s_client) {
-        esp_mqtt_client_stop(s_client);
-        esp_mqtt_client_destroy(s_client);
-        s_client = nullptr;
-    }
+    destroy_client_locked();
     // F-09: refuse to start the client without an explicit broker URL.
     // The Kconfig fallback used to silently connect to whatever URL the
     // developer baked into local sdkconfig — supply-chain hazard.
@@ -363,12 +377,7 @@ static void mqtt_pub_worker(void*) {
             // wait on here — but the lock still fences a concurrent
             // restart_client_locked() that might be mid esp_mqtt_client_init.
             if (s_client_mtx) xSemaphoreTake(s_client_mtx, portMAX_DELAY);
-            esp_mqtt_client_handle_t doomed = s_client;
-            s_client = nullptr;
-            if (doomed) {
-                esp_mqtt_client_stop(doomed);
-                esp_mqtt_client_destroy(doomed);
-            }
+            destroy_client_locked();
             if (s_client_mtx) xSemaphoreGive(s_client_mtx);
             free(item);
             // F40: schedule a cooldown re-arm (5 min) instead of staying off
@@ -455,10 +464,8 @@ void mqtt_gw_stop() {
         xSemaphoreGive(s_client_mtx);
         return;
     }
-    esp_mqtt_client_stop(s_client);
-    esp_mqtt_client_destroy(s_client);
-    s_client      = nullptr;
-    s_connected   = false;
+    say_offline_locked();
+    destroy_client_locked();
     s_fail_count  = 0;
     s_enabled     = false;
     xSemaphoreGive(s_client_mtx);
@@ -515,9 +522,7 @@ void mqtt_gw_on_sta_up() {
     if (s_client_mtx) xSemaphoreTake(s_client_mtx, portMAX_DELAY);
     if (s_client) {
         ESP_LOGI(TAG, "STA up — tearing down premature client before defer");
-        esp_mqtt_client_stop(s_client);
-        esp_mqtt_client_destroy(s_client);
-        s_client = nullptr;
+        destroy_client_locked();
     }
     if (s_client_mtx) xSemaphoreGive(s_client_mtx);
     ESP_LOGI(TAG, "STA up — scheduling MQTT start in 5s broker=%s",
@@ -542,6 +547,7 @@ void mqtt_gw_set_broker_url(const char* url) {
     // F1-T19: hold the lock across the URL update + restart so the
     // restart reads a consistent URL and can't race another lifecycle op.
     xSemaphoreTake(s_client_mtx, portMAX_DELAY);
+    if (strcmp(url, s_broker_url) != 0) say_offline_locked();   // to the broker the hub leaves
     strncpy(s_broker_url, url, sizeof(s_broker_url) - 1);
     s_broker_url[sizeof(s_broker_url) - 1] = '\0';
     restart_client_locked();
@@ -569,13 +575,18 @@ void mqtt_gw_set_client_id(const char* id) {
 }
 
 void mqtt_gw_set_root_topic(const char* root) {
-    if (!root || !root[0]) { s_root_topic[0] = '\0'; return; }
-    strncpy(s_root_topic, root, sizeof(s_root_topic) - 1);
-    s_root_topic[sizeof(s_root_topic) - 1] = '\0';
+    char next[sizeof(s_root_topic)] = {};
+    if (root) strncpy(next, root, sizeof(next) - 1);
     // Trim trailing slash if present — mqtt_gw_format_topic always
     // inserts one.
-    size_t n = strlen(s_root_topic);
-    if (n && s_root_topic[n - 1] == '/') s_root_topic[n - 1] = '\0';
+    size_t n = strlen(next);
+    if (n && next[n - 1] == '/') next[n - 1] = '\0';
+    if (strcmp(next, s_root_topic) == 0) return;
+    if (s_client_mtx) xSemaphoreTake(s_client_mtx, portMAX_DELAY);
+    say_offline_locked();   // on the old root
+    memcpy(s_root_topic, next, sizeof(next));
+    if (s_client) restart_client_locked();   // the last will and "online" move to the new root
+    if (s_client_mtx) xSemaphoreGive(s_client_mtx);
 }
 
 const char* mqtt_gw_get_root_topic(void) {

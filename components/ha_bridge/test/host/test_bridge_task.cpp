@@ -540,6 +540,17 @@ static void test_discovery_off() {
     for (auto& [t, v] : g_retained) old = old || t.compare(0, 14, "homeassistant/") == 0;
     expect("a new prefix set while the broker was away: the old configs go, the new ones come",
            !old && g_retained.size() == all);
+
+    // The hub entity's id is made from the root topic.
+    lamp_and_plug();
+    g_root = "home";
+    disconnect();
+    run();
+    connect();
+    run(3);
+    expect("a new root topic: the hub's entity is there once",
+           keeps("homeassistant/binary_sensor/zhac_bridge_home_connection/config") &&
+               !keeps("homeassistant/binary_sensor/zhac_bridge_zhac_connection/config"));
 }
 
 int main() {

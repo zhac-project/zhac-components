@@ -506,6 +506,7 @@ void name_bridge() {
 }
 void publish_bridge() {
     build_bridge([](const char*, const char* topic, const char* payload, void*) {
+        if (s_bridge_topic && strcmp(s_bridge_topic, topic) != 0) publish(s_bridge_topic, "", 1, true);
         if (publish(topic, payload, 1, true)) set_bridge_topic(topic);
     });
 }

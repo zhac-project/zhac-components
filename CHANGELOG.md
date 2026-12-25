@@ -169,6 +169,10 @@ Not tested on hardware yet.
 - **Home Assistant forgets a removed device also when the broker was away at that moment**, or the hub restarted in
   between; the same when discovery is switched off. The hub remembers what it still has to clear and does it at the next
   connection. The device's own values (`<root>/devices/<IEEE>/<key>`) are cleared as well, not only its entities.
+- **Home Assistant shows the devices as unavailable once MQTT is switched off on the hub.** The hub now publishes
+  "offline" before it leaves the broker; until now the last values looked live and the switches did nothing. The same
+  before a new root topic or broker address. **A new root topic reconnects the client at once**, so availability,
+  commands and the entities in Home Assistant move to it without a restart.
 
 ## [v2026121002] - 2026-12-10
 
