@@ -1,0 +1,104 @@
+// SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Time#Cron rules against a simulated clock, with the real cron_parser. The cron task also runs the actions, so
+// a command that waits for the radio keeps it away from the clock for seconds: what came due meanwhile must run.
+#include "simple_rules.h"
+#include "event_bus.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <string>
+
+static int s_failures = 0;
+#define CHECK(cond, msg) do {                                         \
+    if (cond) { printf("PASS: %s\n", msg); }                          \
+    else      { printf("FAIL: %s\n", msg); s_failures++; }            \
+} while (0)
+
+static time_t      s_clock = 0;
+static std::string s_ran;         // the scripts run, in order
+static void on_script(const char* name, const SimpleRulesScriptEvent&) {
+    s_ran += name;
+    if (strcmp(name, "A") == 0) s_clock += 4;   // a command that waits for the radio
+}
+
+// The task's loop: a round, then a second of sleep.
+static void run_until(time_t end) {
+    while (s_clock < end) {
+        simple_rules_cron_tick(s_clock);
+        s_clock++;
+    }
+}
+
+static uint16_t add(const char* dsl) {
+    uint16_t id = 0;
+    if (!simple_rules_add("", dsl, &id)) {
+        printf("FAIL: add '%s': %s\n", dsl, dsl_last_error());
+        s_failures++;
+    }
+    return id;
+}
+
+int main() {
+    setenv("TZ", "UTC0", 1);
+    tzset();
+    event_bus_init();
+    simple_rules_init();
+    simple_rules_set_script_hook(on_script);
+
+    constexpr time_t kDay = 1798761600;   // 2027-01-01 00:00 UTC
+    constexpr time_t kSeven = 7 * 3600;
+
+    // The later rule sits first in the list: the order of the clock counts, not the list's.
+    const uint16_t c = add("ON Time#Cron=4 0 7 * * * DO script.run C ENDON");
+    const uint16_t b = add("ON Time#Cron=3 0 7 * * * DO script.run B ENDON");
+    const uint16_t a = add("ON Time#Cron=0 0 7 * * * DO script.run A ENDON");
+
+    s_clock = kDay + kSeven - 5;
+    run_until(kDay + kSeven + 30);
+    CHECK(s_ran == "ABC", "rules due while another one's action waits run after it, in the order of the clock");
+
+    s_ran.clear();
+    s_clock = kDay + 86400 + kSeven - 5;
+    simple_rules_cron_tick(s_clock);
+    s_clock = kDay + 86400 + kSeven + 1;      // a round late by a few seconds
+    run_until(s_clock + 20);
+    CHECK(s_ran == "ABC", "a late round loses nothing and runs nothing twice");
+
+    s_ran.clear();
+    simple_rules_cron_tick(kDay + 2 * 86400 + kSeven - 3600);
+    simple_rules_cron_tick(kDay + 2 * 86400 + kSeven + 10);
+    CHECK(s_ran.empty(), "the clock was set an hour ahead: the hour that never passed is not replayed");
+    simple_rules_cron_tick(kDay + 2 * 86400 + kSeven + 10);
+    CHECK(s_ran.empty(), "the same second twice is one round");
+
+    s_ran.clear();
+    simple_rules_cron_tick(kDay + 2 * 86400 + kSeven - 100);   // and back
+    s_clock = kDay + 2 * 86400 + kSeven - 99;
+    run_until(kDay + 2 * 86400 + kSeven + 30);
+    CHECK(s_ran == "ABC", "the clock was set back: rules go on from there");
+
+    s_ran.clear();
+    s_clock = kDay + 3 * 86400 + kSeven - 5;
+    run_until(kDay + 3 * 86400 + kSeven + 10);
+    s_clock -= 13;                             // time sync takes a few seconds back
+    run_until(kDay + 3 * 86400 + kSeven + 30);
+    CHECK(s_ran == "ABC", "the clock corrected back by seconds: no rule runs twice");
+
+    // A rule that is due every second runs once in a late round, or its own slow action would make the next
+    // round later still.
+    simple_rules_delete(a);
+    simple_rules_delete(b);
+    simple_rules_delete(c);
+    add("ON Time#Cron=* * * * * * DO script.run A ENDON");
+    s_ran.clear();
+    s_clock = kDay + 4 * 86400;
+    run_until(s_clock + 50);
+    CHECK(s_ran == std::string(10, 'A'), "a rule due every second, 4 s of action: once a round, no pile-up");
+
+    printf("%s (%d failure%s)\n", s_failures ? "FAILED" : "OK", s_failures, s_failures == 1 ? "" : "s");
+    return s_failures ? 1 : 0;
+}

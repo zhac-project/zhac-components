@@ -1002,52 +1002,34 @@ static void dispatch_event(const Event& ev) {
 // 1970 power-on clock fires at the wrong time -- "0 7 * * *" seven hours after
 // boot -- so cron rules and Lua cron handlers wait until the clock is set.
 
-static void task_cron(void*) {
-    // The parser now accepts an optional 6th field (seconds), so the
-    // firing loop ticks once per second instead of once per minute.
-    // Legacy 5-field rules still fire only at second :00 of the
-    // matched minute because cron_parse sets second_bits = bit 0 for
-    // that form. The match check is a handful of bit-ANDs per rule.
-    time_t last_evaluated = 0;  // dedupe so wall-clock skew can't fire a rule twice in one second
-    bool   waiting_for_clock = false;
+// This task also runs the actions, and one that waits for the radio takes seconds: each round tests every second
+// since the round before it, up to this many. A longer gap is a clock that was set, and what it skipped is not run.
+static constexpr time_t kCronCatchUpS = 60;
 
-    for (;;) {
-        time_t now = time(nullptr);
-        if (!zap_clock_is_set(now)) {
-            if (!waiting_for_clock) {
-                ESP_LOGW(TAG, "cron: clock not set yet -- scheduled rules wait for it");
-                waiting_for_clock = true;
-            }
-            vTaskDelay(pdMS_TO_TICKS(1000));
-            continue;
-        }
-        if (waiting_for_clock) {
-            ESP_LOGI(TAG, "cron: clock set -- scheduled rules running");
-            waiting_for_clock = false;
-        }
-        if (now == last_evaluated) {
-            // Sub-second drift landed us in the same wall-clock second
-            // we already evaluated. Sleep a fraction and retry rather
-            // than firing twice.
-            vTaskDelay(pdMS_TO_TICKS(200));
-            continue;
-        }
-        last_evaluated = now;
+void simple_rules_cron_tick(time_t now) {
+    static time_t last = 0;   // the last second tested; only the cron task comes here
+    const time_t gap = now - last;
+    if (gap <= 0 && gap >= -kCronCatchUpS) return;   // tested already: the clock was corrected back a little
+    if (last && gap > kCronCatchUpS)
+        ESP_LOGW(TAG, "cron: %lld s skipped (clock set, or slow actions) -- rules due in them do not run",
+                 (long long)(gap - 1));
+    if (gap < 0 || gap > kCronCatchUpS) last = now - 1;
 
-        // Same snapshot-then-exec pattern as dispatch_event (LUA-F8):
-        // collect the firing cron rules under a timeout-bounded lock,
-        // then drop the lock before action dispatch.
-        if (xSemaphoreTakeRecursive(s_mutex, pdMS_TO_TICKS(2000)) != pdTRUE) {
-            ESP_LOGW(TAG, "task_cron: s_mutex contended >2s — tick skipped");
-            vTaskDelay(pdMS_TO_TICKS(1000));
-            continue;
-        }
-        static constexpr uint8_t MAX_CRON_FIRES = 16;
-        uint16_t fire_idx[MAX_CRON_FIRES];
-        uint16_t fire_id [MAX_CRON_FIRES];
-        uint8_t  fire_count = 0;
+    // Same snapshot-then-exec pattern as dispatch_event (LUA-F8):
+    // collect the firing cron rules under a timeout-bounded lock,
+    // then drop the lock before action dispatch.
+    if (xSemaphoreTakeRecursive(s_mutex, pdMS_TO_TICKS(2000)) != pdTRUE) {
+        ESP_LOGW(TAG, "task_cron: s_mutex contended >2s -- trying again");
+        return;
+    }
+    static constexpr uint8_t MAX_CRON_FIRES = 16;
+    uint16_t fire_idx[MAX_CRON_FIRES];
+    uint16_t fire_id [MAX_CRON_FIRES];
+    uint8_t  fire_count = 0;
+    bool     due[MAX_CACHED_RULES] = {};   // once a round: a rule due every second must not pile up behind its own action
+    for (time_t t = last + 1; t <= now; t++) {   // seconds outside, so the rules run in the order of the clock
         for (uint16_t i = 0; i < s_rule_count && fire_count < MAX_CRON_FIRES; i++) {
-            if (!s_rules[i].enabled) continue;
+            if (due[i] || !s_rules[i].enabled) continue;
             if (s_rules[i].trigger.type != TriggerType::TIME_CRON) continue;
             // F27: parse once and cache (invalidated on rule-list changes).
             if (s_cron_state[i] == CRON_UNCACHED) {
@@ -1055,20 +1037,39 @@ static void task_cron(void*) {
                                       ? CRON_GOOD : CRON_BAD;
             }
             if (s_cron_state[i] != CRON_GOOD) continue;
-            if (cron_matches(s_cron_cache[i], now)) {
+            if (cron_matches(s_cron_cache[i], t)) {
+                due[i] = true;
                 fire_idx[fire_count] = i;
                 fire_id [fire_count] = s_rules[i].rule_id;
                 fire_count++;
             }
         }
-        xSemaphoreGiveRecursive(s_mutex);
+    }
+    xSemaphoreGiveRecursive(s_mutex);
+    last = now;
 
-        ParsedRule snap;
-        for (uint8_t i = 0; i < fire_count; i++)
-            fire_rule(snap, fire_idx[i], fire_id[i], "", nullptr, false);
-        // Sleep ~1 s, but resync to the next wall-clock second so a
-        // drifted RTC adjustment doesn't shift the firing offset.
-        vTaskDelay(pdMS_TO_TICKS(1000));
+    ParsedRule snap;
+    for (uint8_t i = 0; i < fire_count; i++)
+        fire_rule(snap, fire_idx[i], fire_id[i], "", nullptr, false);
+}
+
+static void task_cron(void*) {
+    bool waiting_for_clock = false;
+
+    for (;; vTaskDelay(pdMS_TO_TICKS(1000))) {
+        const time_t now = time(nullptr);
+        if (!zap_clock_is_set(now)) {
+            if (!waiting_for_clock) {
+                ESP_LOGW(TAG, "cron: clock not set yet -- scheduled rules wait for it");
+                waiting_for_clock = true;
+            }
+            continue;
+        }
+        if (waiting_for_clock) {
+            ESP_LOGI(TAG, "cron: clock set -- scheduled rules running");
+            waiting_for_clock = false;
+        }
+        simple_rules_cron_tick(now);
     }
 }
 

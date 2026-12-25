@@ -124,6 +124,8 @@ Not tested on hardware yet.
   one is pushed out.
 - **A rule timer over 71 minutes fired far too early** (`simple_rules`): `timer 1 7200000` (2 hours) ran for 48 minutes.
   Every length up to 4294967295 ms is now counted right.
+- **A scheduled rule is not lost when another rule's action takes seconds** (`simple_rules`): the hub now goes back over
+  the seconds it missed, up to a minute, and runs what was due in them, once and in the order of the clock.
 - **"Rule saved" is said only once the rule is in flash** (`simple_rules`, `rule_store`): add, edit, On/Off and delete
   answered at once and wrote 5 seconds later, so with full storage a new rule was gone after the next restart and a
   deleted one was back, and only the log knew. They now wait for the write (2 s at most) and return false with a
