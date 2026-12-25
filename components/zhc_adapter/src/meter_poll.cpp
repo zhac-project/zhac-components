@@ -39,6 +39,25 @@ std::uint32_t ping_wait(std::uint64_t ieee, std::uint32_t interval_ms, std::uint
     return static_cast<std::uint32_t>(ms < kPingMaxMs ? ms : kPingMaxMs) + stagger(ieee, kPingJitterMs);
 }
 
+// The slot longest past its time, leaving out taken[0..n); nullptr when none is due. `late`: ms past the slot's
+// time, negative when it is not due. Not the first due one: over budget, the front of the table is due again before
+// its end was ever reached.
+template <class Slot, std::size_t N, class Late>
+const Slot* most_overdue(const Slot (&slots)[N], const Due* taken, std::size_t n, Late late) {
+    const Slot* best = nullptr;
+    std::int32_t best_late = -1;
+    for (const auto& s : slots) {
+        const std::int32_t l = late(s);
+        if (l <= best_late) continue;
+        bool out = false;
+        for (std::size_t i = 0; i < n; ++i) out |= taken[i].ieee == s.ieee;
+        if (out) continue;
+        best = &s;
+        best_late = l;
+    }
+    return best;
+}
+
 }  // namespace
 
 Scheduler::Slot* Scheduler::find(std::uint64_t ieee) {
@@ -104,12 +123,14 @@ void Scheduler::end_scan() {
 }
 
 std::size_t Scheduler::take_due(std::uint32_t now_ms, Due* out, std::size_t max) {
+    const auto late = [now_ms](const Slot& s) {
+        return s.ieee && s.flags ? static_cast<std::int32_t>(now_ms - s.due_ms) : -1;
+    };
     std::size_t n = 0;
-    for (const auto& s : slots_) {
-        if (n >= max) break;
-        if (!s.ieee || !s.flags) continue;
-        if (static_cast<std::int32_t>(now_ms - s.due_ms) < 0) continue;
-        out[n++] = Due{s.ieee, s.nwk, s.flags, 0};
+    while (n < max) {
+        const Slot* s = most_overdue(slots_, out, n, late);
+        if (!s) break;
+        out[n++] = Due{s->ieee, s->nwk, s->flags, 0};
     }
     return n;
 }
@@ -144,12 +165,14 @@ bool Scheduler::heard(std::uint64_t ieee, std::uint32_t now_ms, std::uint32_t in
 }
 
 std::size_t Scheduler::take_ping_due(std::uint32_t now_ms, Due* out, std::size_t max) {
+    const auto late = [now_ms](const Slot& s) {
+        return s.ieee && s.awake ? static_cast<std::int32_t>(now_ms - s.ping_due_ms) : -1;
+    };
     std::size_t n = 0;
-    for (const auto& s : slots_) {
-        if (n >= max) break;
-        if (!s.ieee || !s.awake) continue;
-        if (static_cast<std::int32_t>(now_ms - s.ping_due_ms) < 0) continue;
-        out[n++] = Due{s.ieee, s.nwk, s.flags, s.ping_ep};
+    while (n < max) {
+        const Slot* s = most_overdue(slots_, out, n, late);
+        if (!s) break;
+        out[n++] = Due{s->ieee, s->nwk, s->flags, s->ping_ep};
     }
     return n;
 }

@@ -122,6 +122,10 @@ Not tested on hardware yet.
   once the device has reported the key: a water valve that opened and closed by its own timer stays closed. The queue
   holds 64 frames for all devices together (was 16: a rule that set 24 valves lost the first 8), and the log says when
   one is pushed out.
+- **Every polled plug is read and every quiet device is pinged, however many there are** (`zhc_adapter`): with more than
+  24 plugs that are read once a minute, or well over 100 quiet mains devices, the last ones in the table never had their
+  turn, so their power stood still and a dead one stayed "online". Now the longest waiting goes first, and with many of
+  them each is only asked a little less often.
 - **A rule timer over 71 minutes fired far too early** (`simple_rules`): `timer 1 7200000` (2 hours) ran for 48 minutes.
   Every length up to 4294967295 ms is now counted right.
 - **A scheduled rule is not lost when another rule's action takes seconds** (`simple_rules`): the hub now goes back over
