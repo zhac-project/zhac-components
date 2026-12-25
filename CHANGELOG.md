@@ -9,6 +9,8 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 ### Added
 
+- **CI: every component's host tests run on each push** (`.github/workflows/ci.yml`), and locally with `tools/host_tests.sh`.
+  Until now only zhac-wired-core's CI ran them, at the commit it pins.
 - **The hub says when it drops a stored value.** `device_shadow_remove_attr()` publishes the new event
   `ATTR_REMOVED` (`event_bus`, type 15, a `ZclAttrEvent` with only `ieee` and `key` set), once for each key it really
   removed. Until now a value that went (a deleted alarm profile, a renamed pin, a raw `dp_<n>` the definition has
