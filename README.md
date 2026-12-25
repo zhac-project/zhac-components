@@ -63,11 +63,14 @@ idf.py build
 
 Most components are ESP-IDF-flavoured and cannot be built on host. They
 build as part of zhac-wired-core (`idf.py build` there), whose CI builds them
-at the commit its `release-manifest.json` pins; this repo has no CI of its own.
+at the commit its `release-manifest.json` pins.
 
-The `zap_common` + `metrics` modules have host-side unit tests:
+Most components have host tests, and this repo's CI runs all of them on every push.
+All at once (what it needs is in the script's header), or one component's:
 
 ```sh
+sh tools/host_tests.sh
+
 cd components/zap_common/test/host
 cmake -B build -S . && cmake --build build && ctest --test-dir build
 ```
