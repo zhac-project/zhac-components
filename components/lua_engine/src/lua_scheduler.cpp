@@ -1010,19 +1010,25 @@ static void load_all_scripts(lua_State* L, uint16_t* loaded_out, uint16_t* total
     if (total_out) *total_out = n;
 }
 
-// zhac.on_cron(expr, fn): entries carry a parsed CronExpr (`c`). Checked
-// once per elapsed second from the loop below; a clock jump (NTP set,
-// time zone change) does not replay the skipped seconds.
-static void cron_tick(lua_State* L) {
-    static time_t last = 0;
-    const time_t now = time(nullptr);
+// zhac.on_cron(expr, fn): entries carry a parsed CronExpr (`c`). Checked for every second since the last call, as a
+// handler may wait seconds for the radio (CronCatchUp: ten minutes at most, none across a clock that was set). Each
+// entry runs once a round: one due every second must not pile up behind its own handler.
+static void cron_tick(lua_State* L, time_t now, int64_t mono_s) {
+    static CronCatchUp clock;
+    static lua_Integer round = 0;
     if (now < 1600000000) return;                    // clock not set yet
-    if (last == 0 || now < last || now - last > 5) last = now - 1;
-    if (now == last) return;
+    time_t skipped = 0;
+    if (!clock.begin(now, mono_s, &skipped)) return;
+    if (skipped)
+        ESP_LOGW(TAG, "on_cron: %lld s skipped (clock set, or over ten minutes of handlers) -- handlers due in them do not run",
+                 (long long)skipped);
+    const time_t first = clock.last + 1;
+    clock.done(now, mono_s);   // before the handlers: a panic in one jumps out of here, and must not repeat the round
+    round++;
     lua_getfield(L, LUA_REGISTRYINDEX, "zhac_on_cron_refs");
     if (lua_istable(L, -1)) {
         const lua_Integer n = luaL_len(L, -1);
-        for (time_t t = last + 1; t <= now; ++t) {
+        for (time_t t = first; t <= now; ++t) {
             for (lua_Integer i = 1; i <= n; ++i) {
                 lua_geti(L, -1, i);
                 if (!lua_istable(L, -1)) { lua_pop(L, 1); continue; }
@@ -1030,6 +1036,12 @@ static void cron_tick(lua_State* L) {
                 const auto* ce = static_cast<const CronExpr*>(lua_touserdata(L, -1));
                 lua_pop(L, 1);
                 if (!ce || !cron_matches(*ce, t)) { lua_pop(L, 1); continue; }
+                lua_getfield(L, -1, "round");
+                const bool ran = lua_tointeger(L, -1) == round;
+                lua_pop(L, 1);
+                if (ran) { lua_pop(L, 1); continue; }
+                lua_pushinteger(L, round);
+                lua_setfield(L, -2, "round");
                 lua_getfield(L, -1, "fn");
                 lua_remove(L, -2);
                 if (!lua_isfunction(L, -1) || lua_scheduler_at_capacity()) { lua_pop(L, 1); continue; }
@@ -1040,7 +1052,6 @@ static void cron_tick(lua_State* L) {
         }
     }
     lua_pop(L, 1);
-    last = now;
 }
 
 // MSG_RELOAD (spec 2026-10-05 §3.5), on TaskLua — the only task that touches the VM. Rules are not
@@ -1148,7 +1159,7 @@ static void task_lua(void* arg) {
         s_inflight = {};   // CODEX M-03: clean slate for this dispatch step
 
         lua_State* L = g_L;   // read every step: MSG_RELOAD replaces it (NULL after a reload that failed)
-        if (L) cron_tick(L);
+        if (L) cron_tick(L, time(nullptr), esp_timer_get_time() / 1000000);
         report_held();
         if (!got) { s_panic_armed = false; continue; }
 

@@ -132,6 +132,8 @@ Not tested on hardware yet.
   Every length up to 4294967295 ms is now counted right.
 - **A scheduled rule is not lost when another rule's action takes seconds** (`simple_rules`): the hub now goes back over
   the time it missed, up to ten minutes, and runs what was due in it, once and in the order of the clock.
+- **A script's schedule is not lost while a script waits for the radio** (`lua_engine`): `zhac.on_cron` went back over
+  5 seconds at most. Now it is ten minutes, as for rules, and each handler runs once for the time missed.
 - **All rules on one event or one time run** (`simple_rules`): only the first 16 did, the rest were skipped without a word.
 - **Deleting a rule no longer makes another one miss its turn** (`simple_rules`): the last rule in the list, when it was
   due at that very moment.

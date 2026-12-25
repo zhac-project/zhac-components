@@ -47,7 +47,6 @@ int64_t esp_timer_get_time(void) {
     return s_moved_us + duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
 }
 esp_reset_reason_t esp_reset_reason(void) { return ESP_RST_POWERON; }
-bool cron_matches(const CronExpr&, time_t) { return false; }
 
 // A zhac.sleep-style binding: arms a timer slot (the real continuation path),
 // then yields. Exercises s_sleep_armed so the fix must NOT exit this coroutine.
@@ -74,6 +73,31 @@ static void spawn_and_settle(lua_State* L, const char* src, const char* ctx) {
     lua_State* co = spawn_coroutine(L, &ref);
     assert(co);
     resume_and_settle(L, co, ref, 0, ctx, nullptr);
+}
+
+// zhac.on_cron(expr, function() <body> end), as the binding stores it.
+static void on_cron(lua_State* L, const char* expr, const char* body) {
+    if (lua_getfield(L, LUA_REGISTRYINDEX, "zhac_on_cron_refs") != LUA_TTABLE) {
+        lua_pop(L, 1);
+        lua_newtable(L);
+        lua_pushvalue(L, -1);
+        lua_setfield(L, LUA_REGISTRYINDEX, "zhac_on_cron_refs");
+    }
+    lua_newtable(L);
+    assert(cron_parse(expr, *static_cast<CronExpr*>(lua_newuserdatauv(L, sizeof(CronExpr), 0))));
+    lua_setfield(L, -2, "c");
+    assert(luaL_loadstring(L, body) == LUA_OK);
+    lua_setfield(L, -2, "fn");
+    lua_seti(L, -2, luaL_len(L, -2) + 1);
+    lua_pop(L, 1);
+}
+static std::string ran(lua_State* L) {   // what the handlers added to `ran`, and start again
+    lua_getglobal(L, "ran");
+    const std::string s = lua_tostring(L, -1);
+    lua_pop(L, 1);
+    lua_pushliteral(L, "");
+    lua_setglobal(L, "ran");
+    return s;
 }
 
 int main() {
@@ -182,6 +206,28 @@ int main() {
     assert(lua_tointeger(L2, -1) == LUA_RESUME_HOOK_COUNT);
     lua_pop(L2, 2);
     std::printf("  ok: waiting for the radio does not count as run time, up to 30 s\n");
+
+    // H: a handler that waits for the radio keeps this loop away from the clock: what came due meanwhile runs, once
+    // and in the order of the clock. An hour the clock was set ahead does not.
+    lua_pushliteral(L2, "");
+    lua_setglobal(L2, "ran");
+    on_cron(L2, "30 0 7 * * *", "ran = ran .. 'C'");
+    on_cron(L2, "0 0 7 * * *", "ran = ran .. 'A'");
+    on_cron(L2, "* * * * * *", "ran = ran .. '*'");
+    setenv("TZ", "UTC0", 1);
+    tzset();
+    constexpr time_t kSeven = 1798761600 + 7 * 3600;   // 2027-01-01
+    cron_tick(L2, kSeven - 1, 1000);
+    assert(ran(L2) == "*");
+    cron_tick(L2, kSeven - 1, 1000);
+    assert(ran(L2).empty());
+    cron_tick(L2, kSeven + 69, 1070);
+    assert(ran(L2) == "A*C");                              // FAILS when only 5 s are caught up
+    cron_tick(L2, kSeven + 86400 - 1800, 1071);
+    assert(ran(L2) == "*");
+    cron_tick(L2, kSeven + 86400 + 1800, 1072);
+    assert(ran(L2) == "*");
+    std::printf("  ok: schedules due during a long wait run once each, those of a clock set ahead do not\n");
     lua_close(L2);
 
     // F (LU-05): MQTT and raw-frame strings reach Lua bounded by their fields. A producer that fills a
