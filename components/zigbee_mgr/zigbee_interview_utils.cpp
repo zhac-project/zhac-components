@@ -58,9 +58,10 @@ static int zcl_value_size(uint8_t type, const uint8_t* p, uint8_t remaining) {
         case 0x19: case 0x21: case 0x29: case 0x31: return 2;
         case 0x1B: case 0x23: case 0x2B: case 0x39: return 4;
         case 0x42: case 0x41:                              // char / octet string
-            return (remaining > 0) ? (1 + p[0]) : -1;
+            return (remaining > 0) ? (p[0] == 0xFF ? 1 : 1 + p[0]) : -1;   // 0xFF: no value, nothing follows
         case 0x44: case 0x43:                              // long char / long octet
             if (remaining < 2) return -1;
+            if (p[0] == 0xFF && p[1] == 0xFF) return 2;         // no value
             return 2 + (int)(p[0] | (p[1] << 8));
     }
     return -1;                                             // unknown
