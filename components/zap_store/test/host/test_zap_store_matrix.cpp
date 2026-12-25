@@ -4,9 +4,7 @@
 // Characterization matrix for zap_store's PUBLIC API, exercised end-to-end
 // against the REAL zap_store.cpp + zap_store_flush.cpp linked over an
 // in-memory NVS stub (stubs/nvs_stub.cpp, shared shape with rule_store's host
-// harness). Where the pre-existing test_zap_store_logic.cpp only mirrors two
-// pure predicates (capacity-reject + CRC) WITHOUT linking the component, this
-// file drives the actual functions:
+// harness):
 //
 //   • save / load round-trip + field fidelity          zap_store_save_device / load_devices
 //   • save(nullptr) reject                              zap_store_save_device

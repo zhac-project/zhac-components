@@ -793,6 +793,23 @@ template <class Fn> void each_line(const char* list, Fn fn) {   // fn(line, leng
     }
 }
 
+template <class Fn> void each_property(const char* exposes_json, Fn fn) {   // fn(key) for every key the exposes name
+    static constexpr char kProp[] = "\"name\":\"";   // the hub's exposes name each key so (zhac_adapter)
+    for (const char* p = exposes_json ? strstr(exposes_json, kProp) : nullptr; p; p = strstr(p, kProp)) {
+        p += sizeof(kProp) - 1;
+        const char* end = strchr(p, '"');
+        if (!end) break;
+        char key[ATTR_KEY_MAX];
+        const size_t len = static_cast<size_t>(end - p);
+        if (len < sizeof(key)) {
+            memcpy(key, p, len);
+            key[len] = '\0';
+            fn(key);
+        }
+        p = end;
+    }
+}
+
 // ponytail: linear scans, a few hundred lines a device at most; a sorted list if one ever holds thousands.
 bool list_has(const char* list, const char* line, size_t n) {
     bool found = false;
@@ -837,6 +854,43 @@ int list_topic(char* out, size_t cap, const char* prefix, uint64_t ieee, const c
     return (n < 0 || static_cast<size_t>(n) >= cap) ? -1 : n;
 }
 
+void list_add_value(char* list, size_t cap, const char* key) {
+    if (!state_retained(key)) return;
+    char line[ATTR_KEY_MAX + 1];
+    const int n = snprintf(line, sizeof(line), "/%s", key);
+    if (n < 2 || static_cast<size_t>(n) >= sizeof(line)) return;
+    bool found = false;
+    each_line(list, [&](const char* l, size_t len) {
+        const char* slash = static_cast<const char*>(memchr(l, '/', len));
+        found = found || (slash && len - (slash - l) == static_cast<size_t>(n) && memcmp(slash, line, n) == 0);
+    });
+    if (!found) list_put(list, cap, line, n);
+}
+
+void list_add_values(char* list, size_t cap, const char* exposes_json) {
+    each_property(exposes_json, [&](const char* key) { list_add_value(list, cap, key); });
+}
+
+void list_keep_values(char* list, size_t cap, const char* before) {
+    each_line(before, [&](const char* l, size_t n) {
+        char key[ATTR_KEY_MAX];
+        if (n < 2 || l[0] != '/' || n > sizeof(key)) return;
+        memcpy(key, l + 1, n - 1);
+        key[n - 1] = '\0';
+        list_add_value(list, cap, key);
+    });
+}
+
+int list_value_topic(char* out, size_t cap, const char* root, uint64_t ieee, const char* line) {
+    const char* nl    = strchr(line, '\n');
+    const char* end   = nl ? nl : line + strlen(line);
+    const char* slash = static_cast<const char*>(memchr(line, '/', end - line));
+    if (!slash || slash + 1 == end || strncmp(line, "device_automation/", 18) == 0) return -1;
+    const int n = snprintf(out, cap, "%s/devices/%016" PRIX64 "/%.*s", root, ieee,
+                           static_cast<int>(end - slash - 1), slash + 1);
+    return (n < 0 || static_cast<size_t>(n) >= cap) ? -1 : n;
+}
+
 bool list_stale(const char* before, const char* now, char* out, size_t cap) {
     out[0] = '\0';
     bool ok = true;
@@ -852,7 +906,7 @@ bool list_retired(const char* now, char* out, size_t cap) {
     each_line(now, [&](const char* l, size_t n) {
         const char* slash = static_cast<const char*>(memchr(l, '/', n));
         char comp[24], key[128];
-        if (!slash) return;
+        if (!slash || slash == l) return;   // "/<key>": a value, no config
         const size_t cl = static_cast<size_t>(slash - l), kl = n - cl - 1;
         if (cl >= sizeof(comp) || kl >= sizeof(key)) return;
         memcpy(comp, l, cl);
@@ -982,24 +1036,12 @@ bool state_cleared_after(const char* key) {
 }
 
 size_t secret_properties(const char* exposes_json, void (*fn)(const char* key, void* ctx), void* ctx) {
-    static constexpr char kProp[] = "\"name\":\"";   // the hub's exposes name each key so (zhac_adapter)
     size_t n = 0;
-    for (const char* p = exposes_json ? strstr(exposes_json, kProp) : nullptr; p; p = strstr(p, kProp)) {
-        p += sizeof(kProp) - 1;
-        const char* end = strchr(p, '"');
-        if (!end) break;
-        char key[ATTR_KEY_MAX];
-        const size_t len = static_cast<size_t>(end - p);
-        if (len < sizeof(key)) {
-            memcpy(key, p, len);
-            key[len] = '\0';
-            if (zcl_attr_key_is_secret(key)) {
-                ++n;
-                if (fn) fn(key, ctx);
-            }
-        }
-        p = end;
-    }
+    each_property(exposes_json, [&](const char* key) {
+        if (!zcl_attr_key_is_secret(key)) return;
+        ++n;
+        if (fn) fn(key, ctx);
+    });
     return n;
 }
 

@@ -59,7 +59,8 @@ inline constexpr const char* MQTT_CFG       = "mqtt_cfg";
 // Home Assistant discovery: per device, the configs its last discovery
 // pass produced (ha_bridge, one blob a device, keyed 'p' + IEEE in base
 // 36), on the device store's partition (zhac_data). Lets a pass after a
-// reboot clear what the device no longer has (round 2026-12-07 C8).
+// reboot clear what the device no longer has (round 2026-12-07 C8); 'g' + IEEE:
+// a removed device whose topics are still to be cleared.
 inline constexpr const char* HA_PUB         = "ha_pub";
 
 // Attribute values embedded-zhc keeps for a device across a restart: a

@@ -48,8 +48,9 @@ constexpr std::uint8_t kMetering   = 0x02;
 constexpr std::size_t   kSlots      = 200;          // == ZAP_MAX_DEVICES
 constexpr std::uint32_t kTickMs     = 5u * 1000u;
 // ponytail: fixed per-tick cap, no response tracking. 2 devices / 5 s bounds
-// the radio load; with more than ~24 polled plugs the effective interval
-// simply stretches past 60 s. Track outstanding TSNs if that ever matters.
+// the radio load; with more than ~24 polled plugs every plug's interval
+// stretches past 60 s alike (the most overdue go first). Track outstanding
+// TSNs if that ever matters.
 constexpr std::size_t   kMaxPerTick = 2;
 
 constexpr std::uint32_t kPingJitterMs = 30u * 1000u;              // z2m max_jitter
@@ -137,8 +138,8 @@ public:
     bool refresh(std::uint64_t ieee, std::uint16_t nwk, bool awake);
     void end_scan();
 
-    // Up to `max` polled devices due at `now_ms`. They stay due until
-    // polled() is called for them.
+    // Up to `max` polled devices due at `now_ms`, the most overdue first. They
+    // stay due until polled() is called for them.
     std::size_t take_due(std::uint32_t now_ms, Due* out, std::size_t max);
 
     // Reschedules the device for `interval_ms` from now, regardless of `ok`
@@ -156,7 +157,8 @@ public:
     // once per silence, or brings an offline device back.
     bool heard(std::uint64_t ieee, std::uint32_t now_ms, std::uint32_t interval_ms);
 
-    // Up to `max` devices to ping at `now_ms`. They stay due until pinged().
+    // Up to `max` devices to ping at `now_ms`, the most overdue first. They
+    // stay due until pinged().
     std::size_t take_ping_due(std::uint32_t now_ms, Due* out, std::size_t max);
 
     // A ping went out (or could not): the next one waits the backed-off

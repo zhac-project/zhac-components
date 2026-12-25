@@ -37,7 +37,7 @@ static Published* s_pub = nullptr;
 const HaBridgePlatform* s_plat = nullptr;
 static bool g_connected = true;
 static bool mqtt_gw_is_connected() { return g_connected; }
-static void publish_value(uint64_t, const char*, const char*) {}   // for ha_bridge_publish_state
+static bool publish_value(uint64_t, const char*, const char*, bool) { return true; }   // for ha_bridge_publish_state
 static uint64_t g_offline_ieee = 0;   // the adapter's verdict: this mains device is offline
 static bool device_offline(uint64_t ieee) { return ieee == g_offline_ieee; }
 static const HaBridgePlatform kPlat = {"test", nullptr, nullptr, nullptr, device_offline};

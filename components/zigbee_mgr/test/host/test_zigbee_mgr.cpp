@@ -516,6 +516,11 @@ int main() {
         CHECK(zigbee_parse_basic_identity(g, sizeof(g), mo, sizeof(mo), nullptr, 0, nullptr) &&
               strcmp(mo, "??Z") == 0, "invalid UTF-8 becomes '?', a NUL ends the text");
 
+        // A manufacturer name of length 0xFF has no value and no bytes: the model after it still reads.
+        const uint8_t none[] = {0x18, 0x03, 0x01, 0x04, 0x00, 0x00, 0x42, 0xFF, 0x05, 0x00, 0x00, 0x42, 2, 'M', '1'};
+        CHECK(zigbee_parse_basic_identity(none, sizeof(none), mo, sizeof(mo), nullptr, 0, nullptr) &&
+              strcmp(mo, "M1") == 0, "the model after a name with no value");
+
         // Two definitions match on such text and carry these stored forms (embedded-zhc
         // lumi/SJCGQ12LM_ES.cpp, lonsonho/generated/Lon_ZB_RGBCW.cpp): keep them in step.
         char t[40];

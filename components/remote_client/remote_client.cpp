@@ -374,6 +374,7 @@ static void handle_rx_frame(const char* data, size_t len) {
         if (s_auth_id != 0 && id == s_auth_id) {
             bool ok = doc["ok"] | false;
             s_auth_id = 0;   // consume — one reply per request
+            s_rtt_ms.store((uint16_t)(esp_log_timestamp() - s_auth_enter_ms));   // under 5 s: the auth timeout
             if (ok) {
                 // Enter READY here, not on the next main-loop pass. The cloud pipelines the first
                 // command (reconcile's device.list) right behind the auth ack, and both frames are
@@ -513,6 +514,8 @@ static void stop_ws_client() {
     // No partial frame or lost place outlives the client (HL-01); its task, the only other user, has ended.
     rx_frame_reset();
     s_rx_lost.store(false);
+    // Nor does its last event: the next client would be taken for one that failed to connect.
+    xEventGroupClearBits(s_remote_evt, EVB_WSS_EVENT);
 }
 
 static void drain_tx_queue() {
@@ -558,6 +561,18 @@ static bool uplink_has_ip() {
     return false;
 }
 
+// Reads the settings again: true when the address, the token or the device id is another. Not inlined: every command
+// runs on the task's stack, and the old copy (257 bytes) must not stay under it.
+static __attribute__((noinline)) bool reload_cfg() {
+    const RemoteCfg old = s_cfg;
+    remote_nvs_load(&s_cfg.enabled,
+                    s_cfg.url,   sizeof(s_cfg.url),
+                    s_cfg.token, sizeof(s_cfg.token),
+                    s_cfg.devid, sizeof(s_cfg.devid));
+    return std::strcmp(old.url, s_cfg.url) != 0 || std::strcmp(old.token, s_cfg.token) != 0 ||
+           std::strcmp(old.devid, s_cfg.devid) != 0;
+}
+
 static void task_remote_body(void*) {
     // Initial enable is driven exclusively by the EVB_ENABLE bit that
     // remote_client_init()/remote_client_enable() set after spawning us — we do
@@ -583,15 +598,11 @@ static void task_remote_body(void*) {
         // requested an NVS reload by setting EVB_RELOAD_CFG instead of touching
         // s_cfg itself. Reload here — on task_remote, the SOLE owner of s_cfg —
         // before any state step / connect this pass, so start_ws_client() and
-        // send_auth_frame() below always read a consistent url/token. The next
-        // connect attempt (after the EVB_ENABLE that rode in alongside this bit)
-        // picks up the fresh creds; a live connection on stale creds is torn
-        // down by the surrounding enable→reconnect flow.
+        // send_auth_frame() below always read a consistent url/token.
+        bool relink = false;
         if (bits & EVB_RELOAD_CFG) {
-            remote_nvs_load(&s_cfg.enabled,
-                            s_cfg.url,   sizeof(s_cfg.url),
-                            s_cfg.token, sizeof(s_cfg.token),
-                            s_cfg.devid, sizeof(s_cfg.devid));
+            // Other settings end the link that uses the old ones; any request ends the wait before a retry.
+            relink = reload_cfg() || s_state.load(std::memory_order_relaxed) == REMOTE_STATE_BACKOFF;
         }
 
         // Map bits -> RemoteEvent and step state machine.
@@ -600,6 +611,10 @@ static void task_remote_body(void*) {
             s_state.store(remote_state_next(cur, ev),
                           std::memory_order_release);
         };
+        if (relink) {   // through IDLE_NO_WIFI, which ends the client and connects again when there is an uplink
+            step(REMOTE_EV_WIFI_DOWN);
+            s_attempt = 0;
+        }
         if (bits & EVB_DISABLE)       step(REMOTE_EV_DISABLE);
         if (bits & EVB_ENABLE)        step(REMOTE_EV_ENABLE);
         if (bits & EVB_WIFI_DOWN)     step(REMOTE_EV_WIFI_DOWN);
@@ -637,6 +652,7 @@ static void task_remote_body(void*) {
             case REMOTE_STATE_IDLE_NO_WIFI:
                 s_running.store(false);
                 stop_ws_client();
+                s_connected_since.store(0);
                 // Self-heal a missed EVB_WIFI_UP edge: if the STA already has an IP (got-IP fired
                 // before we processed EVB_ENABLE, so the one-shot bit was lost), promote to
                 // CONNECTING. This case re-runs every ~1 s on the wait-bits timeout, so recovery
@@ -720,17 +736,18 @@ static void task_remote_body(void*) {
                 // pinned the state-machine task asleep, so an EVB_DISABLE or
                 // EVB_WIFI_DOWN posted during backoff sat unprocessed for the
                 // whole sleep (a disable/wifi-down felt unresponsive for up to
-                // a full backoff window). Block on those two bits with the
+                // a full backoff window; a connect request too). Block on those bits with the
                 // backoff as the TIMEOUT: an abort event wakes us immediately.
                 //
                 // clear-on-exit = pdFALSE: leave the abort bit set so the
                 // top-of-loop step() dispatch handles it next iteration (→
                 // DISABLED / IDLE_NO_WIFI). On a clean timeout (no abort bit)
                 // fire BACKOFF_DONE and advance to CONNECTING as before.
+                constexpr EventBits_t kAbort = EVB_DISABLE | EVB_WIFI_DOWN | EVB_RELOAD_CFG;
                 EventBits_t bo = xEventGroupWaitBits(
-                    s_remote_evt, EVB_DISABLE | EVB_WIFI_DOWN,
+                    s_remote_evt, kAbort,
                     pdFALSE, pdFALSE, pdMS_TO_TICKS(delay * 1000));
-                if (bo & (EVB_DISABLE | EVB_WIFI_DOWN)) {
+                if (bo & kAbort) {
                     // Aborted — re-loop; the abort bit is still set and will be
                     // consumed (pdTRUE) + stepped at the top of the loop.
                     break;

@@ -17,6 +17,7 @@
 struct Pub { std::string topic, payload; bool retain; };
 static std::vector<Pub> g_pubs;
 static const char* mqtt_gw_get_root_topic() { return "zhac"; }
+static bool mqtt_gw_topic_ok(const char*) { return true; }
 static bool mqtt_gw_publish(const char* topic, const char* payload, size_t n, int, bool retain) {
     g_pubs.push_back({topic, std::string(payload, n), retain});
     return true;
@@ -43,19 +44,19 @@ int main() {
     const uint64_t kIeee = 0x00158D0007A1B2C3ULL;
 
     // B6: a completion is the value, then "", both retained, on its own state topic (z2m led_effect_complete).
-    publish_value(kIeee, "notificationComplete", "\"ALL_LEDS\"");
+    publish_value(kIeee, "notificationComplete", "\"ALL_LEDS\"", false);
     expect("notificationComplete: the value, then \"\"",
            g_pubs.size() == 2 && g_pubs[0].payload == "ALL_LEDS" && g_pubs[1].payload.empty() &&
                g_pubs[0].topic == g_pubs[1].topic && ends_with(g_pubs[0].topic, "/notificationComplete") &&
                g_pubs[0].retain && g_pubs[1].retain);
     g_pubs.clear();
-    publish_value(kIeee, "notificationComplete", "\"\"");
+    publish_value(kIeee, "notificationComplete", "\"\"", false);
     expect("  an empty one is not cleared again", g_pubs.size() == 1 && g_pubs[0].payload.empty());
     g_pubs.clear();
-    publish_value(kIeee, "temperature", "21.5");
+    publish_value(kIeee, "temperature", "21.5", false);
     expect("any other value: once, retained", g_pubs.size() == 1 && g_pubs[0].payload == "21.5" && g_pubs[0].retain);
     g_pubs.clear();
-    publish_value(kIeee, "action", "\"single\"");
+    publish_value(kIeee, "action", "\"single\"", false);
     expect("a press: once, not retained, never cleared", g_pubs.size() == 1 && !g_pubs[0].retain);
 
     // B7 N2: the clean-up clears every base secret, plus each endpoint's secret the exposes name, retained empty.

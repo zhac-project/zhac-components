@@ -528,6 +528,8 @@ int main() {
     CHECK(g_store.dirty_marks == 1 && g_store.dirty_pri == ZAP_PERSIST_LOW && (g_store.dirty_flags & ZAP_DEV_REMOVED),
           "soft remove persists the tombstone at LOW priority");
     CHECK(g_store.deletes == 0 && g_store.shadow_removes == 0 && g_store.pool_removes == 0, "soft remove wipes nothing");
+    CHECK(g_store.held_drops == 1 && g_store.fallback_clears == 0,
+          "soft remove drops the settings that wait for the device's next wake-up, and keeps its clusters");
     CHECK(g_store.leave_events == 1 && g_store.leave_event_ieee == IEEE, "soft remove publishes DEVICE_LEAVE (UI row, HA entities, rules)");
     CHECK(g_send.lock_depth == 0, "soft remove leaves the pool lock balanced");
     stub_reset(); stub_pool_clear();

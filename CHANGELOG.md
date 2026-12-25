@@ -122,8 +122,25 @@ Not tested on hardware yet.
   once the device has reported the key: a water valve that opened and closed by its own timer stays closed. The queue
   holds 64 frames for all devices together (was 16: a rule that set 24 valves lost the first 8), and the log says when
   one is pushed out.
+- **Every polled plug is read and every quiet device is pinged, however many there are** (`zhc_adapter`): with more than
+  24 plugs that are read once a minute, or well over 100 quiet mains devices, the last ones in the table never had their
+  turn, so their power stood still and a dead one stayed "online". Now the longest waiting goes first, and with many of
+  them each is only asked a little less often.
+- **A deleted battery device does not get its old settings back** (`zhc_adapter`, `device_cmd`): a setting still waiting for the
+  device's next wake-up was sent when it was paired again within the hour.
 - **A rule timer over 71 minutes fired far too early** (`simple_rules`): `timer 1 7200000` (2 hours) ran for 48 minutes.
   Every length up to 4294967295 ms is now counted right.
+- **A scheduled rule is not lost when another rule's action takes seconds** (`simple_rules`): the hub now goes back over
+  the time it missed, up to ten minutes, and runs what was due in it, once and in the order of the clock.
+- **A script's schedule is not lost while a script waits for the radio** (`lua_engine`): `zhac.on_cron` went back over
+  5 seconds at most. Now it is ten minutes, as for rules, and each handler runs once for the time missed.
+- **All rules on one event or one time run** (`simple_rules`): only the first 16 did, the rest were skipped without a word.
+- **Deleting a rule no longer makes another one miss its turn** (`simple_rules`): the last rule in the list, when it was
+  due at that very moment.
+- **A script that sends commands while the radio is busy no longer restarts the hub** (`lua_engine`): `zhac.set_attr`
+  may wait seconds for a free radio buffer (a sleeping thermostat being paired), and three such commands in one handler
+  ran into the watchdog. The wait no longer counts as the script's 50 ms either, up to 30 s, so the rest of a scene is
+  still sent.
 - **"Rule saved" is said only once the rule is in flash** (`simple_rules`, `rule_store`): add, edit, On/Off and delete
   answered at once and wrote 5 seconds later, so with full storage a new rule was gone after the next restart and a
   deleted one was back, and only the log knew. They now wait for the write (2 s at most) and return false with a
@@ -156,6 +173,27 @@ Not tested on hardware yet.
 - **Tuya parity (Task 40 review): the device labels follow the definition that decodes the device** (`zhc_adapter`). `zhac_adapter_resolve_labels` takes an optional trailing `ieee` and looks the definition up with the device's kept Basic applicationVersion, as the dispatch, configure and exposes do. A definition whose fingerprint names a version (the TLSR82xx 2 button remote, ZXB3-125, HOBEIAN ZG-101Z/D) now gives its own vendor and model to a caller that passes the device; without `ieee` (the callers of zhac-wired-core until they pass it) the lookup has no version, as before.
 
 - **Tuya parity (Task 67): a rule's `on`/`off`/`true`/`false` stays a word for an enum or a text key** (`simple_rules`, `zhc_adapter`). `zigbee.set` turned the four words into `1`/`0` for every key, so `zigbee.set t system_mode off` reached the converter as enum index 0 (`auto` or `manual` on several thermostats, the heating stays on; one TRV is inverted) and `power_on_behavior on` as 1 (`off` on HY08WE). New `zhac_adapter_key_expose_type` (the type of the device's expose for a key: definition, Tuya datapoint map, supplement; `ZHAC_EXPOSE_*`); the words go out as the lower-case text for an Enum or String expose, and stay `1`/`0` for a Binary one, a Numeric one and a key without an expose. Host tests `simple_rules_action_shadow`, `adapter_glue`.
+- **Home Assistant finds the devices also when the MQTT root topic is the start of the discovery prefix** (root `home`,
+  prefix `homeassistant`): they were announced under `home/homeassistant/…`, where nothing looks.
+- **Home Assistant gets every value also when the MQTT queue is full.** Right after a reconnect, or while the broker was
+  slow, values past the queue's 16 messages were dropped, and an entity showed an old value or "unknown" until the
+  device's next report. They now wait for room or go again within seconds. A connection that breaks and returns within a
+  second is noticed too.
+- **Commands from Home Assistant no longer wait until every device is announced.** After a reconnect to the broker or a
+  start, a light switched in Home Assistant waited for the whole pass, and a large scene lost commands. The bridge now
+  takes the waiting commands after each device, and a broker that takes nothing holds a command up for about 2 s at
+  most. A device whose announcement did not fit goes again instead of staying incomplete. `mqtt_gw_topic_ok()` is public.
+- **Home Assistant forgets a removed device also when the broker was away at that moment**, or the hub restarted in
+  between or was too busy to notice; the same when discovery is switched off. The hub remembers what it still has to clear and does it at the next
+  connection. The device's own values (`<root>/devices/<IEEE>/<key>`) are cleared as well, not only its entities.
+- **Home Assistant shows the devices as unavailable once MQTT is switched off on the hub.** The hub now publishes
+  "offline" before it leaves the broker; until now the last values looked live and the switches did nothing. The same
+  before a new root topic or broker address. **A new root topic reconnects the client at once**, so availability,
+  commands and the entities in Home Assistant move to it without a restart.
+- **A new address or token for the remote link is used at once.** With the link up, Connect kept the old connection
+  until it dropped or the hub restarted. It also ends the wait (up to a minute) before the next try, and connecting
+  right after disconnecting no longer starts with a failed try. The page's RTT is the time the last sign-in took, not
+  always 0.
 
 ## [v2026121002] - 2026-12-10
 

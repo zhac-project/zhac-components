@@ -166,6 +166,20 @@ static void test_in_flight_cap() {
     assert(total == 10);
 }
 
+// More plugs than one interval has room for (24 at 2 a tick): all are read, each a little less often.
+static void test_more_plugs_than_the_budget() {
+    Scheduler s;
+    for (std::uint64_t i = 1; i <= 40; ++i) s.add(i, static_cast<std::uint16_t>(i), kBoth, 0, kMin);
+    int reads[41] = {};
+    Due d[kMaxPerTick];
+    for (std::uint32_t t = 0; t < 60 * kMin; t += kTickMs) {
+        const std::size_t n = poll(s, t, d);
+        assert(n < 2 || d[0].ieee != d[1].ieee);
+        for (std::size_t i = 0; i < n; ++i) ++reads[d[i].ieee];
+    }
+    for (int i = 1; i <= 40; ++i) assert(reads[i] >= 34 && reads[i] <= 37);   // 1440 reads an hour / 40
+}
+
 static void test_table_full() {
     Scheduler s;
     for (std::uint64_t i = 1; i <= kSlots; ++i) assert(s.add(i, 1, kBoth, 0, kMin));
@@ -407,6 +421,21 @@ static void test_pings_go_one_per_tick() {
     assert(total == 5);                            // none lost, none twice
 }
 
+// More quiet devices than pings in one interval (120): a dead one is found wherever it stands in the table.
+static void test_dead_device_among_many_quiet_ones() {
+    Scheduler s;
+    const std::uint64_t dead = 150;
+    for (std::uint64_t i = 1; i <= dead; ++i) add_awake(s, i);
+    std::uint64_t gone[4];
+    std::uint32_t t = 0;
+    for (; t < 2 * kActiveOfflineMs && !s.offline(dead); t += kTickMs) {
+        Due d[1];
+        if (ping(s, t, d) && d[0].ieee != dead) s.heard(d[0].ieee, t + 1000, kPing);   // the others answer
+        for (std::size_t i = s.take_offline(t, gone, 4); i > 0; --i) assert(gone[i - 1] == dead);
+    }
+    assert(s.offline(dead) && t <= kActiveOfflineMs + kMin);
+}
+
 static void test_ping_wraparound() {
     Scheduler s;
     const std::uint32_t now = 0xFFFFFFFFu - 1000u;
@@ -532,6 +561,7 @@ int main() {
     test_removed_device_stops();
     test_scan_sweeps_devices_gone_from_pool();
     test_in_flight_cap();
+    test_more_plugs_than_the_budget();
     test_table_full();
     test_wraparound();
     test_quiet_device_is_pinged();
@@ -547,6 +577,7 @@ int main() {
     test_unreachable_counts_as_an_unanswered_ping();
     test_sleepy_device_is_offline_after_two_days();
     test_pings_go_one_per_tick();
+    test_dead_device_among_many_quiet_ones();
     test_ping_wraparound();
     test_def_rows_poll_on_their_own_interval();
     test_def_rows_capped_and_dropped();

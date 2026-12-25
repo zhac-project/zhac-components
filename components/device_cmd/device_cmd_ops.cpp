@@ -107,6 +107,7 @@ DevCmdResult device_cmd_remove(uint64_t ieee, bool hard) {
     }
     if (!hard) {
         zap_store_mark_dirty(&snap, ZAP_PERSIST_LOW);
+        zhac_adapter_drop_waiting(ieee);   // or it gets them when it is paired again
     } else {
         // Out of the pool first: every deferred write reads the pool under the
         // store lock (zap_store_save_live), so one that runs after this line

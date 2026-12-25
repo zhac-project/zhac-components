@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // The discovery configs a device's earlier pass published and a later one no longer produces (task C8, z2m parity
-// 2026-12-07: renamed keys, recomposed entities): publish_device, the per-device lists it keeps in NVS and device
-// removal, cut out of ha_bridge.cpp (see CMakeLists.txt) and run against the real ha_discovery.cpp, a broker and an
-// NVS that record what they get.
+// 2026-12-07: renamed keys, recomposed entities): publish_device and the per-device lists it keeps in NVS, cut out of
+// ha_bridge.cpp (see CMakeLists.txt) and run against the real ha_discovery.cpp, a broker and an NVS that record what
+// they get. Device removal: test_bridge_task.cpp.
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -75,8 +75,13 @@ static esp_err_t nvs_get_stats(const char*, nvs_stats_t* st) {
 static std::vector<std::pair<std::string, std::string>> g_sent;
 static bool g_clears_fail = false;   // the broker takes configs but no clears (gave up for 2 s)
 static std::string g_refused;        // a config the broker did not take
+static bool s_gave_up = false;       // as ha_bridge.cpp: after one refusal the rest of the pass fails at once
 static bool publish(const char* topic, const char* payload, int, bool) {
-    if ((g_clears_fail && !payload[0]) || (payload[0] && g_refused == topic)) return false;
+    if (s_gave_up) return false;
+    if ((g_clears_fail && !payload[0]) || (payload[0] && g_refused == topic)) {
+        s_gave_up = true;
+        return false;
+    }
     g_sent.emplace_back(topic, payload);
     return true;
 }
@@ -89,7 +94,7 @@ static const char* mqtt_gw_get_root_topic() { return "zhac"; }
 static void  bridge_id(char* out, size_t cap) { std::snprintf(out, cap, "zhac"); }
 static void* ext_alloc(size_t n) { return std::malloc(n); }
 static char* dup_str(const char* s) { return strdup(s); }
-struct Published { uint64_t ieee; char* topics; };
+struct Published { uint64_t ieee; char* topics; bool announce; };
 static Published g_slots[8];
 static Published* slot_for(uint64_t ieee, bool create) {
     for (Published& s : g_slots) if (s.ieee == ieee) return &s;
@@ -99,7 +104,8 @@ static Published* slot_for(uint64_t ieee, bool create) {
 }
 static void sync_availability(Published&, bool, bool) {}
 static void clear_secret_state(uint64_t, const char* = nullptr) {}
-static void publish_attrs(uint64_t, const char*) {}
+struct Collect;
+static bool publish_attrs(uint64_t, const char*, Collect*) { return true; }
 // ha_bridge's PSRAM allocator, counted: publish_device must hand it to build_device (C4 I-1).
 static int g_psram_allocs = 0;
 struct PsramJson : ArduinoJson::Allocator {
@@ -117,6 +123,7 @@ constexpr uint64_t kA = 0x00158D0007A1B2C3ULL, kB = 0x00158D0007A1B2C4ULL, kC = 
 static void pass(uint64_t ieee, const char* exposes, const char (*gangs)[ATTR_KEY_MAX] = nullptr, size_t ng = 0,
                  bool partial = false) {
     g_sent.clear();
+    s_gave_up = false;
     const HaDeviceSnapshot d{ieee, "dev", "Vendor", "Model", exposes, nullptr, false, false, gangs, ng, partial};
     publish_device(d, nullptr);
 }
@@ -271,22 +278,6 @@ static void test_first_boot_after_upgrade() {
     CHECK(clears() == 0 && g_nvs_writes == writes);
 }
 
-// Removal retracts what the device published, as before, and drops its list.
-static void test_removal() {
-    reset();
-    pass(kA, kPlugL1);
-    pass(kB, kPlugL1);
-    std::set<std::string> configs;
-    for (auto& [t, p] : g_sent) if (!p.empty()) configs.insert(t);
-    g_sent.clear();
-    remove_device(kB);
-    for (auto& t : configs) CHECK(cleared(t) == 1);
-    CHECK(cleared("zhac/devices/00158D0007A1B2C4/availability") == 1);
-    CHECK(g_nvs.size() == 1);   // kA's stays
-    pass(kA, kPlugL1);
-    CHECK(clears() == 0);
-}
-
 // What could go wrong between passes.
 static void test_guards() {
     // A pass that does not see the device's exposes (the adapter had none: "[]") decides nothing, also when the
@@ -315,8 +306,10 @@ static void test_guards() {
     pass(kA, kPlugBare);
     g_refused = cfg(kA, "sensor", "power");
     pass(kA, kPlugL1);
-    CHECK(cleared(cfg(kA, "switch", "state")) == 1 && cleared(g_refused) == 0);
+    CHECK(cleared(g_refused) == 0 && slot_for(kA, false)->announce);   // and the device goes again, whole
     g_refused.clear();
+    pass(kA, kPlugL1);
+    CHECK(published(cfg(kA, "sensor", "power")) && cleared(cfg(kA, "switch", "state")) == 1 && clean());
 
     // Storage short (under a quarter free): the list is not written, the device store keeps the room.
     reset();
@@ -375,9 +368,6 @@ static void test_oversize_config_kept() {
     pass(kA, big.c_str());
     CHECK(!published(cfg(kA, "select", "mode")) && cleared(cfg(kA, "select", "mode")) == 0);
     CHECK(clears() == 0 && g_nvs_writes == writes);
-    g_sent.clear();
-    remove_device(kA);
-    CHECK(cleared(cfg(kA, "select", "mode")) == 1);   // the one an earlier pass sent goes with the device
 }
 
 // M5: the first pass after the upgrade never clears what the hub still produces -- a bare state next to its
@@ -397,7 +387,7 @@ static void test_first_boot_keeps_bare_forms() {
 static void test_unreadable_list() {
     reset();
     char key[16];
-    list_key(key, kA);
+    list_key(key, 'p', kA);
     g_nvs[key] = std::string(3000, 'x');
     pass(kA, kPlugL1);
     CHECK(clears() == 0 && g_nvs_writes == 0 && g_nvs[key].size() == 3000);
@@ -436,7 +426,6 @@ int main() {
     test_unchanged();
     test_reboot();
     test_first_boot_after_upgrade();
-    test_removal();
     test_guards();
     if (g_fail) { std::printf("%d check(s) failed\n", g_fail); return 1; }
     std::printf("ha_leftovers: all checks passed\n");

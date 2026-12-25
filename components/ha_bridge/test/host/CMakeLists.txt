@@ -67,7 +67,7 @@ add_test(NAME ha_availability COMMAND ha_availability_host_test)
 set(PA_SLICE ${CMAKE_CURRENT_BINARY_DIR}/publish_attrs.inc)
 add_custom_command(
     OUTPUT ${PA_SLICE}
-    COMMAND sh -c "sed -n -e '/^struct PsramJson /,/^};/p' -e '/^void publish_attrs(.*) {$/,/^}/p' \"$0\" > \"$1\"" ${HA_BRIDGE_CPP} ${PA_SLICE}
+    COMMAND sh -c "sed -n -e '/^struct PsramJson /,/^};/p' -e '/^bool publish_attrs(.*) {$/,/^}/p' \"$0\" > \"$1\"" ${HA_BRIDGE_CPP} ${PA_SLICE}
     DEPENDS ${HA_BRIDGE_CPP}
     VERBATIM)
 add_executable(ha_publish_attrs_host_test test_publish_attrs.cpp ${PA_SLICE} ${COMPONENTS_DIR}/ha_bridge/ha_discovery.cpp)
@@ -85,7 +85,7 @@ add_test(NAME ha_publish_attrs COMMAND ha_publish_attrs_host_test)
 set(PV_SLICE ${CMAKE_CURRENT_BINARY_DIR}/publish_value.inc)
 add_custom_command(
     OUTPUT ${PV_SLICE}
-    COMMAND sh -c "sed -n -e '/^void clear_secret_topic(/,/^}/p' -e '/^void clear_secret_state(/,/^}/p' -e '/^void publish_value(/,/^}/p' \"$0\" > \"$1\"" ${HA_BRIDGE_CPP} ${PV_SLICE}
+    COMMAND sh -c "sed -n -e '/^void clear_secret_topic(/,/^}/p' -e '/^void clear_secret_state(/,/^}/p' -e '/^bool publish_value(/,/^}/p' \"$0\" > \"$1\"" ${HA_BRIDGE_CPP} ${PV_SLICE}
     DEPENDS ${HA_BRIDGE_CPP}
     VERBATIM)
 add_executable(ha_publish_value_host_test test_publish_value.cpp ${PV_SLICE} ${COMPONENTS_DIR}/ha_bridge/ha_discovery.cpp)
@@ -99,12 +99,12 @@ target_compile_options(ha_publish_value_host_test PRIVATE -Wall -Wextra -Werror)
 add_test(NAME ha_publish_value COMMAND ha_publish_value_host_test)
 
 # The configs a device's earlier pass published and a later one no longer produces (task C8): publish_device, the
-# per-device lists it keeps in NVS and removal, cut out of ha_bridge.cpp like the slices above and run against the
+# per-device lists it keeps in NVS, cut out of ha_bridge.cpp like the slices above and run against the
 # real ha_discovery.cpp.
 set(LO_SLICE ${CMAKE_CURRENT_BINARY_DIR}/leftovers.inc)
 add_custom_command(
     OUTPUT ${LO_SLICE}
-    COMMAND sh -c "sed -n -e '/^constexpr .*kList/p' -e '/^void retract_topics(/,/^}/p' -e '/^void retract_device(/,/^}/p' -e '/^struct Collect {/,/^};/p' -e '/^void emit_config(/,/^}/p' -e '/^void list_key(/,/^}/p' -e '/^int load_list(/,/^}/p' -e '/^void store_list(/,/^}/p' -e '/^void clear_leftovers(/,/^}/p' -e '/^void publish_device(/,/^}/p' -e '/^void remove_device(/,/^}/p' \"$0\" > \"$1\"" ${HA_BRIDGE_CPP} ${LO_SLICE}
+    COMMAND sh -c "sed -n -e '/^constexpr .*kList/p' -e '/^struct Collect {/,/^};/p' -e '/^void emit_config(/,/^}/p' -e '/^void list_key(/,/^}/p' -e '/^int load_list(/,/^}/p' -e '/^bool store_list(/,/^}/p' -e '/^void clear_leftovers(/,/^}/p' -e '/^void publish_device(/,/^}/p' \"$0\" > \"$1\"" ${HA_BRIDGE_CPP} ${LO_SLICE}
     DEPENDS ${HA_BRIDGE_CPP}
     VERBATIM)
 add_executable(ha_leftovers_host_test test_leftovers.cpp ${LO_SLICE} ${COMPONENTS_DIR}/ha_bridge/ha_discovery.cpp)
@@ -116,3 +116,20 @@ target_include_directories(ha_leftovers_host_test PRIVATE
 )
 target_compile_options(ha_leftovers_host_test PRIVATE -Wall -Wextra -Werror)
 add_test(NAME ha_leftovers COMMAND ha_leftovers_host_test)
+
+# The whole bridge, task included: ha_bridge.cpp itself over a fake MQTT client, broker, NVS and queue.
+add_executable(ha_bridge_task_host_test test_bridge_task.cpp ${COMPONENTS_DIR}/ha_bridge/ha_discovery.cpp)
+set_source_files_properties(test_bridge_task.cpp PROPERTIES OBJECT_DEPENDS ${HA_BRIDGE_CPP})
+target_include_directories(ha_bridge_task_host_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/stubs
+    ${COMPONENTS_DIR}/zap_store/test/host/stubs
+    ${COMPONENTS_DIR}/zap_store/include
+    ${COMPONENTS_DIR}/ha_bridge/include
+    ${COMPONENTS_DIR}/mqtt_gw/include
+    ${COMPONENTS_DIR}/arduinojson/src
+    ${COMPONENTS_DIR}/zap_common/include
+    ${COMPONENTS_DIR}/zigbee_mgr/include
+)
+target_compile_options(ha_bridge_task_host_test PRIVATE -Wall -Wextra -Werror -fsanitize=address,undefined)
+target_link_options(ha_bridge_task_host_test PRIVATE -fsanitize=address,undefined)
+add_test(NAME ha_bridge_task COMMAND ha_bridge_task_host_test)

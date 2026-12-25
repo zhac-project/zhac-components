@@ -7,6 +7,7 @@
 #include "zcl_attribute.h"
 #include "expr_eval.h"
 #include <cstdint>
+#include <ctime>
 #include <stdbool.h>
 
 // ── In-memory IR ──────────────────────────────────────────────────────────
@@ -188,6 +189,11 @@ enum class ParseResult : uint8_t {
 // event_val is filled with the string representation of the event value.
 bool simple_rules_match(const ParsedRule& rule, const Event& ev,
                         char* event_val, size_t val_size);
+
+// ── Schedules (internal, also used in tests) ─────────────────────────────
+// Runs the Time#Cron rules that came due since the last call, up to `now`; `mono_s` is the monotonic clock. Called
+// about once a second, only by the cron task and only with the clock set.
+void simple_rules_cron_tick(time_t now, int64_t mono_s);
 
 // ── DSL Parser API (internal, also used in tests) ─────────────────────────
 // Parse one DSL rule string into a ParsedRule. Does NOT resolve friendly names.

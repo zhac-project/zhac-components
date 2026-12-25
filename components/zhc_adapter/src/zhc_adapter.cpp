@@ -1398,12 +1398,14 @@ extern "C" void zhac_adapter_register_endpoint(uint64_t ieee,
 namespace { void held_forget(std::uint64_t ieee); }   // with the wake queue below
 
 extern "C" void zhac_adapter_fallback_clear(uint64_t ieee) {
-    held_forget(ieee);   // its settings waiting for a report (W6-H4 review M2)
+    held_forget(ieee);   // its settings waiting for a report or a wake-up (W6-H4 review M2)
     zhc_fallback::clear(ieee);
     clear_cached_defs_for(ieee);
     meter_forget(ieee);
     attr_forget(ieee);   // device removed (device_cmd): its meter pairs too
 }
+
+extern "C" void zhac_adapter_drop_waiting(uint64_t ieee) { held_forget(ieee); }
 
 extern "C" int zhac_adapter_app_version(uint64_t ieee) { return ieee ? app_version_of(ieee) : -1; }
 
@@ -2104,13 +2106,17 @@ TaskHandle_t      g_wake_task = nullptr;
 // line of each held setting logs what was never used.
 constexpr std::uint32_t kWakeStack = 8 * 1024;
 
-// A removed device's settings waiting for its report go with it (W6-H4 review M2).
+// A removed device's settings waiting for its report or its next wake-up go with it (W6-H4 review M2): paired again
+// within the hour, it would get them.
 void held_forget(std::uint64_t ieee) {
     if (!g_wake_mtx) return;
     std::size_t n = 0;
     if (xSemaphoreTake(g_wake_mtx, pdMS_TO_TICKS(100)) == pdTRUE) {
-        n = g_held.drop(ieee);
+        n = g_held.drop(ieee) + g_wake.drop(ieee);
         xSemaphoreGive(g_wake_mtx);
+    } else {
+        ESP_LOGW(TAG, "[queue] 0x%016llx removed: its waiting settings not dropped (queue busy)",
+                 static_cast<unsigned long long>(ieee));
     }
     if (n) ESP_LOGI(TAG, "[queue] 0x%016llx removed: %u waiting settings dropped", static_cast<unsigned long long>(ieee),
                     static_cast<unsigned>(n));

@@ -169,6 +169,10 @@ void zhac_adapter_register_endpoint(uint64_t ieee,
 // paths so a re-pair doesn't reuse stale endpoint info.
 void zhac_adapter_fallback_clear(uint64_t ieee);
 
+// Drop the settings that wait for this device's report or next wake-up. Called when it is removed but its record
+// stays (a soft remove); zhac_adapter_fallback_clear does it too.
+void zhac_adapter_drop_waiting(uint64_t ieee);
+
 // Try to decode a single inbound ZCL frame with the new library.
 // Returns true when the library both matched a prepared definition
 // and produced ≥1 attribute. Each emitted key/value is forwarded to

@@ -55,6 +55,11 @@ bool lua_scheduler_push_run_named(const char* name,
 // queue is full.
 bool lua_scheduler_push_load_all(void);
 
+// TaskLua, from inside a binding called by `L`: the call waited `us` for the radio, which is not the script's own
+// run time. Moves the running resume's deadline by it, at most 30 s in one resume; past that the resume is stopped
+// as soon as the binding returns.
+void lua_scheduler_radio_waited(lua_State* L, int64_t us);
+
 #ifdef __cplusplus
 }
 #endif

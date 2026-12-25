@@ -118,7 +118,6 @@ until a restart, and `rule_store` tries again once a minute.
 | `MAX_CACHED_RULES` | 64 | **active-rule cap** — the in-memory `ParsedRule` array. See "Active-rule limit" below. |
 | `ZAP_MAX_RULES` | 256 | `zap_common.h` — `rule_store` NVS slot capacity (persistence, not evaluation) |
 | `MAX_EVENT_HOPS` | 8 | TTL for rule→rule `RULE_EVENT` chains, carried per-payload (`RuleEventPayload.hop`) — cuts self-feeding loops |
-| `MAX_CRON_FIRES` | 16 | cap on rules that can fire in one minute |
 | `RuleAction.arg{0,1,2}` | 32/20/20 | scratch space for device ref / payload / value |
 | `RuleAction.expr` | `ExprProg`, ≤12 RPN ops | compiled `%value%` expression (`expr_eval.h`) — set when the value arg is an expression; transient (PSRAM), never persisted |
 | `ParsedRule` | 4 actions per rule | `actions[4]` array |
@@ -171,21 +170,24 @@ rule_type(1) + name(24) + src[500] + crc32(4)`. See
 
 ## Threading & concurrency
 
-- **One internal task:** `task_cron`, priority 2, 2 KB stack. Wakes
-  every 60 s, scans active TIME_CRON rules, dispatches matches.
+- **One internal task:** `task_cron`, priority 2, 10 KB stack. Wakes
+  every second, scans active TIME_CRON rules for every second since the
+  last scan (ten minutes at most, none across a clock that was set), so an
+  action that waits for the radio does not cost another rule its turn.
+  Runs each match once, in clock order.
 - **One recursive mutex** (`s_mutex`) protects the parsed-rule
   array. Recursive so an action that publishes `RULE_EVENT` can
   re-enter `dispatch_event` cleanly.
 - **Snapshot-then-exec pattern (LUA-F8 / SR-F8 / CC-F5).**
   Both `dispatch_event` and `task_cron` collect the firing rule
-  *indices* under a timeout-bounded `xSemaphoreTakeRecursive`, drop
+  *ids* under a timeout-bounded `xSemaphoreTakeRecursive`, drop
   the lock, then take a per-rule short snapshot under the lock and
   release it before calling `execute_rule`. Action dispatch
   (zigbee_mgr_zcl_set, mqtt_publish, event_bus_publish, script hook)
   runs **without holding the mutex** so a stalled SPI queue or slow
   MQTT broker no longer freezes the whole engine. The 2 s cron
-  acquire timeout logs `"task_cron: s_mutex contended >2s — minute
-  skipped"` rather than hanging the cron task.
+  acquire timeout logs `"task_cron: s_mutex contended >2s -- trying
+  again"` rather than hanging the cron task.
 - **Rule-event loop TTL.** `RULE_EVENT` delivery is queue-based, so a
   self-feeding rule (`ON Event#x DO event x ENDON`) re-enqueues into
   the queue `event_bus_drain` is draining — a dispatch-depth counter
@@ -206,7 +208,7 @@ rule_type(1) + name(24) + src[500] + crc32(4)`. See
 | DSL ≥ 500 B in `add`/`update` | Rejected; `dsl_last_error()` = "rule DSL too long (max 499 bytes)" (no truncate-persist) |
 | Action target device not found | `zigbee_mgr_zcl_set` returns error; logged; other actions continue |
 | Cron rule with broken expression | `cron_parse` failure during `task_cron` is a per-iteration skip — never aborts the task |
-| Mutex contended >2 s in cron | Minute skipped; logs warning |
+| Mutex contended >2 s in cron | Logs a warning; the next round catches up |
 | `RULE_EVENT` chain reaches `MAX_EVENT_HOPS` | Republish dropped (loop cut); logs warning with rule id |
 
 ## Integration example
