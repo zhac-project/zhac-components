@@ -99,6 +99,12 @@ int main() {
     run_until(s_clock + 50);
     CHECK(s_ran == std::string(10, 'A'), "a rule due every second, 4 s of action: once a round, no pile-up");
 
+    // Everything set to the same second.
+    for (int i = 0; i < 20; i++) add("ON Time#Cron=0 0 9 * * * DO script.run N ENDON");
+    s_ran.clear();
+    simple_rules_cron_tick(kDay + 5 * 86400 + 9 * 3600);
+    CHECK(s_ran == "A" + std::string(20, 'N'), "20 rules due in one second: all 20 run");
+
     printf("%s (%d failure%s)\n", s_failures ? "FAILED" : "OK", s_failures, s_failures == 1 ? "" : "s");
     return s_failures ? 1 : 0;
 }

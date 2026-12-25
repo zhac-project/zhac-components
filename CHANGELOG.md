@@ -126,6 +126,7 @@ Not tested on hardware yet.
   Every length up to 4294967295 ms is now counted right.
 - **A scheduled rule is not lost when another rule's action takes seconds** (`simple_rules`): the hub now goes back over
   the seconds it missed, up to a minute, and runs what was due in them, once and in the order of the clock.
+- **All rules on one event or one time run** (`simple_rules`): only the first 16 did, the rest were skipped without a word.
 - **"Rule saved" is said only once the rule is in flash** (`simple_rules`, `rule_store`): add, edit, On/Off and delete
   answered at once and wrote 5 seconds later, so with full storage a new rule was gone after the next restart and a
   deleted one was back, and only the log knew. They now wait for the write (2 s at most) and return false with a

@@ -16,6 +16,7 @@
 // regressing code instead of hanging.
 #include "simple_rules.h"
 #include "event_bus.h"
+#include "esp_log.h"
 #include "freertos/queue.h"   // host shim instrumentation
 
 #include <cstdio>
@@ -114,6 +115,16 @@ int main() {
     event_bus_publish(off);
     CHECK(event_bus_drain(EventType::DEVICE_OFFLINE, 0) == 1, "DEVICE_OFFLINE reaches the rule engine");
     CHECK(drain_until_quiet() == 1, "  and the Offline# rule fires its action");
+
+    // ── Scenario 5: every rule on one event runs, not only the first 16 ──
+    for (int i = 0; i < 20; i++) {
+        uint16_t id = 0;
+        if (!simple_rules_add("", "ON Event#all DO log x ENDON", &id)) s_failures++;
+    }
+    stub_queue_set_receive_budget(kRunawayBudget);
+    publish_external_event("all");
+    drain_until_quiet();
+    CHECK(stub_log_count('I', "fired (Event#all)") == 20, "20 rules on one event: all 20 run");
 
     printf("%s (%d failure%s)\n", s_failures ? "FAILED" : "OK",
            s_failures, s_failures == 1 ? "" : "s");

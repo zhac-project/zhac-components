@@ -970,12 +970,11 @@ static void dispatch_event(const Event& ev) {
         ESP_LOGW(TAG, "dispatch_event: s_mutex contended >2s — event dropped");
         return;
     }
-    static constexpr uint8_t MAX_MATCHED_PER_EVENT = 16;
-    uint16_t matched_idx[MAX_MATCHED_PER_EVENT];
-    uint16_t matched_id [MAX_MATCHED_PER_EVENT];
+    uint16_t matched_idx[MAX_CACHED_RULES];
+    uint16_t matched_id [MAX_CACHED_RULES];
     uint8_t  matched_count = 0;
     char     val[ATTR_STR_MAX];   // evaluate's scratch, then the event's value
-    for (uint16_t i = 0; i < s_rule_count && matched_count < MAX_MATCHED_PER_EVENT; i++) {
+    for (uint16_t i = 0; i < s_rule_count; i++) {
         if (!s_rules[i].enabled) continue;
         switch (evaluate(s_rules[i], ev, val, sizeof(val))) {
         case Verdict::FIRE:
@@ -1022,13 +1021,12 @@ void simple_rules_cron_tick(time_t now) {
         ESP_LOGW(TAG, "task_cron: s_mutex contended >2s -- trying again");
         return;
     }
-    static constexpr uint8_t MAX_CRON_FIRES = 16;
-    uint16_t fire_idx[MAX_CRON_FIRES];
-    uint16_t fire_id [MAX_CRON_FIRES];
+    uint16_t fire_idx[MAX_CACHED_RULES];
+    uint16_t fire_id [MAX_CACHED_RULES];
     uint8_t  fire_count = 0;
     bool     due[MAX_CACHED_RULES] = {};   // once a round: a rule due every second must not pile up behind its own action
     for (time_t t = last + 1; t <= now; t++) {   // seconds outside, so the rules run in the order of the clock
-        for (uint16_t i = 0; i < s_rule_count && fire_count < MAX_CRON_FIRES; i++) {
+        for (uint16_t i = 0; i < s_rule_count; i++) {
             if (due[i] || !s_rules[i].enabled) continue;
             if (s_rules[i].trigger.type != TriggerType::TIME_CRON) continue;
             // F27: parse once and cache (invalidated on rule-list changes).

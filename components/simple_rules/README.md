@@ -118,7 +118,6 @@ until a restart, and `rule_store` tries again once a minute.
 | `MAX_CACHED_RULES` | 64 | **active-rule cap** — the in-memory `ParsedRule` array. See "Active-rule limit" below. |
 | `ZAP_MAX_RULES` | 256 | `zap_common.h` — `rule_store` NVS slot capacity (persistence, not evaluation) |
 | `MAX_EVENT_HOPS` | 8 | TTL for rule→rule `RULE_EVENT` chains, carried per-payload (`RuleEventPayload.hop`) — cuts self-feeding loops |
-| `MAX_CRON_FIRES` | 16 | cap on rules that can fire in one minute |
 | `RuleAction.arg{0,1,2}` | 32/20/20 | scratch space for device ref / payload / value |
 | `RuleAction.expr` | `ExprProg`, ≤12 RPN ops | compiled `%value%` expression (`expr_eval.h`) — set when the value arg is an expression; transient (PSRAM), never persisted |
 | `ParsedRule` | 4 actions per rule | `actions[4]` array |
