@@ -137,6 +137,29 @@ esp_err_t nvs_set_blob(nvs_handle_t h, const char* k, const void* v, size_t n) {
 esp_err_t nvs_set_str(nvs_handle_t h, const char* k, const char* v) { return nvs_set_blob(h, k, v, strlen(v) + 1); }
 esp_err_t nvs_set_u8(nvs_handle_t h, const char* k, uint8_t v) { return nvs_set_blob(h, k, &v, 1); }
 esp_err_t nvs_erase_key(nvs_handle_t h, const char* k) { return g_nvs.erase(full(h, k)) ? ESP_OK : ESP_ERR_NVS_NOT_FOUND; }
+// The entries of one namespace, as they were at nvs_entry_find().
+struct NvsIter { std::vector<std::string> keys; size_t at; };
+esp_err_t nvs_entry_find(const char* part, const char* ns, nvs_type_t, nvs_iterator_t* it) {
+    const std::string dir = std::string(part) + "/" + ns + "/";
+    auto* i = new NvsIter{{}, 0};
+    for (auto& [k, v] : g_nvs) if (k.compare(0, dir.size(), dir) == 0) i->keys.push_back(k.substr(dir.size()));
+    *it = i->keys.empty() ? nullptr : i;
+    if (!*it) delete i;
+    return *it ? ESP_OK : ESP_ERR_NVS_NOT_FOUND;
+}
+esp_err_t nvs_entry_next(nvs_iterator_t* it) {
+    auto* i = static_cast<NvsIter*>(*it);
+    if (++i->at < i->keys.size()) return ESP_OK;
+    delete i;
+    *it = nullptr;
+    return ESP_ERR_NVS_NOT_FOUND;
+}
+esp_err_t nvs_entry_info(nvs_iterator_t it, nvs_entry_info_t* out) {
+    auto* i = static_cast<NvsIter*>(it);
+    std::snprintf(out->key, sizeof(out->key), "%s", i->keys[i->at].c_str());
+    return ESP_OK;
+}
+void      nvs_release_iterator(nvs_iterator_t it) { delete static_cast<NvsIter*>(it); }
 esp_err_t nvs_commit(nvs_handle_t) { return ESP_OK; }
 void      nvs_close(nvs_handle_t) {}
 esp_err_t nvs_get_stats(const char*, nvs_stats_t* st) {
@@ -193,6 +216,7 @@ static void boot(bool discovery = true) {
     for (size_t i = 0; s_pub && i < kMaxDevices; i++) { free(s_pub[i].topics); s_pub[i] = Published{}; }
     free(s_bridge_topic);
     s_bridge_topic = nullptr;
+    std::snprintf(s_prefix, sizeof(s_prefix), "homeassistant");
     disconnect();
     g_mqtt_q.clear();
     g_stalled = false;
@@ -364,10 +388,166 @@ static void test_commands_during_the_pass() {
     expect("a key that is no topic is not tried forever", keeps(kValues + "state") && g_arrived.empty());
 }
 
+static const char* kLamp = R"([{"name":"state","type":"binary","access":7},
+    {"name":"brightness","type":"numeric","access":7,"value_min":0,"value_max":254},
+    {"name":"color_temp","type":"numeric","access":7,"value_min":150,"value_max":500}])";
+
+// What the broker still keeps for a device, under any topic.
+static int traces(uint64_t ieee) {
+    char lower[20], upper[20];
+    std::snprintf(lower, sizeof(lower), "%016llx", (unsigned long long)ieee);
+    std::snprintf(upper, sizeof(upper), "%016llX", (unsigned long long)ieee);
+    int n = 0;
+    for (auto& [t, v] : g_retained) n += t.find(lower) != std::string::npos || t.find(upper) != std::string::npos;
+    return n;
+}
+constexpr uint64_t kB = kA + 1;
+static void lamp_and_plug() {
+    reset();
+    g_pool[kA] = {"Lamp", kLamp, {{"state", "1"}, {"brightness", "200"}, {"linkquality", "80"}}};
+    g_pool[kB] = {"Plug", kPlug, {{"state", "1"}, {"power", "5"}}};
+    connect();
+    run();
+    report(kA, "color_temp", "300");   // a value the pass did not have yet
+    run();
+}
+static void remove(uint64_t ieee) {
+    g_pool.erase(ieee);
+    ha_bridge_device_removed(ieee);
+}
+
+// Home Assistant and the broker forget a device that left, whatever the broker did meanwhile.
+static void test_removed_devices() {
+    lamp_and_plug();
+    const int plug = traces(kB);
+    expect("a lamp and a plug are on the broker", traces(kA) > 5 && plug == 5);
+    remove(kA);
+    run(2);
+    expect("removed: its configs, values and availability go, the plug stays", traces(kA) == 0 && traces(kB) == plug);
+
+    lamp_and_plug();
+    disconnect();
+    run();
+    remove(kA);
+    run();
+    connect();
+    run(2);
+    expect("removed while the broker was away: cleared at the reconnect", traces(kA) == 0 && traces(kB) == plug);
+
+    lamp_and_plug();
+    disconnect();
+    run();
+    remove(kA);
+    run();
+    boot();
+    connect();
+    run(2);
+    expect("  also when the hub restarted meanwhile", traces(kA) == 0 && traces(kB) == plug);
+    disconnect();
+    run();
+    connect();
+    g_arrived.clear();
+    run(2);
+    bool again = false;
+    for (const Pub& p : g_arrived) again = again || p.topic.find("7A1B2C3") != std::string::npos;
+    expect("  once", !again);
+
+    lamp_and_plug();
+    boot();
+    remove(kA);
+    run();
+    connect();
+    run(2);
+    expect("removed after a restart, before the broker was back: cleared", traces(kA) == 0 && traces(kB) == plug);
+
+    lamp_and_plug();
+    g_stalled = true;
+    remove(kA);
+    run(2);
+    g_stalled = false;
+    run(3);
+    expect("removed while the broker took nothing: cleared later", traces(kA) == 0 && traces(kB) == plug);
+
+    lamp_and_plug();
+    const int lamp = traces(kA);
+    disconnect();
+    run();
+    const Dev d = g_pool[kA];
+    remove(kA);
+    run();
+    g_pool[kA] = d;
+    ha_bridge_device_changed(kA);
+    run();
+    connect();
+    run(3);
+    expect("removed and paired again while the broker was away: it is there", traces(kA) == lamp);
+    boot();
+    connect();
+    run(3);
+    expect("  also after a restart", traces(kA) == lamp);
+
+    reset();
+    boot(/*discovery=*/false);
+    connect();
+    g_pool[kA] = {"Lamp", kLamp, {}};
+    remove(kA);
+    run(2);
+    expect("a device that never was in Home Assistant: nothing is sent", g_arrived.empty());
+}
+
+// Discovery switched off takes everything back, also from a broker that is away at that moment.
+static void test_discovery_off() {
+    lamp_and_plug();
+    expect("the hub's own entity is on the broker",
+           keeps("homeassistant/binary_sensor/zhac_bridge_zhac_connection/config"));
+    ha_bridge_configure(false, nullptr);
+    run(3);
+    // <root>/devices/<IEEE>/state stays: with discovery off it is the device's JSON state, which the hub now writes.
+    auto only_states = [] {
+        for (auto& [t, v] : g_retained) if (t.compare(t.size() - 6, 6, "/state") != 0) return false;
+        return true;
+    };
+    expect("discovery off: configs, values and the hub's entity go", only_states());
+    disconnect();
+    run();
+    connect();
+    g_arrived.clear();
+    run(2);
+    expect("  once", g_arrived.empty());
+
+    for (const bool restart : {false, true}) {
+        lamp_and_plug();
+        disconnect();
+        run();
+        ha_bridge_configure(false, nullptr);
+        run();
+        if (restart) boot(/*discovery=*/false);
+        connect();
+        run(3);
+        expect(restart ? "  also when the hub restarted meanwhile" : "off while the broker was away: gone at the reconnect",
+               only_states());
+    }
+
+    lamp_and_plug();
+    const size_t all = g_retained.size();
+    disconnect();
+    run();
+    ha_bridge_configure(true, "ha");
+    run();
+    connect();
+    run(3);
+    bool old = false;
+    for (auto& [t, v] : g_retained) old = old || t.compare(0, 14, "homeassistant/") == 0;
+    expect("a new prefix set while the broker was away: the old configs go, the new ones come",
+           !old && g_retained.size() == all);
+}
+
 int main() {
     test_root_that_starts_the_prefix();
     test_values_past_a_full_queue();
     test_commands_during_the_pass();
+    test_removed_devices();
+    test_discovery_off();
     std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
     return g_fail ? 1 : 0;
 }

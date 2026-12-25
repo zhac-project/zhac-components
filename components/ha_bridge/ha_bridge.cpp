@@ -49,7 +49,8 @@ constexpr uint32_t    kTaskStack    = 12288;
 constexpr uint32_t    kPassiveSilenceS = 48 * 3600;
 // Per device, the configs its last pass produced (ha::list_*), so the next one -- also after a reboot -- clears what
 // it no longer produces (task C8). In NVS beside the device store (zhac_data on wired-core, 1 MB): one blob a device,
-// ~20 bytes a config, written only when the list changed. Lines past the cap are not remembered.
+// ~20 bytes a config, written only when the list changed. Lines past the cap are not remembered. Key 'p' + IEEE; 'g' +
+// IEEE once the device left the network, until the broker took the clears of all it had published.
 constexpr const char* kListNs      = zap_nvs::HA_PUB;
 constexpr size_t      kListCap     = 2048;
 constexpr size_t      kListGoneCap = 4096;   // the configs one pass clears
@@ -78,8 +79,9 @@ struct Published {
     bool     passive;         // battery: offline after 48 h of silence, not by the ping
     bool     offline;         // what the device's availability topic says
     bool     avail_ok;        // the broker took it; until then the tick sends it again (review 2026-11-19 P3 #2)
-    volatile bool     live;          // written from the state publisher's task: a value went out since the last snapshot
+    bool     gone;            // all it published is to be cleared (publish_next); then `announce`, if it is set too
     bool     announce;        // its configs and values are to go out (publish_next)
+    volatile bool     live;          // written from the state publisher's task: a value went out since the last snapshot
     volatile bool     resend;        // its values alone are to go again: one found no room, or see publish_attrs
     volatile uint32_t last_seen_s;   // written from the state publisher's task; 32-bit, atomic
 };
@@ -91,6 +93,7 @@ char                    s_prefix[kPrefixCap] = "homeassistant";
 Published*              s_pub  = nullptr;
 char*                   s_bridge_topic = nullptr;   // hub entity, retracted with the rest
 uint32_t                s_connection = 0;           // the mqtt_gw_connections() everything was published on
+bool                    s_bridge_gone = false;      // the hub entity is to be cleared (publish_next)
 bool                    s_bridge_due = false;       // the hub entity is to go out (publish_next)
 bool                    s_gave_up = false;          // publish(): a message was not taken in this round of the task's loop
 
@@ -188,20 +191,6 @@ void clear_secret_state(uint64_t ieee, const char* exposes_json = nullptr) {
     }, &ieee);
 }
 
-void retract_device(uint64_t ieee) {
-    Published* s = slot_for(ieee, false);
-    if (!s) return;
-    retract_topics(s->topics);
-    clear_secret_state(ieee);
-    // Clear the retained availability too, or HA keeps a stale value
-    // should the device ever be re-added under this address.
-    char topic[96];
-    if (ha::device_availability_topic(topic, sizeof(topic), mqtt_gw_get_root_topic(), s->ieee) >= 0)
-        publish(topic, "", 1, true);
-    free(s->topics);
-    *s = Published{};
-}
-
 // Collects a device's config topics while ha::build_device emits them, also
 // one the broker did not take (still the device's).
 // 16 KB (PSRAM, per publish): device triggers add one topic per press value
@@ -240,8 +229,8 @@ void emit_config(const char*, const char* topic, const char* payload, void* user
     }
 }
 
-// A device's list key: 'p' and its IEEE in base 36 (NVS keys are 15 characters at most; device_shadow's Q76).
-void list_key(char out[16], uint64_t ieee) {
+// A device's list key: 'p' or 'g' and its IEEE in base 36 (NVS keys are 15 characters at most; device_shadow's Q76).
+void list_key(char out[16], char kind, uint64_t ieee) {
     char tmp[16];
     int  n = 0;
     do {
@@ -250,7 +239,7 @@ void list_key(char out[16], uint64_t ieee) {
         ieee /= 36;
     } while (ieee);
     int w = 0;
-    out[w++] = 'p';
+    out[w++] = kind;
     while (n) out[w++] = tmp[--n];
     out[w] = '\0';
 }
@@ -258,13 +247,13 @@ void list_key(char out[16], uint64_t ieee) {
 // The list the device's last pass kept, into `out` (kListCap + 1 bytes): 1, or 0 when it has none (the namespace
 // or the key not found), -1 when it cannot be read -- longer than this firmware keeps (a newer one wrote it), or
 // an NVS error: then nothing may be decided from it (review C8 M6).
-int load_list(uint64_t ieee, char* out) {
+int load_list(char kind, uint64_t ieee, char* out) {
     out[0] = '\0';
     nvs_handle_t h;
     esp_err_t e = nvs_open_from_partition(zap_store_data_part(), kListNs, NVS_READONLY, &h);
     if (e == ESP_OK) {
         char key[16];
-        list_key(key, ieee);
+        list_key(key, kind, ieee);
         size_t n = kListCap;
         e = nvs_get_blob(h, key, out, &n);
         nvs_close(h);
@@ -281,18 +270,18 @@ int load_list(uint64_t ieee, char* out) {
 }
 
 // Keeps `list`'s first `n` bytes as the device's list; `n` 0 drops it. Never into the partition's last quarter:
-// that room is the device store's and the shadow cache's.
-void store_list(uint64_t ieee, const char* list, size_t n) {
+// that room is the device store's and the shadow cache's. False when the list was not kept.
+bool store_list(char kind, uint64_t ieee, const char* list, size_t n) {
     nvs_stats_t st{};
     if (n && (nvs_get_stats(zap_store_data_part(), &st) != ESP_OK || st.free_entries < st.total_entries / 4)) {
         ESP_LOGW(TAG, "0x%016llx: storage short, its discovery list is not kept", (unsigned long long)ieee);
-        return;
+        return false;
     }
     nvs_handle_t h;
     esp_err_t e = nvs_open_from_partition(zap_store_data_part(), kListNs, NVS_READWRITE, &h);
     if (e == ESP_OK) {
         char key[16];
-        list_key(key, ieee);
+        list_key(key, kind, ieee);
         e = n ? nvs_set_blob(h, key, list, n) : nvs_erase_key(h, key);
         if (e == ESP_OK) e = nvs_commit(h);
         nvs_close(h);
@@ -301,6 +290,41 @@ void store_list(uint64_t ieee, const char* list, size_t n) {
     if (e != ESP_OK && !(n == 0 && e == ESP_ERR_NVS_NOT_FOUND))
         ESP_LOGW(TAG, "0x%016llx: discovery list not %s (%s)", (unsigned long long)ieee, n ? "kept" : "dropped",
                  esp_err_to_name(e));
+    return e == ESP_OK;
+}
+
+// Clears all that a device published -- configs, values, availability -- and forgets it. The configs are the ones of
+// this run, or the kept list's after a restart. What the broker does not take leaves everything as it is, and
+// publish_next comes back to it.
+void retract_device(Published& p) {
+    char* list = static_cast<char*>(ext_alloc(kListCap + 1));
+    if (!list) {
+        s_gave_up = true;
+        return;
+    }
+    if (load_list('p', p.ieee, list) <= 0) load_list('g', p.ieee, list);
+    retract_topics(p.topics);
+    char t[160];
+    for (const char* l = list; *l; l = strchr(l, '\n') + 1) {   // every line ends in '\n'
+        if (!p.topics && ha::list_topic(t, sizeof(t), s_prefix, p.ieee, l) > 0) publish(t, "", 1, true);
+        // With discovery off <root>/devices/<IEEE>/state is the device's JSON state, not ours.
+        if (!s_enabled && strstr(l, "/state\n") == strchr(l, '/')) continue;
+        if (ha::list_value_topic(t, sizeof(t), mqtt_gw_get_root_topic(), p.ieee, l) > 0) publish(t, "", 1, true);
+    }
+    clear_secret_state(p.ieee);
+    // The availability too, or HA keeps a stale value should the device ever be re-added under this address.
+    if (ha::device_availability_topic(t, sizeof(t), mqtt_gw_get_root_topic(), p.ieee) >= 0) publish(t, "", 1, true);
+    if (!s_gave_up) {
+        for (const char kind : {'p', 'g'}) store_list(kind, p.ieee, nullptr, 0);
+        free(p.topics);
+        Published next{};
+        if (p.announce) {   // paired again meanwhile, or a new prefix
+            next.ieee     = p.ieee;
+            next.announce = true;
+        }
+        p = next;
+    }
+    free(list);
 }
 
 // Clears the configs the device's last pass published that this one (`now`, complete) no longer produces --
@@ -309,19 +333,21 @@ void store_list(uint64_t ieee, const char* list, size_t n) {
 // (the first pass after the upgrade that brought them) gets the shapes this release retired (ha::list_retired).
 // A clear mqtt_gw did not queue keeps the old list, so the next pass tries again (one it queued just before a
 // disconnect rides on esp-mqtt's QoS 1 outbox, like every publish here).
-void clear_leftovers(uint64_t ieee, const char* now) {
+void clear_leftovers(uint64_t ieee, char* now) {
     char* before = static_cast<char*>(ext_alloc(kListCap + 1 + kListGoneCap));
     if (!before) {
         ESP_LOGW(TAG, "0x%016llx: no memory to compare its discovery list, none cleared", (unsigned long long)ieee);
         return;
     }
     char* gone = before + kListCap + 1;
-    const int kept = load_list(ieee, before);
+    const int kept = load_list('p', ieee, before);
     if (kept < 0) {
         free(before);
         return;
     }
     const bool known = kept > 0;
+    // A value the shadow does not hold now (a restart lost it) is still on the broker: remembered, not cleared.
+    ha::list_keep_values(now, sizeof(Collect::list), before);
     if (!(known ? ha::list_stale(before, now, gone, kListGoneCap) : ha::list_retired(now, gone, kListGoneCap)))
         ESP_LOGW(TAG, "0x%016llx: more old discovery configs than fit, the rest stay in Home Assistant",
                  (unsigned long long)ieee);
@@ -336,12 +362,12 @@ void clear_leftovers(uint64_t ieee, const char* now) {
     if (cleared && !(known && strlen(before) == n && memcmp(before, now, n) == 0)) {
         if (cut) ESP_LOGW(TAG, "0x%016llx: discovery list past %u bytes, the rest is not kept", (unsigned long long)ieee,
                           (unsigned)kListCap);   // once per change, not every pass (review C8 N3)
-        store_list(ieee, now, n);
+        store_list('p', ieee, now, n);
     }
     free(before);
 }
 
-bool publish_attrs(uint64_t ieee, const char* attrs_json);
+bool publish_attrs(uint64_t ieee, const char* attrs_json, Collect* col = nullptr);
 
 uint32_t now_s() { return static_cast<uint32_t>(esp_timer_get_time() / 1000000); }
 
@@ -406,23 +432,31 @@ void publish_device(const HaDeviceSnapshot& d, void*) {
                                  (unsigned long long)d.ieee);
     // Only a pass that saw all of the device says what it no longer has: with no exposes ("[]", the adapter had none
     // yet) only the hub's timers would be left, and a partial snapshot lacks what the platform could not add.
-    if (n > 0 && !col->list_full && !d.partial && !skipped && strcmp(d.exposes, "[]") != 0)
-        clear_leftovers(d.ieee, col->list);
+    const bool whole = n > 0 && !col->list_full && !d.partial && !skipped && strcmp(d.exposes, "[]") != 0;
     if (Published* s = slot_for(d.ieee, true)) {
         free(s->topics);
         s->topics  = col->len ? dup_str(col->buf) : nullptr;
         sync_availability(*s, passive, d.offline);
     }
-    free(col);
     if (ha::names_secret(d.exposes)) clear_secret_state(d.ieee, d.exposes);
-    publish_attrs(d.ieee, d.attrs);   // HA shows the current values right away
+    ha::list_add_values(col->list, sizeof(col->list), d.exposes);
+    publish_attrs(d.ieee, d.attrs, col);   // HA shows the current values right away
+    if (whole && !s_gave_up) clear_leftovers(d.ieee, col->list);
+    free(col);
     if (Published* s = s_gave_up ? slot_for(d.ieee, false) : nullptr) s->announce = true;   // all of it again
 }
 
-// A device left the network: its configs go (from the RAM list, as ever) and so does its kept list.
+// A device left the network: publish_next clears what it published, or mark_gone_lists() has it done after a restart.
 void remove_device(uint64_t ieee) {
-    retract_device(ieee);
-    store_list(ieee, nullptr, 0);
+    char* list = static_cast<char*>(ext_alloc(kListCap + 1));
+    const int kept = list ? load_list('p', ieee, list) : -1;
+    if (kept > 0 && store_list('g', ieee, list, strlen(list))) store_list('p', ieee, nullptr, 0);
+    free(list);
+    Published* s = slot_for(ieee, kept != 0);   // none and no list: it never published anything
+    if (!s) return;
+    s->gone     = true;
+    s->announce = false;
+    s->resend   = false;
 }
 
 // About once a second on the bridge task. Battery devices silent for too long go
@@ -435,7 +469,7 @@ void tick_availability() {
     const uint32_t now = now_s();
     for (size_t i = 0; i < kMaxDevices; i++) {
         Published& p = s_pub[i];
-        if (!p.ieee || p.announce) continue;   // its announcement says it
+        if (!p.ieee || p.gone || p.announce) continue;   // publish_next says it
         bool off = p.offline;
         if (p.passive) {
             off = (now - p.last_seen_s) > kPassiveSilenceS;
@@ -454,17 +488,26 @@ void tick_availability() {
     }
 }
 
-void publish_bridge() {
+void build_bridge(ha::EmitFn emit) {
     char bid[kPrefixCap];
     bridge_id(bid, sizeof(bid));
     const ha::Context ctx{s_prefix, mqtt_gw_get_root_topic(), bid};
     const esp_app_desc_t* app = esp_app_get_description();
-    ha::build_bridge(ctx, app ? app->version : "", s_plat ? s_plat->hub_model : "",
-        [](const char*, const char* topic, const char* payload, void*) {
-            if (!publish(topic, payload, 1, true)) return;
-            free(s_bridge_topic);
-            s_bridge_topic = dup_str(topic);
-        }, nullptr);
+    ha::build_bridge(ctx, app ? app->version : "", s_plat ? s_plat->hub_model : "", emit, nullptr);
+}
+
+// The hub entity's topic, kept: it is cleared there when the prefix or the root has changed since.
+void set_bridge_topic(const char* topic) {
+    free(s_bridge_topic);
+    s_bridge_topic = dup_str(topic);
+}
+void name_bridge() {
+    build_bridge([](const char*, const char* topic, const char*, void*) { set_bridge_topic(topic); });
+}
+void publish_bridge() {
+    build_bridge([](const char*, const char* topic, const char* payload, void*) {
+        if (publish(topic, payload, 1, true)) set_bridge_topic(topic);
+    });
 }
 
 // Marks the hub's own entity and every device: publish_next sends them, one by one.
@@ -478,11 +521,20 @@ void republish_all() {
     }, nullptr);
 }
 
-// The hub's entity, then the next marked device: its configs and values, or its values alone, fresh from the pool and
-// the shadow. One a call, so that the task takes the commands between two devices. True when it may go on at once.
+// The hub's entity, then the next marked device: what it published cleared, its configs and values, or its values
+// alone, fresh from the pool and the shadow. One a call, so that the task takes the commands between two devices.
+// True when it may go on at once.
 bool publish_next() {
-    if (!s_enabled || !s_pub || !s_plat || !mqtt_gw_is_connected() || s_gave_up) return false;
-    if (s_bridge_due) {
+    if (!s_pub || !s_plat || !mqtt_gw_is_connected() || s_gave_up) return false;
+    if (s_bridge_gone) {
+        if (publish(s_bridge_topic, "", 1, true)) {
+            free(s_bridge_topic);
+            s_bridge_topic = nullptr;
+            s_bridge_gone  = false;
+        }
+        return !s_gave_up;
+    }
+    if (s_bridge_due && s_enabled) {
         publish_bridge();
         s_bridge_due = s_gave_up;
         return !s_gave_up;
@@ -491,7 +543,11 @@ bool publish_next() {
     for (size_t k = 0; k < kMaxDevices; k++) {
         at = (at + 1) % kMaxDevices;
         Published& p = s_pub[at];
-        if (!p.ieee || !(p.announce || p.resend)) continue;
+        if (!p.ieee || !(p.gone || (s_enabled && (p.announce || p.resend)))) continue;
+        if (p.gone) {
+            retract_device(p);
+            return !s_gave_up;
+        }
         const HaDeviceCb cb = p.announce ? publish_device
                                          : [](const HaDeviceSnapshot& d, void*) { publish_attrs(d.ieee, d.attrs); };
         p.announce = false;
@@ -503,13 +559,33 @@ bool publish_next() {
     return false;
 }
 
-void retract_all() {
-    retract_topics(s_bridge_topic);
-    free(s_bridge_topic);
-    s_bridge_topic = nullptr;
-    for (size_t i = 0; s_pub && i < kMaxDevices; i++) {
-        if (s_pub[i].ieee) retract_device(s_pub[i].ieee);
+// Marks the devices whose clears the broker did not take before a restart: the ones that left the network and, with
+// discovery off, every one with a list (then the hub's entity is there too).
+void mark_gone_lists() {
+    nvs_iterator_t it = nullptr;
+    esp_err_t      e  = nvs_entry_find(zap_store_data_part(), kListNs, NVS_TYPE_BLOB, &it);
+    for (; e == ESP_OK; e = nvs_entry_next(&it)) {
+        nvs_entry_info_t i;
+        if (nvs_entry_info(it, &i) != ESP_OK || (s_enabled && i.key[0] != 'g')) continue;
+        if (Published* s = slot_for(strtoull(i.key + 1, nullptr, 36), true)) s->gone = true;
+        if (!s_enabled && !s_bridge_topic) name_bridge();
     }
+    nvs_release_iterator(it);
+    if (!s_enabled && s_bridge_topic) s_bridge_gone = true;
+}
+
+// Discovery was switched off, or the prefix changed: publish_next clears everything published so far.
+void retract_all() {
+    for (size_t i = 0; s_pub && i < kMaxDevices; i++) {
+        Published& p = s_pub[i];
+        if (!p.ieee) continue;
+        p.gone     = true;
+        p.announce = false;
+        p.resend   = false;
+    }
+    mark_gone_lists();
+    s_bridge_gone = s_bridge_topic != nullptr;
+    s_bridge_due  = false;
 }
 
 void handle_command(const Msg& m) {
@@ -549,6 +625,7 @@ void task(void*) {
         const uint32_t connection = mqtt_gw_connections();
         if (connection != s_connection && mqtt_gw_is_connected()) {
             s_connection = connection;
+            mark_gone_lists();
             republish_all();
         }
         more = publish_next();
@@ -601,8 +678,9 @@ bool publish_value(uint64_t ieee, const char* key, const char* value_json, bool 
     return sent;
 }
 
-// False when the broker did not take them all: the device is marked, and tick_values() sends them again.
-bool publish_attrs(uint64_t ieee, const char* attrs_json) {
+// False when the broker did not take them all: the device is marked, and publish_next sends them again.
+// `col`: gets the keys it published, for the device's list.
+bool publish_attrs(uint64_t ieee, const char* attrs_json, Collect* col) {
     if (!attrs_json || !attrs_json[0]) return true;
     static PsramJson psram;
     JsonDocument doc(&psram);
@@ -626,6 +704,7 @@ bool publish_attrs(uint64_t ieee, const char* attrs_json) {
         char* val = cap <= sizeof(small) ? small : static_cast<char*>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM));
         const size_t n = val ? serializeJson(kv.value(), val, cap <= sizeof(small) ? sizeof(small) : cap) : 0;
         if (n > 0 && n < cap) sent = publish_value(ieee, key, val, true);
+        if (col) ha::list_add_value(col->list, sizeof(col->list), key);
         if (val != small) heap_caps_free(val);
         if (!sent) break;   // the rest would wait 2 s each
     }

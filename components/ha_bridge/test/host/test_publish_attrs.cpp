@@ -59,6 +59,8 @@ struct Published { volatile bool live, resend; };
 static Published  g_slot{};
 static Published* slot_for(uint64_t, bool) { return &g_slot; }
 
+struct Collect { char list[256]; };   // the keys for the device's list
+
 #include "publish_attrs.inc"
 
 static int g_fail = 0;
@@ -79,11 +81,13 @@ static std::string big_device() {
     return j + ",\"_internal\":1}";
 }
 
+static Collect g_col;
 static void run(const std::string& attrs, int fail_after) {
+    g_col.list[0] = '\0';
     g_pub.clear();
     g_psram_calls = g_other_calls = 0;
     g_fail_after  = fail_after;
-    publish_attrs(0x00158D0007A1B2C3ULL, attrs.c_str());
+    publish_attrs(0x00158D0007A1B2C3ULL, attrs.c_str(), &g_col);
     g_fail_after = -1;
 }
 
@@ -126,6 +130,7 @@ int main() {
         "\"temperature\":21.5}", -1);
     expect("a republish sends no momentary key (action, action_1, click, event, scene)",
            g_pub.size() == 1 && g_pub[0].first == "temperature");
+    expect("  and the device's list gets the keys that went out", std::string(g_col.list) == "/temperature\n");
 
     // No room for a value: the rest is not tried (each try waits 2 s), and the device is marked to go again.
     expect("values that all went leave no mark", !g_slot.resend);

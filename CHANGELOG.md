@@ -166,6 +166,9 @@ Not tested on hardware yet.
   start, a light switched in Home Assistant waited for the whole pass, and a large scene lost commands. The bridge now
   takes the waiting commands after each device, and a broker that takes nothing holds a command up for about 2 s at
   most. A device whose announcement did not fit goes again instead of staying incomplete. `mqtt_gw_topic_ok()` is public.
+- **Home Assistant forgets a removed device also when the broker was away at that moment**, or the hub restarted in
+  between; the same when discovery is switched off. The hub remembers what it still has to clear and does it at the next
+  connection. The device's own values (`<root>/devices/<IEEE>/<key>`) are cleared as well, not only its entities.
 
 ## [v2026121002] - 2026-12-10
 
