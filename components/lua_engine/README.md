@@ -97,7 +97,9 @@ paths into Lua go through `s_resume_q` —
   `esp_timer_get_time()` against the deadline and raises
   `"lua_engine: resume exceeded 50000 us budget"`. A misbehaving
   handler (e.g. `while true do end`) can no longer starve other
-  coroutines for more than ~50 ms.
+  coroutines for more than ~50 ms. The time a `zhac.set_attr` takes is
+  not counted, up to 30 s per resume: it may wait for a free radio
+  buffer, and TaskLua is off the task watchdog meanwhile.
 - **`zhac.sleep(ms)`** is a `lua_yield` + `esp_timer_start_once`;
   the timer queues `MSG_RESUME`. The VM only ever
   sees plain yield/resume — caller never blocks outside Lua.

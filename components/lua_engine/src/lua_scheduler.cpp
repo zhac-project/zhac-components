@@ -213,8 +213,12 @@ static constexpr int64_t LUA_RESUME_DEADLINE_US = 50 * 1000;
 // known residual (a true abort needs a Lua patch or a supervised kill-task).
 static constexpr int64_t LUA_RESUME_HARD_US     = 250 * 1000;
 static constexpr int     LUA_RESUME_HOOK_COUNT  = 1000;
+// What one resume may wait for the radio on top (lua_scheduler_radio_waited): seven commands at the send path's
+// longest wait, 4 s each. The watchdog is off during such a wait, so a loop of commands needs this end.
+static constexpr int64_t LUA_RESUME_WAIT_MAX_US = 30 * 1000 * 1000;
 static int64_t           s_resume_deadline_us   = 0;
 static int64_t           s_resume_hard_us       = 0;
+static int64_t           s_resume_wait_left_us  = 0;
 static bool              s_resume_killed        = false;
 // LU-02: set the moment a resume first passes its CPU deadline (the hook starts
 // raising the budget error). pcall/xpcall (lua_sandbox.c) read it and refuse to
@@ -251,11 +255,19 @@ static void arm_resume_deadline(lua_State* co) {
     const int64_t now    = esp_timer_get_time();
     s_resume_deadline_us = now + LUA_RESUME_DEADLINE_US;
     s_resume_hard_us     = now + LUA_RESUME_HARD_US;
+    s_resume_wait_left_us = LUA_RESUME_WAIT_MAX_US;
     s_resume_killed      = false;
     s_resume_over_budget = false;   // LU-02
     s_sleep_armed        = false;   // LU-01
     lua_sethook(co, lua_resume_count_hook,
                 LUA_MASKCOUNT, LUA_RESUME_HOOK_COUNT);
+}
+
+extern "C" void lua_scheduler_radio_waited(int64_t us) {
+    if (us > s_resume_wait_left_us) us = s_resume_wait_left_us;
+    s_resume_wait_left_us -= us;
+    s_resume_deadline_us  += us;
+    s_resume_hard_us      += us;
 }
 
 // ── Timer pool ────────────────────────────────────────────────────────
