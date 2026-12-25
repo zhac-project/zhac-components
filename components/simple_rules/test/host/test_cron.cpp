@@ -22,12 +22,15 @@ static time_t      s_clock = 0;
 static int64_t     s_mono = 0;    // the clock nobody sets
 static std::string s_ran;         // the scripts run, in order
 static int         s_a_takes = 4;
+static uint16_t    s_a_deletes = 0;
 static void pass(int s) { s_clock += s; s_mono += s; }
 static void tick(time_t now) { s_clock = now; simple_rules_cron_tick(now, s_mono); }
 static void on_script(const char* name, const SimpleRulesScriptEvent&) {
     s_ran += name;
     if (strcmp(name, "A") != 0) return;
     pass(s_a_takes);              // a command that waits for the radio
+    if (s_a_deletes) simple_rules_delete(s_a_deletes);
+    s_a_deletes = 0;
 }
 
 // The task's loop: a round, then a second of sleep.
@@ -105,6 +108,16 @@ int main() {
     run_until(kDay + 7 * 86400 + kSeven + 900);
     CHECK(s_ran == "A", "over ten minutes: what was due before them is left out");
     s_a_takes = 4;
+
+    // A rule deleted while a round runs: the last rule moves into its place, and still runs.
+    s_ran.clear();
+    const uint16_t x = add("ON Time#Cron=0 0 8 * * * DO script.run X ENDON");
+    const uint16_t z = add("ON Time#Cron=0 0 7 * * * DO script.run Z ENDON");
+    s_a_deletes = x;
+    s_clock = kDay + 8 * 86400 + kSeven - 5;
+    run_until(kDay + 8 * 86400 + kSeven + 30);
+    CHECK(s_ran == "AZBC", "a rule deleted by another one's action: the rest of the round runs");
+    simple_rules_delete(z);
 
     // A rule that is due every second runs once in a late round, or its own slow action would make the next
     // round later still.

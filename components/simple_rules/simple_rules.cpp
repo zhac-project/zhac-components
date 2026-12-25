@@ -919,19 +919,24 @@ static bool over_run_cap(ParsedRule& r) {
     return true;
 }
 
-// Runs rule `id` (at `idx` when matched) from a copy taken under the lock, as
+// Caller holds s_mutex. nullptr when the rule is gone.
+static ParsedRule* find_rule(uint16_t id) {
+    for (uint16_t i = 0; i < s_rule_count; i++)
+        if (s_rules[i].rule_id == id) return &s_rules[i];
+    return nullptr;
+}
+
+// Runs rule `id` from a copy taken under the lock, as
 // the actions can block on MQTT / the radio / Lua, then books the run on the
 // live rule. `snap` is the caller's scratch (the event and cron tasks have the
 // stack for it). False when the rule is gone, or disabled and not `manual`, or
 // held by the run cap.
-static bool fire_rule(ParsedRule& snap, uint16_t idx, uint16_t id,
-                      const char* val, const Event* ev, bool manual) {
+static bool fire_rule(ParsedRule& snap, uint16_t id, const char* val, const Event* ev, bool manual) {
     if (xSemaphoreTakeRecursive(s_mutex, pdMS_TO_TICKS(500)) != pdTRUE) return false;
-    // Re-validate the slot in case it was edited or deleted since the match.
-    bool live = idx < s_rule_count && s_rules[idx].rule_id == id &&
-                (manual || s_rules[idx].enabled);
-    if (live && !manual && over_run_cap(s_rules[idx])) live = false;
-    if (live) snap = s_rules[idx];
+    // By id, not by the slot it matched in: a delete since then moved the last rule into the freed slot.
+    ParsedRule* r = find_rule(id);
+    const bool live = r && (manual || (r->enabled && !over_run_cap(*r)));
+    if (live) snap = *r;
     xSemaphoreGiveRecursive(s_mutex);
     if (!live) return false;
 
@@ -939,8 +944,8 @@ static bool fire_rule(ParsedRule& snap, uint16_t idx, uint16_t id,
     const uint8_t failed = execute_rule(snap, val, ev);
 
     if (xSemaphoreTakeRecursive(s_mutex, pdMS_TO_TICKS(500)) == pdTRUE) {
-        if (idx < s_rule_count && s_rules[idx].rule_id == id) {
-            RuleStat& st = s_rules[idx].stat;
+        if (ParsedRule* r = find_rule(id)) {
+            RuleStat& st = r->stat;
             st.runs++;
             st.fired_mono  = mono_s();
             st.skip        = failed ? RuleSkip::ACTION_ERROR : RuleSkip::NONE;
@@ -959,7 +964,7 @@ static void dispatch_event(const Event& ev) {
     // constant for why a dispatch-depth counter could never trip.
 
     // LUA-F8 + CC-F5: do not hold s_mutex across action dispatch.
-    // Snapshot the matching rule indices under a bounded-timeout lock
+    // Snapshot the matching rule ids under a bounded-timeout lock
     // (the event's value, the same for each of them, is made once after
     // it, at full width: event_value), then drop the lock before
     // running the actions (which can block on MQTT/SPI/Lua). fire_rule
@@ -970,17 +975,14 @@ static void dispatch_event(const Event& ev) {
         ESP_LOGW(TAG, "dispatch_event: s_mutex contended >2s — event dropped");
         return;
     }
-    uint16_t matched_idx[MAX_CACHED_RULES];
-    uint16_t matched_id [MAX_CACHED_RULES];
+    uint16_t matched_id[MAX_CACHED_RULES];
     uint8_t  matched_count = 0;
     char     val[ATTR_STR_MAX];   // evaluate's scratch, then the event's value
     for (uint16_t i = 0; i < s_rule_count; i++) {
         if (!s_rules[i].enabled) continue;
         switch (evaluate(s_rules[i], ev, val, sizeof(val))) {
         case Verdict::FIRE:
-            matched_idx[matched_count] = i;
-            matched_id [matched_count] = s_rules[i].rule_id;
-            matched_count++;
+            matched_id[matched_count++] = s_rules[i].rule_id;
             break;
         case Verdict::UNCHANGED:       s_rules[i].stat.skip = RuleSkip::UNCHANGED;       break;
         case Verdict::CONDITION_FALSE: s_rules[i].stat.skip = RuleSkip::CONDITION_FALSE; break;
@@ -992,7 +994,7 @@ static void dispatch_event(const Event& ev) {
     event_value(ev, val, sizeof(val));
     ParsedRule snap;
     for (uint8_t i = 0; i < matched_count; i++)
-        fire_rule(snap, matched_idx[i], matched_id[i], val, &ev, false);
+        fire_rule(snap, matched_id[i], val, &ev, false);
 }
 
 // ── Cron task ─────────────────────────────────────────────────────────────
@@ -1016,8 +1018,7 @@ void simple_rules_cron_tick(time_t now, int64_t mono) {
         ESP_LOGW(TAG, "task_cron: s_mutex contended >2s -- trying again");
         return;
     }
-    uint16_t fire_idx[MAX_CACHED_RULES];
-    uint16_t fire_id [MAX_CACHED_RULES];
+    uint16_t fire_id[MAX_CACHED_RULES];
     uint8_t  fire_count = 0;
     bool     due[MAX_CACHED_RULES] = {};   // once a round: a rule due every second must not pile up behind its own action
     for (time_t t = clock.last + 1; t <= now; t++) {   // seconds outside, so the rules run in the order of the clock
@@ -1032,9 +1033,7 @@ void simple_rules_cron_tick(time_t now, int64_t mono) {
             if (s_cron_state[i] != CRON_GOOD) continue;
             if (cron_matches(s_cron_cache[i], t)) {
                 due[i] = true;
-                fire_idx[fire_count] = i;
-                fire_id [fire_count] = s_rules[i].rule_id;
-                fire_count++;
+                fire_id[fire_count++] = s_rules[i].rule_id;
             }
         }
     }
@@ -1043,7 +1042,7 @@ void simple_rules_cron_tick(time_t now, int64_t mono) {
 
     ParsedRule snap;
     for (uint8_t i = 0; i < fire_count; i++)
-        fire_rule(snap, fire_idx[i], fire_id[i], "", nullptr, false);
+        fire_rule(snap, fire_id[i], "", nullptr, false);
 }
 
 static void task_cron(void*) {
@@ -1429,19 +1428,17 @@ bool simple_rules_run_now(uint16_t rule_id) {
     Event ev{};
     char val[ATTR_STR_MAX] = "";
     bool have_ev = false;
-    int idx = -1;
     xSemaphoreTakeRecursive(s_mutex, portMAX_DELAY);
-    for (uint16_t i = 0; i < s_rule_count && idx < 0; i++)
-        if (s_rules[i].rule_id == rule_id) idx = i;
-    if (idx >= 0) {
-        const RuleTrigger& t = s_rules[idx].trigger;
+    const ParsedRule* r = find_rule(rule_id);
+    const bool found = r != nullptr;
+    if (r) {
+        const RuleTrigger& t = r->trigger;
         have_ev = t.type == TriggerType::DEVICE_ATTR && t.ieee != 0 && t.attr_key[0] != '\0' &&
                   shadow_event(t.ieee, t.attr_key, &ev);
-        if (have_ev) (void)simple_rules_match(s_rules[idx], ev, val, sizeof(val));   // fills val
+        if (have_ev) (void)simple_rules_match(*r, ev, val, sizeof(val));   // fills val
     }
     xSemaphoreGiveRecursive(s_mutex);
-    const bool ok = idx >= 0 &&
-                    fire_rule(*snap, static_cast<uint16_t>(idx), rule_id, val, have_ev ? &ev : nullptr, true);
+    const bool ok = found && fire_rule(*snap, rule_id, val, have_ev ? &ev : nullptr, true);
     free(snap);
     return ok;
 }

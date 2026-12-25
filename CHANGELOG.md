@@ -133,6 +133,8 @@ Not tested on hardware yet.
 - **A scheduled rule is not lost when another rule's action takes seconds** (`simple_rules`): the hub now goes back over
   the time it missed, up to ten minutes, and runs what was due in it, once and in the order of the clock.
 - **All rules on one event or one time run** (`simple_rules`): only the first 16 did, the rest were skipped without a word.
+- **Deleting a rule no longer makes another one miss its turn** (`simple_rules`): the last rule in the list, when it was
+  due at that very moment.
 - **A script that sends commands while the radio is busy no longer restarts the hub** (`lua_engine`): `zhac.set_attr`
   may wait seconds for a free radio buffer (a sleeping thermostat being paired), and three such commands in one handler
   ran into the watchdog. The wait no longer counts as the script's 50 ms either, up to 30 s, so the rest of a scene is

@@ -180,7 +180,7 @@ rule_type(1) + name(24) + src[500] + crc32(4)`. See
   re-enter `dispatch_event` cleanly.
 - **Snapshot-then-exec pattern (LUA-F8 / SR-F8 / CC-F5).**
   Both `dispatch_event` and `task_cron` collect the firing rule
-  *indices* under a timeout-bounded `xSemaphoreTakeRecursive`, drop
+  *ids* under a timeout-bounded `xSemaphoreTakeRecursive`, drop
   the lock, then take a per-rule short snapshot under the lock and
   release it before calling `execute_rule`. Action dispatch
   (zigbee_mgr_zcl_set, mqtt_publish, event_bus_publish, script hook)
