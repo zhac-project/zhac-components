@@ -116,3 +116,19 @@ target_include_directories(ha_leftovers_host_test PRIVATE
 )
 target_compile_options(ha_leftovers_host_test PRIVATE -Wall -Wextra -Werror)
 add_test(NAME ha_leftovers COMMAND ha_leftovers_host_test)
+
+# The whole bridge, task included: ha_bridge.cpp itself over a fake MQTT client, broker, NVS and queue.
+add_executable(ha_bridge_task_host_test test_bridge_task.cpp ${COMPONENTS_DIR}/ha_bridge/ha_discovery.cpp)
+set_source_files_properties(test_bridge_task.cpp PROPERTIES OBJECT_DEPENDS ${HA_BRIDGE_CPP})
+target_include_directories(ha_bridge_task_host_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/stubs
+    ${COMPONENTS_DIR}/zap_store/test/host/stubs
+    ${COMPONENTS_DIR}/zap_store/include
+    ${COMPONENTS_DIR}/ha_bridge/include
+    ${COMPONENTS_DIR}/mqtt_gw/include
+    ${COMPONENTS_DIR}/arduinojson/src
+    ${COMPONENTS_DIR}/zap_common/include
+)
+target_compile_options(ha_bridge_task_host_test PRIVATE -Wall -Wextra -Werror -fsanitize=address,undefined)
+target_link_options(ha_bridge_task_host_test PRIVATE -fsanitize=address,undefined)
+add_test(NAME ha_bridge_task COMMAND ha_bridge_task_host_test)

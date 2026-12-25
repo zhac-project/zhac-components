@@ -118,7 +118,8 @@ void bridge_id(char* out, size_t cap) { ha::bridge_id(out, cap, mqtt_gw_get_root
 bool publish(const char* topic, const char* payload, int qos, bool retain) {
     char abs[168];
     const char* t = topic;
-    if (strncmp(topic, mqtt_gw_get_root_topic(), strlen(mqtt_gw_get_root_topic())) != 0) {
+    const size_t root = strlen(mqtt_gw_get_root_topic());
+    if (strncmp(topic, mqtt_gw_get_root_topic(), root) != 0 || topic[root] != '/') {   // "home" is no root of "homeassistant/"
         snprintf(abs, sizeof(abs), "/%s", topic);
         t = abs;
     }

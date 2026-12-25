@@ -156,6 +156,8 @@ Not tested on hardware yet.
 - **Tuya parity (Task 40 review): the device labels follow the definition that decodes the device** (`zhc_adapter`). `zhac_adapter_resolve_labels` takes an optional trailing `ieee` and looks the definition up with the device's kept Basic applicationVersion, as the dispatch, configure and exposes do. A definition whose fingerprint names a version (the TLSR82xx 2 button remote, ZXB3-125, HOBEIAN ZG-101Z/D) now gives its own vendor and model to a caller that passes the device; without `ieee` (the callers of zhac-wired-core until they pass it) the lookup has no version, as before.
 
 - **Tuya parity (Task 67): a rule's `on`/`off`/`true`/`false` stays a word for an enum or a text key** (`simple_rules`, `zhc_adapter`). `zigbee.set` turned the four words into `1`/`0` for every key, so `zigbee.set t system_mode off` reached the converter as enum index 0 (`auto` or `manual` on several thermostats, the heating stays on; one TRV is inverted) and `power_on_behavior on` as 1 (`off` on HY08WE). New `zhac_adapter_key_expose_type` (the type of the device's expose for a key: definition, Tuya datapoint map, supplement; `ZHAC_EXPOSE_*`); the words go out as the lower-case text for an Enum or String expose, and stay `1`/`0` for a Binary one, a Numeric one and a key without an expose. Host tests `simple_rules_action_shadow`, `adapter_glue`.
+- **Home Assistant finds the devices also when the MQTT root topic is the start of the discovery prefix** (root `home`,
+  prefix `homeassistant`): they were announced under `home/homeassistant/…`, where nothing looks.
 
 ## [v2026121002] - 2026-12-10
 

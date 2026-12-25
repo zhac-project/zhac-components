@@ -1,0 +1,226 @@
+// SPDX-FileCopyrightText: 2025-2026 Evgenij Cjura and project contributors
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// The bridge as a whole: the real ha_bridge.cpp and ha_discovery.cpp with their task, a FreeRTOS queue, an NVS and an
+// MQTT client that behave as the hub's do. mqtt_gw's queue holds 16 messages and refuses the next one; the broker
+// empties it while a task sleeps, unless it stalls. run() lets the bridge's task work until it has slept n seconds.
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "esp_err.h"
+#include "nvs.h"
+struct nvs_stats_t { size_t used_entries, free_entries, available_entries, total_entries, namespace_count; };
+esp_err_t nvs_get_stats(const char* part, nvs_stats_t* st);
+#define tskIDLE_PRIORITY 0
+static void* heap_caps_realloc(void* p, size_t n, unsigned) { return realloc(p, n); }
+
+#include "../../ha_bridge.cpp"
+
+static int g_fail = 0;
+static void expect(const char* what, bool ok) {
+    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+    if (!ok) g_fail++;
+}
+
+// --- time and the task
+struct Slept {};                      // the task slept as long as run() allows
+static int64_t g_now_us = 1000000;
+static int     g_sleeps = 0;
+int64_t esp_timer_get_time(void) { return g_now_us; }
+BaseType_t xTaskCreate(void (*)(void*), const char*, uint32_t, void*, UBaseType_t, TaskHandle_t*) { return pdPASS; }
+
+// --- the MQTT client and the broker
+struct Pub { std::string topic, payload; bool retain; };
+static std::string g_root = "zhac";
+static bool     g_connected = false, g_stalled = false;
+static uint32_t g_connections = 0;
+static std::deque<Pub> g_mqtt_q;
+static std::vector<Pub> g_arrived;                     // everything the broker got, in order
+static std::map<std::string, std::string> g_retained;  // what it keeps
+static std::function<void()> g_while_waiting;          // another task's work while the bridge sleeps for room
+
+const char* mqtt_gw_get_root_topic(void) { return g_root.c_str(); }
+bool        mqtt_gw_is_connected() { return g_connected; }
+uint32_t    mqtt_gw_connections() { return g_connections; }
+bool mqtt_gw_publish(const char* topic, const char* payload, size_t n, int, bool retain) {
+    if (g_mqtt_q.size() >= 16) return false;
+    std::string t = topic;                             // the topic rule of mqtt_gw_publish
+    if (t[0] == '/') t.erase(0, 1);
+    else if (t.compare(0, g_root.size() + 1, g_root + "/") != 0) t = g_root + "/" + t;
+    g_mqtt_q.push_back({t, std::string(payload, n), retain});
+    return true;
+}
+static void broker_takes() {
+    if (g_stalled || !g_connected) return;
+    for (Pub& p : g_mqtt_q) {
+        if (p.retain && p.payload.empty()) g_retained.erase(p.topic);
+        else if (p.retain) g_retained[p.topic] = p.payload;
+        g_arrived.push_back(std::move(p));
+    }
+    g_mqtt_q.clear();
+}
+static void connect() { g_connected = true; g_connections++; }
+static void disconnect() { g_connected = false; }
+
+void vTaskDelay(TickType_t ms) {
+    g_now_us += ms * 1000LL;
+    broker_takes();
+    if (g_while_waiting) g_while_waiting();
+}
+
+// --- the bridge's queue
+struct Queue { size_t depth, item; std::deque<std::vector<uint8_t>> q; };
+QueueHandle_t xQueueCreate(UBaseType_t len, UBaseType_t item) { return new Queue{len, item, {}}; }
+void          vQueueDelete(QueueHandle_t q) { delete static_cast<Queue*>(q); }
+BaseType_t xQueueSend(QueueHandle_t h, const void* item, TickType_t) {
+    auto* q = static_cast<Queue*>(h);
+    if (q->q.size() >= q->depth) return pdFALSE;
+    const auto* b = static_cast<const uint8_t*>(item);
+    q->q.emplace_back(b, b + q->item);
+    return pdTRUE;
+}
+BaseType_t xQueueReceive(QueueHandle_t h, void* item, TickType_t ticks) {
+    auto* q = static_cast<Queue*>(h);
+    if (!q->q.empty()) {
+        memcpy(item, q->q.front().data(), q->item);
+        q->q.pop_front();
+        return pdTRUE;
+    }
+    if (ticks == 0) return pdFALSE;
+    broker_takes();
+    if (g_sleeps-- == 0) throw Slept{};
+    g_now_us += ticks * 1000LL;
+    return pdFALSE;
+}
+static void run(int seconds = 1) {
+    g_sleeps = seconds;
+    try { task(nullptr); } catch (Slept&) {}
+}
+
+// --- NVS
+static std::map<std::string, std::string> g_nvs;   // "<part>/<ns>/<key>"
+static std::vector<std::string> g_nvs_open;
+static bool g_nvs_full = false;                    // no room for a discovery list
+const char* zap_store_data_part() { return "zhac_data"; }
+esp_err_t nvs_open_from_partition(const char* part, const char* ns, nvs_open_mode_t, nvs_handle_t* h) {
+    g_nvs_open.push_back(std::string(part) + "/" + ns + "/");
+    *h = static_cast<nvs_handle_t>(g_nvs_open.size());
+    return ESP_OK;
+}
+esp_err_t nvs_open(const char* ns, nvs_open_mode_t m, nvs_handle_t* h) { return nvs_open_from_partition("nvs", ns, m, h); }
+static std::string full(nvs_handle_t h, const char* key) { return g_nvs_open[h - 1] + key; }
+static esp_err_t get(nvs_handle_t h, const char* key, void* out, size_t* n) {
+    auto it = g_nvs.find(full(h, key));
+    if (it == g_nvs.end()) return ESP_ERR_NVS_NOT_FOUND;
+    if (it->second.size() > *n) return ESP_ERR_NVS_INVALID_LENGTH;
+    memcpy(out, it->second.data(), it->second.size());
+    *n = it->second.size();
+    return ESP_OK;
+}
+esp_err_t nvs_get_blob(nvs_handle_t h, const char* k, void* out, size_t* n) { return get(h, k, out, n); }
+esp_err_t nvs_get_str(nvs_handle_t h, const char* k, char* out, size_t* n) { return get(h, k, out, n); }
+esp_err_t nvs_get_u8(nvs_handle_t h, const char* k, uint8_t* v) { size_t n = 1; return get(h, k, v, &n); }
+esp_err_t nvs_set_blob(nvs_handle_t h, const char* k, const void* v, size_t n) {
+    g_nvs[full(h, k)] = std::string(static_cast<const char*>(v), n);
+    return ESP_OK;
+}
+esp_err_t nvs_set_str(nvs_handle_t h, const char* k, const char* v) { return nvs_set_blob(h, k, v, strlen(v) + 1); }
+esp_err_t nvs_set_u8(nvs_handle_t h, const char* k, uint8_t v) { return nvs_set_blob(h, k, &v, 1); }
+esp_err_t nvs_erase_key(nvs_handle_t h, const char* k) { return g_nvs.erase(full(h, k)) ? ESP_OK : ESP_ERR_NVS_NOT_FOUND; }
+esp_err_t nvs_commit(nvs_handle_t) { return ESP_OK; }
+void      nvs_close(nvs_handle_t) {}
+esp_err_t nvs_get_stats(const char*, nvs_stats_t* st) {
+    const size_t left = g_nvs_full ? 100 : 900;
+    *st = nvs_stats_t{1000 - left, left, left, 1000, 1};
+    return ESP_OK;
+}
+
+// --- the hub's devices
+struct Dev { std::string name, exposes; std::map<std::string, std::string> attrs; };
+static std::map<uint64_t, Dev> g_pool;
+struct Cmd { uint64_t ieee; std::string key, value; size_t arrived; };   // arrived: messages the broker had by then
+static std::vector<Cmd> g_cmds;
+
+static bool get_device(uint64_t ieee, HaDeviceCb cb, void* ctx) {
+    auto it = g_pool.find(ieee);
+    if (it == g_pool.end()) return false;
+    const Dev d = it->second;                                            // a snapshot, as the hub takes one
+    std::string attrs = "{";
+    for (auto& [k, v] : d.attrs) attrs += (attrs.size() > 1 ? ",\"" : "\"") + k + "\":" + v;
+    attrs += "}";
+    const HaDeviceSnapshot s{ieee, d.name.c_str(), "Vendor", "Model", d.exposes.c_str(), attrs.c_str(), false, false};
+    cb(s, ctx);
+    return true;
+}
+static void for_each_device(HaDeviceCb cb, void* ctx) {
+    std::vector<uint64_t> all;
+    for (auto& [ieee, d] : g_pool) all.push_back(ieee);
+    for (uint64_t ieee : all) get_device(ieee, cb, ctx);
+}
+static bool set_attr(uint64_t ieee, const char* key, const char* value) {
+    g_cmds.push_back({ieee, key, value, g_arrived.size()});
+    return true;
+}
+static const HaBridgePlatform kHub = {"test", for_each_device, get_device, set_attr, nullptr};
+
+constexpr uint64_t kA = 0x00158D0007A1B2C3ULL;
+static const char* kPlug = R"([{"name":"state","type":"binary","access":7},
+    {"name":"power","type":"numeric","access":5,"unit":"W"}])";
+
+// A hub that starts: its RAM is new, flash and broker stay.
+static void boot(bool discovery = true) {
+    while (s_q && !static_cast<Queue*>(s_q)->q.empty()) {
+        Msg m;
+        xQueueReceive(s_q, &m, 0);
+        free(m.big);
+    }
+    for (size_t i = 0; s_pub && i < kMaxDevices; i++) { free(s_pub[i].topics); s_pub[i] = Published{}; }
+    free(s_bridge_topic);
+    s_bridge_topic = nullptr;
+    disconnect();
+    g_mqtt_q.clear();
+    g_stalled = false;
+    g_while_waiting = nullptr;
+    g_nvs["nvs/mqtt_cfg/ha_disc"] = std::string(1, discovery ? '\1' : '\0');
+    ha_bridge_init(&kHub);
+    run();                                                               // sees the broker away
+}
+// A new hub and a new broker.
+static void reset(const char* root = "zhac") {
+    g_root = root;
+    g_pool.clear();
+    g_nvs.clear();
+    g_nvs_full = false;
+    g_retained.clear();
+    g_arrived.clear();
+    g_cmds.clear();
+    boot();
+}
+static bool keeps(const std::string& topic) { return g_retained.count(topic) > 0; }
+
+// The discovery prefix may start with the root topic's letters: it is still no topic under that root.
+static void test_root_that_starts_the_prefix() {
+    for (const char* root : {"home", "zhac", "homeassistant"}) {
+        reset(root);
+        g_pool[kA] = {"Plug", kPlug, {{"state", "1"}}};
+        connect();
+        run();
+        std::printf("root %s\n", root);
+        expect("  the device is announced under homeassistant/",
+               keeps("homeassistant/switch/zhac_00158d0007a1b2c3_state/config"));
+        expect("  its value goes under the root", keeps(std::string(root) + "/devices/00158D0007A1B2C3/state"));
+    }
+}
+
+int main() {
+    test_root_that_starts_the_prefix();
+    std::printf("%s (%d failed)\n", g_fail ? "FAILED" : "passed", g_fail);
+    return g_fail ? 1 : 0;
+}
