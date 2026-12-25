@@ -157,7 +157,7 @@ Published* slot_for(uint64_t ieee, bool create) {
     return create ? empty : nullptr;
 }
 
-void retract_topics(const char* topics) {
+void retract_topics(const char* topics, int qos) {
     if (!topics) return;
     const char* p = topics;
     while (*p) {
@@ -167,7 +167,7 @@ void retract_topics(const char* topics) {
         if (n < sizeof(t)) {
             memcpy(t, p, n);
             t[n] = '\0';
-            publish(t, "", 1, true);   // empty retained config = entity removed
+            publish(t, "", qos, true);   // empty retained config = entity removed
         }
         if (!nl) break;
         p = nl + 1;
@@ -304,17 +304,19 @@ void retract_device(Published& p) {
         return;
     }
     if (load_list('p', p.ieee, list) <= 0) load_list('g', p.ieee, list);
-    retract_topics(p.topics);
+    // QoS 1 may come twice, the second time after what follows it: not before the same device's new configs and values.
+    const int qos = p.announce ? 0 : 1;
+    retract_topics(p.topics, qos);
     char t[160];
     for (const char* l = list; *l; l = strchr(l, '\n') + 1) {   // every line ends in '\n'
-        if (!p.topics && ha::list_topic(t, sizeof(t), s_prefix, p.ieee, l) > 0) publish(t, "", 1, true);
+        if (!p.topics && ha::list_topic(t, sizeof(t), s_prefix, p.ieee, l) > 0) publish(t, "", qos, true);
         // With discovery off <root>/devices/<IEEE>/state is the device's JSON state, not ours.
         if (!s_enabled && strstr(l, "/state\n") == strchr(l, '/')) continue;
-        if (ha::list_value_topic(t, sizeof(t), mqtt_gw_get_root_topic(), p.ieee, l) > 0) publish(t, "", 1, true);
+        if (ha::list_value_topic(t, sizeof(t), mqtt_gw_get_root_topic(), p.ieee, l) > 0) publish(t, "", qos, true);
     }
     clear_secret_state(p.ieee);
     // The availability too, or HA keeps a stale value should the device ever be re-added under this address.
-    if (ha::device_availability_topic(t, sizeof(t), mqtt_gw_get_root_topic(), p.ieee) >= 0) publish(t, "", 1, true);
+    if (ha::device_availability_topic(t, sizeof(t), mqtt_gw_get_root_topic(), p.ieee) >= 0) publish(t, "", qos, true);
     if (!s_gave_up) {
         for (const char kind : {'p', 'g'}) store_list(kind, p.ieee, nullptr, 0);
         free(p.topics);
@@ -529,7 +531,7 @@ void republish_all() {
 bool publish_next() {
     if (!s_pub || !s_plat || !mqtt_gw_is_connected() || s_gave_up) return false;
     if (s_bridge_gone) {
-        if (publish(s_bridge_topic, "", 1, true)) {
+        if (publish(s_bridge_topic, "", s_bridge_due ? 0 : 1, true)) {   // as retract_device's
             free(s_bridge_topic);
             s_bridge_topic = nullptr;
             s_bridge_gone  = false;
