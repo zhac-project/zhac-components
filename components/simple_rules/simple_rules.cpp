@@ -1001,18 +1001,13 @@ static void dispatch_event(const Event& ev) {
 // 1970 power-on clock fires at the wrong time -- "0 7 * * *" seven hours after
 // boot -- so cron rules and Lua cron handlers wait until the clock is set.
 
-// This task also runs the actions, and one that waits for the radio takes seconds: each round tests every second
-// since the round before it, up to this many. A longer gap is a clock that was set, and what it skipped is not run.
-static constexpr time_t kCronCatchUpS = 60;
-
-void simple_rules_cron_tick(time_t now) {
-    static time_t last = 0;   // the last second tested; only the cron task comes here
-    const time_t gap = now - last;
-    if (gap <= 0 && gap >= -kCronCatchUpS) return;   // tested already: the clock was corrected back a little
-    if (last && gap > kCronCatchUpS)
-        ESP_LOGW(TAG, "cron: %lld s skipped (clock set, or slow actions) -- rules due in them do not run",
-                 (long long)(gap - 1));
-    if (gap < 0 || gap > kCronCatchUpS) last = now - 1;
+void simple_rules_cron_tick(time_t now, int64_t mono) {
+    static CronCatchUp clock;   // only the cron task comes here
+    time_t skipped = 0;
+    if (!clock.begin(now, mono, &skipped)) return;
+    if (skipped)
+        ESP_LOGW(TAG, "cron: %lld s skipped (clock set, or over ten minutes of actions) -- rules due in them do not run",
+                 (long long)skipped);
 
     // Same snapshot-then-exec pattern as dispatch_event (LUA-F8):
     // collect the firing cron rules under a timeout-bounded lock,
@@ -1025,7 +1020,7 @@ void simple_rules_cron_tick(time_t now) {
     uint16_t fire_id [MAX_CACHED_RULES];
     uint8_t  fire_count = 0;
     bool     due[MAX_CACHED_RULES] = {};   // once a round: a rule due every second must not pile up behind its own action
-    for (time_t t = last + 1; t <= now; t++) {   // seconds outside, so the rules run in the order of the clock
+    for (time_t t = clock.last + 1; t <= now; t++) {   // seconds outside, so the rules run in the order of the clock
         for (uint16_t i = 0; i < s_rule_count; i++) {
             if (due[i] || !s_rules[i].enabled) continue;
             if (s_rules[i].trigger.type != TriggerType::TIME_CRON) continue;
@@ -1044,7 +1039,7 @@ void simple_rules_cron_tick(time_t now) {
         }
     }
     xSemaphoreGiveRecursive(s_mutex);
-    last = now;
+    clock.done(now, mono);
 
     ParsedRule snap;
     for (uint8_t i = 0; i < fire_count; i++)
@@ -1067,7 +1062,7 @@ static void task_cron(void*) {
             ESP_LOGI(TAG, "cron: clock set -- scheduled rules running");
             waiting_for_clock = false;
         }
-        simple_rules_cron_tick(now);
+        simple_rules_cron_tick(now, mono_s());
     }
 }
 

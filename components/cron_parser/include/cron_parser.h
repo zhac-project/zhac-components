@@ -36,3 +36,28 @@ bool cron_matches(const CronExpr& expr, time_t t);
 // Returns the next time_t strictly after from_t that matches expr,
 // or 0 if no match is found within 4 years.
 time_t cron_next(const CronExpr& expr, time_t from_t);
+
+// Which seconds a cron loop has to test. The loop also runs the handlers, so a round can come late: every second
+// since the round before is due. A wall clock that moved more than kStepS further than the monotonic one, or less,
+// was set: the seconds it skipped never passed, and those it repeats have run.
+struct CronCatchUp {
+    static constexpr time_t kMaxS  = 600;
+    static constexpr time_t kStepS = 60;
+    time_t  last = 0;   // the last second tested
+    int64_t mono = 0;   // the monotonic clock then, seconds
+
+    // The seconds to test are last + 1 .. now, none when false. `skipped`: how many before them are left out.
+    bool begin(time_t now, int64_t mono_now, time_t* skipped) {
+        const time_t gap  = now - last;
+        const time_t step = gap - static_cast<time_t>(mono_now - mono);
+        time_t test = gap;
+        if (last == 0 || step > kStepS || step < -kStepS) test = 1;
+        else if (gap <= 0) return false;   // corrected back a little: tested already
+        else if (gap > kMaxS) test = kMaxS;
+        *skipped = last != 0 && gap > test ? gap - test : 0;
+        last = now - test;
+        mono = mono_now - test;
+        return true;
+    }
+    void done(time_t now, int64_t mono_now) { last = now; mono = mono_now; }
+};

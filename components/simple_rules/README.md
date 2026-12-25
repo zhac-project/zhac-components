@@ -172,8 +172,9 @@ rule_type(1) + name(24) + src[500] + crc32(4)`. See
 
 - **One internal task:** `task_cron`, priority 2, 10 KB stack. Wakes
   every second, scans active TIME_CRON rules for every second since the
-  last scan (60 at most, so an action that waits for the radio does not
-  cost another rule its turn), runs each match once, in clock order.
+  last scan (ten minutes at most, none across a clock that was set), so an
+  action that waits for the radio does not cost another rule its turn.
+  Runs each match once, in clock order.
 - **One recursive mutex** (`s_mutex`) protects the parsed-rule
   array. Recursive so an action that publishes `RULE_EVENT` can
   re-enter `dispatch_event` cleanly.

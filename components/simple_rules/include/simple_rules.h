@@ -191,9 +191,9 @@ bool simple_rules_match(const ParsedRule& rule, const Event& ev,
                         char* event_val, size_t val_size);
 
 // ── Schedules (internal, also used in tests) ─────────────────────────────
-// Runs the Time#Cron rules that came due since the last call, up to `now`. Called about once a second, only by
-// the cron task and only with the clock set.
-void simple_rules_cron_tick(time_t now);
+// Runs the Time#Cron rules that came due since the last call, up to `now`; `mono_s` is the monotonic clock. Called
+// about once a second, only by the cron task and only with the clock set.
+void simple_rules_cron_tick(time_t now, int64_t mono_s);
 
 // ── DSL Parser API (internal, also used in tests) ─────────────────────────
 // Parse one DSL rule string into a ParsedRule. Does NOT resolve friendly names.

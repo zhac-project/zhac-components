@@ -19,17 +19,22 @@ static int s_failures = 0;
 } while (0)
 
 static time_t      s_clock = 0;
+static int64_t     s_mono = 0;    // the clock nobody sets
 static std::string s_ran;         // the scripts run, in order
+static int         s_a_takes = 4;
+static void pass(int s) { s_clock += s; s_mono += s; }
+static void tick(time_t now) { s_clock = now; simple_rules_cron_tick(now, s_mono); }
 static void on_script(const char* name, const SimpleRulesScriptEvent&) {
     s_ran += name;
-    if (strcmp(name, "A") == 0) s_clock += 4;   // a command that waits for the radio
+    if (strcmp(name, "A") != 0) return;
+    pass(s_a_takes);              // a command that waits for the radio
 }
 
 // The task's loop: a round, then a second of sleep.
 static void run_until(time_t end) {
     while (s_clock < end) {
-        simple_rules_cron_tick(s_clock);
-        s_clock++;
+        simple_rules_cron_tick(s_clock, s_mono);
+        pass(1);
     }
 }
 
@@ -63,20 +68,20 @@ int main() {
 
     s_ran.clear();
     s_clock = kDay + 86400 + kSeven - 5;
-    simple_rules_cron_tick(s_clock);
-    s_clock = kDay + 86400 + kSeven + 1;      // a round late by a few seconds
+    simple_rules_cron_tick(s_clock, s_mono);
+    pass(6);                                  // a round late by a few seconds
     run_until(s_clock + 20);
     CHECK(s_ran == "ABC", "a late round loses nothing and runs nothing twice");
 
     s_ran.clear();
-    simple_rules_cron_tick(kDay + 2 * 86400 + kSeven - 3600);
-    simple_rules_cron_tick(kDay + 2 * 86400 + kSeven + 10);
+    tick(kDay + 2 * 86400 + kSeven - 3600);
+    tick(kDay + 2 * 86400 + kSeven + 10);
     CHECK(s_ran.empty(), "the clock was set an hour ahead: the hour that never passed is not replayed");
-    simple_rules_cron_tick(kDay + 2 * 86400 + kSeven + 10);
+    tick(kDay + 2 * 86400 + kSeven + 10);
     CHECK(s_ran.empty(), "the same second twice is one round");
 
     s_ran.clear();
-    simple_rules_cron_tick(kDay + 2 * 86400 + kSeven - 100);   // and back
+    tick(kDay + 2 * 86400 + kSeven - 100);   // and back
     s_clock = kDay + 2 * 86400 + kSeven - 99;
     run_until(kDay + 2 * 86400 + kSeven + 30);
     CHECK(s_ran == "ABC", "the clock was set back: rules go on from there");
@@ -87,6 +92,19 @@ int main() {
     s_clock -= 13;                             // time sync takes a few seconds back
     run_until(kDay + 3 * 86400 + kSeven + 30);
     CHECK(s_ran == "ABC", "the clock corrected back by seconds: no rule runs twice");
+
+    // A long round is not a clock that was set: what came due in it runs, up to ten minutes back.
+    s_ran.clear();
+    s_a_takes = 70;
+    s_clock = kDay + 6 * 86400 + kSeven - 5;
+    run_until(kDay + 6 * 86400 + kSeven + 200);
+    CHECK(s_ran == "ABC", "70 s of one rule's action: the rules due meanwhile run after it");
+    s_ran.clear();
+    s_a_takes = 700;
+    s_clock = kDay + 7 * 86400 + kSeven - 5;
+    run_until(kDay + 7 * 86400 + kSeven + 900);
+    CHECK(s_ran == "A", "over ten minutes: what was due before them is left out");
+    s_a_takes = 4;
 
     // A rule that is due every second runs once in a late round, or its own slow action would make the next
     // round later still.
@@ -102,7 +120,7 @@ int main() {
     // Everything set to the same second.
     for (int i = 0; i < 20; i++) add("ON Time#Cron=0 0 9 * * * DO script.run N ENDON");
     s_ran.clear();
-    simple_rules_cron_tick(kDay + 5 * 86400 + 9 * 3600);
+    tick(kDay + 5 * 86400 + 9 * 3600);
     CHECK(s_ran == "A" + std::string(20, 'N'), "20 rules due in one second: all 20 run");
 
     printf("%s (%d failure%s)\n", s_failures ? "FAILED" : "OK", s_failures, s_failures == 1 ? "" : "s");
