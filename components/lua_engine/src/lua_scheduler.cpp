@@ -263,11 +263,14 @@ static void arm_resume_deadline(lua_State* co) {
                 LUA_MASKCOUNT, LUA_RESUME_HOOK_COUNT);
 }
 
-extern "C" void lua_scheduler_radio_waited(int64_t us) {
+extern "C" void lua_scheduler_radio_waited(lua_State* L, int64_t us) {
     if (us > s_resume_wait_left_us) us = s_resume_wait_left_us;
     s_resume_wait_left_us -= us;
     s_resume_deadline_us  += us;
     s_resume_hard_us      += us;
+    // Used up: look at the clock at the next instruction, not up to 1000 later -- that is ~200 more commands, 4 s
+    // each. The next resume sets the usual count again (arm_resume_deadline).
+    if (s_resume_wait_left_us == 0) lua_sethook(L, lua_resume_count_hook, LUA_MASKCOUNT, 1);
 }
 
 // ── Timer pool ────────────────────────────────────────────────────────

@@ -214,7 +214,7 @@ static int l_zhac_set_attr(lua_State* L) {
         LuaWdtPause wdt;
         r = device_cmd_set_many(ieee, 0, kv, static_cast<size_t>(n), -1, nullptr);
     }
-    lua_scheduler_radio_waited(esp_timer_get_time() - sent_at);
+    lua_scheduler_radio_waited(L, esp_timer_get_time() - sent_at);
     if (r == DEVCMD_NOT_FOUND) ESP_LOGW(TAG, "set_attr: device 0x%016" PRIx64 " not in pool", ieee);
     else if (!device_cmd_accepted(r)) ESP_LOGW(TAG, "set_attr: 0x%016" PRIx64 " %s: %s", ieee, table ? "(message)" : key,
                                                device_cmd_result_str(r));

@@ -60,10 +60,10 @@ static int test_sleep(lua_State* L) {
 
 // zhac.set_attr with the radio out of buffers: 4 s pass inside the call.
 static int s_radio_waits = 0;
-static int test_radio_wait(lua_State*) {
+static int test_radio_wait(lua_State* L) {
     s_moved_us += 4000000;
     s_radio_waits++;
-    lua_scheduler_radio_waited(4000000);
+    lua_scheduler_radio_waited(L, 4000000);
     return 0;
 }
 
@@ -138,7 +138,7 @@ int main() {
     std::printf("  ok: a pcall-wrapped runaway under the real hook is killed, not caught\n");
 
     // G: the time a command waits for the radio is not the script's own: the rest of a long scene still goes out.
-    // A loop of such commands does end, in 30 s of waiting plus what fits between two looks of the hook.
+    // A loop of such commands does end, with the first one past 30 s of waiting.
     lua_pushcfunction(L2, test_radio_wait);
     lua_setglobal(L2, "radio_wait");
     const uint32_t errs2 = lua_scheduler_error_count();
@@ -147,10 +147,40 @@ int main() {
     assert(lua_toboolean(L2, -1));                         // FAILS if the wait counts
     lua_pop(L2, 1);
     assert(lua_scheduler_error_count() == errs2);
-    s_radio_waits = 0;
-    spawn_and_settle(L2, "while true do radio_wait(); for j = 1, 2000 do end end", "command-runaway");
-    assert(lua_scheduler_error_count() == errs2 + 1);      // hangs here if the waits are unlimited
-    assert(s_radio_waits == 8);                            // 7 x 4 s fit in 30 s, the eighth does not
+    // 7 x 4 s fit in 30 s, the eighth does not. A thousand instructions between two looks of the hook are ~200
+    // commands: without the look right after the wait the first loop ran for 11 minutes.
+    uint32_t killed = errs2;
+    for (const char* loop : {"while true do radio_wait() end", "for lamp = 1, 60 do radio_wait() end all = true",
+                             "while true do pcall(radio_wait) end"}) {
+        s_radio_waits = 0;
+        spawn_and_settle(L2, loop, "command-runaway");
+        std::printf("     %d waits: %s\n", s_radio_waits, loop);
+        assert(lua_scheduler_error_count() == ++killed);
+        assert(s_radio_waits == 8);
+    }
+    lua_getglobal(L2, "all");
+    assert(lua_isnil(L2, -1));
+    lua_pop(L2, 1);
+    // A handler that used the whole allowance and sleeps: its next resume is looked at every 1000 instructions again,
+    // not at every one.
+    lua_pushcfunction(L2, [](lua_State* L) { s_moved_us += 2000000; lua_scheduler_radio_waited(L, 2000000); return 0; });
+    lua_setglobal(L2, "radio_wait_2");
+    lua_pushcfunction(L2, [](lua_State* L) { lua_pushinteger(L, lua_gethookcount(L)); return 1; });
+    lua_setglobal(L2, "hook_count");
+    lua_pushcfunction(L2, test_sleep);
+    lua_setglobal(L2, "test_sleep");
+    assert(luaL_loadstring(L2, "for i = 1, 7 do radio_wait() end radio_wait_2() before = hook_count() test_sleep() "
+                               "after = hook_count()") == LUA_OK);
+    int ref2 = LUA_NOREF;
+    lua_State* co2 = spawn_coroutine(L2, &ref2);
+    resume_and_settle(L2, co2, ref2, 0, "allowance used", nullptr);
+    resume_and_settle(L2, co2, ref2, 0, "allowance used, next resume", nullptr);
+    assert(lua_scheduler_error_count() == killed);
+    lua_getglobal(L2, "before");
+    lua_getglobal(L2, "after");
+    assert(lua_tointeger(L2, -2) == 1);
+    assert(lua_tointeger(L2, -1) == LUA_RESUME_HOOK_COUNT);
+    lua_pop(L2, 2);
     std::printf("  ok: waiting for the radio does not count as run time, up to 30 s\n");
     lua_close(L2);
 
