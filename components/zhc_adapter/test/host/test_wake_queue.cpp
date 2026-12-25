@@ -168,6 +168,18 @@ static void test_latest_write_wins_and_devices_are_separate() {
     assert(monday == 1);
 }
 
+// The device was deleted: paired again within the hour, it must not get the old writes.
+static void test_removed_device_takes_its_writes_along() {
+    Queue q;
+    assert(q.hold(kTrv, "setpoint", false, 1, 0xEF00, kTuyaSet, sizeof(kTuyaSet), 1000));
+    assert(q.hold(kTrv, "schedule_monday", false, 1, 0xEF00, kTuyaSet, sizeof(kTuyaSet), 1000));
+    assert(q.hold(kOther, "setpoint", false, 1, 0xEF00, kTuyaSet, sizeof(kTuyaSet), 1000));
+    assert(q.on_wake(kTrv, 0x12EC, 60000, none) == 2);             // also those already marked for a resend
+    assert(q.drop(kTrv) == 2 && q.pending(kTrv) == 0 && q.pending(kOther) == 1);
+    Frame f{};
+    assert(!q.take_due(60000, f) && q.on_wake(kTrv, 0x12EC, 120000, none) == 0);
+}
+
 static void test_full_queue_drops_the_oldest() {
     Queue q;
     char key[16];
@@ -606,6 +618,7 @@ int main() {
     test_expires_after_an_hour();
     test_query_is_resent_once();
     test_latest_write_wins_and_devices_are_separate();
+    test_removed_device_takes_its_writes_along();
     test_full_queue_drops_the_oldest();
     test_refuses_what_does_not_fit();
     test_write_rsp_drops_matching_entry();

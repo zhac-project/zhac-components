@@ -126,6 +126,8 @@ Not tested on hardware yet.
   24 plugs that are read once a minute, or well over 100 quiet mains devices, the last ones in the table never had their
   turn, so their power stood still and a dead one stayed "online". Now the longest waiting goes first, and with many of
   them each is only asked a little less often.
+- **A deleted battery device does not get its old settings back** (`zhc_adapter`): a setting still waiting for the
+  device's next wake-up was sent when it was paired again within the hour.
 - **A rule timer over 71 minutes fired far too early** (`simple_rules`): `timer 1 7200000` (2 hours) ran for 48 minutes.
   Every length up to 4294967295 ms is now counted right.
 - **A scheduled rule is not lost when another rule's action takes seconds** (`simple_rules`): the hub now goes back over

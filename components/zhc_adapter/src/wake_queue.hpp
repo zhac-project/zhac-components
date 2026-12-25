@@ -136,6 +136,9 @@ public:
     // dropped. True if one was.
     bool on_write_rsp(std::uint64_t ieee, std::uint16_t cluster, std::uint8_t tsn);
 
+    // Forget every frame kept for `ieee` (the device was removed). How many went.
+    std::size_t drop(std::uint64_t ieee);
+
     // Copy the due frame held first into `out` and record its resend. False when none is due.
     bool take_due(std::uint32_t now_ms, Frame& out);
 

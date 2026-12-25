@@ -141,6 +141,13 @@ bool Queue::take_due(std::uint32_t now_ms, Frame& out) {
     return true;
 }
 
+std::size_t Queue::drop(std::uint64_t ieee) {
+    std::size_t n = 0;
+    for (auto& e : slots_)
+        if (e.used && e.ieee == ieee) { e = Frame{}; ++n; }
+    return n;
+}
+
 std::size_t Queue::pending(std::uint64_t ieee) const {
     std::size_t n = 0;
     for (const auto& e : slots_) {
