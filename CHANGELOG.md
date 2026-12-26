@@ -7,8 +7,17 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 ## [Unreleased]
 
+### Changed
+
+- **rule_store: the rules can live on the firmware's large NVS partition.** `rule_store_init(data_part, settled)` moves
+  them there from `nvs` (64 KB, shared with every setting) once and whole, and only when no older firmware can come back
+  by itself; `rule_store_move()` asks a running hub to do it. A power cut at any point leaves one complete store. Rules
+  that an older firmware, installed by hand, made on `nvs` after the move join the others after the next update.
+
 ### Added
 
+- **simple_rules: a list of 36 rule texts at the edges of the language** (`test/host/hub-rule-lines.txt`), each with the
+  verdict a save must give it. Other programs that check rules can test against the same file.
 - **CI: every component's host tests run on each push** (`.github/workflows/ci.yml`), and locally with `tools/host_tests.sh`.
   Until now only zhac-wired-core's CI ran them, at the commit it pins.
 - **The hub says when it drops a stored value.** `device_shadow_remove_attr()` publishes the new event
