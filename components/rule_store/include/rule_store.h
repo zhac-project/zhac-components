@@ -27,9 +27,10 @@ static inline void rule_store_trim_name(char* name, size_t cap) {
 // such a firmware made on `nvs` after the move (installed by hand) are added to the others here.
 void rule_store_init(const char* data_part = nullptr, bool settled = false);
 
-// The running image has just become settled: the flush task moves the rules within a second. No effect without the
-// flush task or the large partition, or when they moved before.
-void rule_store_move();
+// The running image has just become settled: the flush task moves the rules within a second, or, when they moved
+// before, adds the ones an older firmware made on `nvs` since. Then it calls `added`, holding no lock, for the caller
+// to load them (simple_rules_reload). No effect without the flush task or the large partition.
+void rule_store_move(void (*added)() = nullptr);
 
 // Save (create or update) a RuleSlot. Returns true on success.
 bool rule_store_save(const RuleSlot* slot);

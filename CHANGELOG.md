@@ -11,8 +11,9 @@ versions follow the platform-wide `vYYYYMMDDVV` scheme; zhac-wired-core's
 
 - **rule_store: the rules can live on the firmware's large NVS partition.** `rule_store_init(data_part, settled)` moves
   them there from `nvs` (64 KB, shared with every setting) once and whole, and only when no older firmware can come back
-  by itself; `rule_store_move()` asks a running hub to do it. A power cut at any point leaves one complete store. Rules
-  that an older firmware, installed by hand, made on `nvs` after the move join the others after the next update.
+  by itself; `rule_store_move(added)` asks a running hub to do it. A power cut at any point leaves one complete store.
+  Rules that an older firmware, installed by hand, made on `nvs` after the move join the others once the update back is
+  settled; `added` is then called, for the caller to load them.
 
 ### Added
 

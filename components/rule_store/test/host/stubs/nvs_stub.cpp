@@ -149,8 +149,11 @@ esp_err_t nvs_erase_all(nvs_handle_t h) {   // entry by entry, as the real one: 
 }
 
 // ── Iterator: snapshot of blob keys at find() time ─────────────────────────
+static bool s_find_fails = false;   // no memory for an iterator
+extern "C" void nvs_stub_find_fails(bool on) { s_find_fails = on; }
 struct StubIter { std::vector<std::string> keys; size_t pos; };
 esp_err_t nvs_entry_find(const char* part, const char*, nvs_type_t, nvs_iterator_t* out) {
+    if (s_find_fails) { *out = nullptr; return ESP_ERR_NO_MEM; }
     auto* it = new StubIter();
     for (auto& kv : g_part[part_index(part)].blobs) it->keys.push_back(kv.first);
     it->pos = 0;

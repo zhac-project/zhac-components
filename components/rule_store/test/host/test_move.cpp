@@ -20,6 +20,7 @@ extern "C" void nvs_stub_set_schema(uint16_t v);
 extern "C" bool nvs_stub_corrupt_first_rule(void);
 extern "C" void nvs_stub_cut_after(int n);
 extern "C" int  nvs_stub_writes(void);
+extern "C" void nvs_stub_find_fails(bool on);
 
 static constexpr const char* kNvs = "nvs";
 static constexpr const char* kData = "zhac_data";
@@ -57,6 +58,9 @@ static void old_hub() {   // three rules on nvs, as every firmware so far leaves
     rule_store_init();
     save(1, "one"); save(2, "two"); save(7, "seven");
 }
+
+static int s_added = 0;
+static void on_added() { s_added++; }
 
 int main() {
     // ── without the partition, or not settled: as before ──
@@ -106,6 +110,13 @@ int main() {
     CHECK(during_ok, "cut anywhere: every boot in between lists the three rules");
     CHECK(cut_ok, "cut anywhere: the next settled boot finishes the move");
 
+    // ── no memory to list the rules: not taken for a hub without any ──
+    old_hub();
+    nvs_stub_find_fails(true);
+    rule_store_init(kData, true);
+    nvs_stub_find_fails(false);
+    CHECK(nvs_stub_rules_on(kNvs) == 3 && rules() == kThree, "the list cannot be read: nothing moves, nothing is erased");
+
     // ── a stored rule that cannot be read is no reason to stay ──
     old_hub();
     nvs_stub_corrupt_first_rule();
@@ -145,18 +156,55 @@ int main() {
     rule_store_init(kData, true);
     CHECK(rules() == "1:one 2:two 3:neu 4:three 7:seven ", "once only");
 
+    // The same, with the power cut after every single write of it.
+    const std::string kJoined = "1:one 2:two 3:neu 4:three 7:seven ";
+    const auto older_rules = [] {
+        old_hub();
+        rule_store_init(kData, true);
+        rule_store_init();
+        save(1, "neu"); save(3, "three");
+    };
+    older_rules();
+    nvs_stub_cut_after(1000);
+    rule_store_init(kData, true);
+    const int join_writes = nvs_stub_writes();
+    bool join_ok = join_writes >= 5;
+    for (int n = 0; n < join_writes; n++) {
+        older_rules();
+        nvs_stub_cut_after(n);
+        rule_store_init(kData, true);
+        nvs_stub_cut_after(-1);
+        rule_store_init(kData, true);
+        if (rules() != kJoined || !nvs_stub_part_empty(kNvs)) {
+            printf("  cut after %d writes: %s\n", n, rules().c_str());
+            join_ok = false;
+        }
+    }
+    CHECK(join_ok, "cut anywhere: each of them joins once");
+
     // ── while running: the flush task does it (last: the task stays) ──
     old_hub();
     rule_store_init(kData, false);
     rule_store_flush_init();
     const RuleSlot pending = slot(5, "five");
     rule_store_mark_dirty(&pending);
-    rule_store_move();
+    rule_store_move(on_added);
     vTaskDelay(1500);
     CHECK(rules() == "1:one 2:two 5:five 7:seven " && nvs_stub_part_empty(kNvs) && nvs_stub_rules_on(kData) == 4,
           "a running hub moves them too, an edit in the queue included");
     rule_store_mark_delete(5);
     CHECK(rule_store_wait_saved(5) && nvs_stub_rules_on(kData) == 3 && rules() == kThree, "edits after it go to the new place");
+    CHECK(s_added == 0, "the same rules in a new place: nothing to reload");
+    rule_store_init();
+    save(1, "neu");
+    rule_store_init(kData, false);        // the update back; the image becomes settled while it runs
+    const RuleSlot fresh = slot(3, "drei");
+    rule_store_mark_dirty(&fresh);
+    rule_store_move(on_added);
+    vTaskDelay(1500);
+    CHECK(rules() == "1:one 2:two 3:drei 4:neu 7:seven " && nvs_stub_part_empty(kNvs),
+          "rules of an older firmware join on a running hub, clear of a rule not on flash yet");
+    CHECK(s_added == 1, "... and the caller is told to load them");
 
     printf("%s (%d failure%s)\n", s_failures ? "FAILED" : "OK", s_failures, s_failures == 1 ? "" : "s");
     return s_failures ? 1 : 0;
