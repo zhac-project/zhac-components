@@ -2,5 +2,3 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 #include "nvs.h"
-esp_err_t nvs_flash_init(void);
-esp_err_t nvs_flash_erase(void);

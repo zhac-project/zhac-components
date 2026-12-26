@@ -78,50 +78,81 @@ static bool flash_op() {              // false: refused. Decided at the start, a
     return ok;
 }
 
-// ── In-memory store (one namespace; the test uses only rule_store's) ────────
-static std::map<std::string, std::vector<uint8_t>> g_blobs;
-static std::map<std::string, uint16_t>             g_u16;
+// ── In-memory store: one namespace (rule_store's) on each partition ─────────
+// An iterator walks the partition it was made for; a handle is 1 + the partition's index.
+struct Part {
+    std::map<std::string, std::vector<uint8_t>> blobs;
+    std::map<std::string, uint16_t>             u16;
+    bool unusable = false;
+    bool empty() const { return blobs.empty() && u16.empty(); }
+};
+static Part g_part[2];   // "nvs", "zhac_data"
+static int  part_index(const char* name) { return strcmp(name, "zhac_data") == 0; }
+static Part& of(nvs_handle_t h) { return g_part[h - 1]; }
 
-esp_err_t nvs_open(const char*, nvs_open_mode_t, nvs_handle_t* out) { *out = 1; return ESP_OK; }
+// Power cut: after `n` more writes or erases none goes through, until nvs_stub_cut_after(-1).
+static int  s_cut = -1, s_writes = 0;
+extern "C" void nvs_stub_cut_after(int n) { s_cut = n; s_writes = 0; }
+extern "C" int  nvs_stub_writes(void)     { return s_writes; }
+static bool power() { return ++s_writes, s_cut < 0 || s_writes <= s_cut; }
+
+esp_err_t nvs_open_from_partition(const char* part, const char*, nvs_open_mode_t mode, nvs_handle_t* out) {
+    Part& p = g_part[part_index(part)];
+    if (p.unusable) return ESP_ERR_NVS_NOT_INITIALIZED;
+    if (mode == NVS_READONLY && p.empty()) return ESP_ERR_NVS_NOT_FOUND;
+    *out = 1 + part_index(part);
+    return ESP_OK;
+}
 esp_err_t nvs_commit(nvs_handle_t) { return ESP_OK; }
 void      nvs_close(nvs_handle_t) {}
 
-esp_err_t nvs_set_blob(nvs_handle_t, const char* key, const void* val, size_t len) {
-    if (!flash_op()) return ESP_ERR_NVS_NOT_ENOUGH_SPACE;
+esp_err_t nvs_set_blob(nvs_handle_t h, const char* key, const void* val, size_t len) {
+    if (!flash_op() || !power()) return ESP_ERR_NVS_NOT_ENOUGH_SPACE;
     const uint8_t* p = static_cast<const uint8_t*>(val);
-    g_blobs[key] = std::vector<uint8_t>(p, p + len);
+    of(h).blobs[key] = std::vector<uint8_t>(p, p + len);
     return ESP_OK;
 }
-esp_err_t nvs_get_blob(nvs_handle_t, const char* key, void* out, size_t* len) {
-    auto it = g_blobs.find(key);
-    if (it == g_blobs.end()) return ESP_ERR_NVS_NOT_FOUND;
+esp_err_t nvs_get_blob(nvs_handle_t h, const char* key, void* out, size_t* len) {
+    auto it = of(h).blobs.find(key);
+    if (it == of(h).blobs.end()) return ESP_ERR_NVS_NOT_FOUND;
     if (!out) { *len = it->second.size(); return ESP_OK; }      // size query
     if (*len < it->second.size()) return ESP_ERR_NVS_INVALID_LENGTH;
     memcpy(out, it->second.data(), it->second.size());
     *len = it->second.size();
     return ESP_OK;
 }
-esp_err_t nvs_set_u16(nvs_handle_t, const char* key, uint16_t v) { g_u16[key] = v; return ESP_OK; }
-esp_err_t nvs_get_u16(nvs_handle_t, const char* key, uint16_t* out) {
-    auto it = g_u16.find(key);
-    if (it == g_u16.end()) return ESP_ERR_NVS_NOT_FOUND;
+esp_err_t nvs_set_u16(nvs_handle_t h, const char* key, uint16_t v) {
+    if (!power()) return ESP_ERR_NVS_NOT_ENOUGH_SPACE;
+    of(h).u16[key] = v; return ESP_OK;
+}
+esp_err_t nvs_get_u16(nvs_handle_t h, const char* key, uint16_t* out) {
+    auto it = of(h).u16.find(key);
+    if (it == of(h).u16.end()) return ESP_ERR_NVS_NOT_FOUND;
     *out = it->second; return ESP_OK;
 }
-esp_err_t nvs_erase_key(nvs_handle_t, const char* key) {
-    auto it = g_blobs.find(key);
-    if (it == g_blobs.end()) return ESP_ERR_NVS_NOT_FOUND;
-    if (!flash_op()) return ESP_ERR_NVS_NOT_ENOUGH_SPACE;
-    g_blobs.erase(it); return ESP_OK;
+esp_err_t nvs_erase_key(nvs_handle_t h, const char* key) {
+    Part& p = of(h);
+    if (p.u16.count(key)) {
+        if (!power()) return ESP_ERR_NVS_NOT_ENOUGH_SPACE;
+        p.u16.erase(key); return ESP_OK;
+    }
+    auto it = p.blobs.find(key);
+    if (it == p.blobs.end()) return ESP_ERR_NVS_NOT_FOUND;
+    if (!flash_op() || !power()) return ESP_ERR_NVS_NOT_ENOUGH_SPACE;
+    p.blobs.erase(it); return ESP_OK;
 }
-esp_err_t nvs_erase_all(nvs_handle_t) { g_blobs.clear(); g_u16.clear(); return ESP_OK; }
-esp_err_t nvs_flash_init(void)  { return ESP_OK; }
-esp_err_t nvs_flash_erase(void) { g_blobs.clear(); g_u16.clear(); return ESP_OK; }
+esp_err_t nvs_erase_all(nvs_handle_t h) {   // entry by entry, as the real one: a cut leaves some
+    Part& p = of(h);
+    while (!p.blobs.empty()) { if (!power()) return ESP_FAIL; p.blobs.erase(p.blobs.begin()); }
+    while (!p.u16.empty())   { if (!power()) return ESP_FAIL; p.u16.erase(p.u16.begin()); }
+    return ESP_OK;
+}
 
 // ── Iterator: snapshot of blob keys at find() time ─────────────────────────
 struct StubIter { std::vector<std::string> keys; size_t pos; };
-esp_err_t nvs_entry_find(const char*, const char*, nvs_type_t, nvs_iterator_t* out) {
+esp_err_t nvs_entry_find(const char* part, const char*, nvs_type_t, nvs_iterator_t* out) {
     auto* it = new StubIter();
-    for (auto& kv : g_blobs) it->keys.push_back(kv.first);
+    for (auto& kv : g_part[part_index(part)].blobs) it->keys.push_back(kv.first);
     it->pos = 0;
     if (it->keys.empty()) { delete it; *out = nullptr; return ESP_ERR_NVS_NOT_FOUND; }
     *out = it; return ESP_OK;
@@ -160,16 +191,20 @@ BaseType_t xSemaphoreTake(SemaphoreHandle_t, TickType_t) { return pdTRUE; }
 BaseType_t xSemaphoreGive(SemaphoreHandle_t) { return pdTRUE; }
 
 // ── Test helpers ───────────────────────────────────────────────────────────
-extern "C" void nvs_stub_reset(void) { g_blobs.clear(); g_u16.clear(); }
-extern "C" int  nvs_stub_rule_count(void) {
+extern "C" void nvs_stub_reset(void) { for (Part& p : g_part) p = Part{}; }
+static int rules_on(const Part& part) {
     int n = 0;
-    for (auto& kv : g_blobs) if (kv.first.size() >= 2 && kv.first[0] == 'r' && kv.first[1] == '_') n++;
+    for (auto& kv : part.blobs) if (kv.first.size() >= 2 && kv.first[0] == 'r' && kv.first[1] == '_') n++;
     return n;
 }
-extern "C" void nvs_stub_set_schema(uint16_t v) { g_u16["schema_ver"] = v; }
+extern "C" int  nvs_stub_rule_count(void) { return rules_on(g_part[0]); }
+extern "C" int  nvs_stub_rules_on(const char* part) { return rules_on(g_part[part_index(part)]); }
+extern "C" bool nvs_stub_part_empty(const char* part) { return g_part[part_index(part)].empty(); }
+extern "C" void nvs_stub_part_unusable(const char* part, bool on) { g_part[part_index(part)].unusable = on; }
+extern "C" void nvs_stub_set_schema(uint16_t v) { g_part[0].u16["schema_ver"] = v; }
 // Corrupt the first stored rule blob (flip a payload byte → CRC mismatch).
 extern "C" bool nvs_stub_corrupt_first_rule(void) {
-    for (auto& kv : g_blobs)
+    for (auto& kv : g_part[0].blobs)
         if (kv.first.size() >= 2 && kv.first[0] == 'r' && kv.first[1] == '_' && !kv.second.empty()) {
             kv.second[0] ^= 0xFF;
             return true;

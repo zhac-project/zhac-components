@@ -10,6 +10,8 @@
 #include "freertos/semphr.h"
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <new>
 
 static const char* TAG    = "rule_store";
 static const char* NVS_NS = "zap_rules";
@@ -19,6 +21,11 @@ static constexpr uint16_t RULE_STORE_SCHEMA_VERSION = 1;
 
 // Cached handle — opened once at init, kept open for the lifetime of the firmware.
 static nvs_handle_t s_nvs = 0;
+
+// Where the rules live: `nvs` (64 KB, shared with every setting) until rule_store_move*, then the firmware's large
+// partition. "schema_ver" there is the mark of a finished move and is written last.
+static const char* s_part      = NVS_DEFAULT_PART_NAME;
+static const char* s_data_part = nullptr;   // the large partition, null on a firmware without it
 
 // Mutex protects all rule_store operations.  The NVS handle is shared, so
 // concurrent save/load/delete calls must be serialised.
@@ -74,13 +81,159 @@ static bool rule_store_load_unlocked(uint16_t rule_id, RuleSlot* out) {
     return true;
 }
 
+// ── The move to the large partition ──────────────────────────────────────
+
+static uint16_t ids_on(const char* part, uint16_t* ids, uint16_t max) {
+    uint16_t n = 0;
+    nvs_iterator_t it = nullptr;
+    for (esp_err_t e = nvs_entry_find(part, NVS_NS, NVS_TYPE_BLOB, &it); e == ESP_OK && n < max; e = nvs_entry_next(&it)) {
+        nvs_entry_info_t info;
+        nvs_entry_info(it, &info);
+        unsigned id = 0;
+        if (sscanf(info.key, "r_%4X", &id) == 1) ids[n++] = (uint16_t)id;
+    }
+    if (it) nvs_release_iterator(it);
+    return n;
+}
+
+// ESP_OK, ESP_ERR_NVS_NOT_FOUND, ESP_ERR_NVS_INVALID_LENGTH for a row no load would take, or a flash error.
+static esp_err_t read_row(nvs_handle_t h, uint16_t id, RuleSlot* out) {
+    char key[8];
+    snprintf(key, sizeof(key), "r_%04X", id);
+    size_t len = sizeof(RuleSlot);
+    const esp_err_t e = nvs_get_blob(h, key, out, &len);
+    if (e != ESP_OK) return e;
+    return len == sizeof(RuleSlot) && out->crc32 == rule_slot_crc(out) ? ESP_OK : ESP_ERR_NVS_INVALID_LENGTH;
+}
+
+// Adds every rule on `src` to `dst`. One whose id is taken there by another rule gets a free id. With `drop` each
+// one leaves `src` as soon as it is on `dst`, so a try cut short does not add it twice.
+static bool add_rules(nvs_handle_t src, nvs_handle_t dst, bool drop) {
+    static constexpr uint16_t kMax = ZAP_MAX_RULES;
+    uint16_t ids[kMax];
+    const uint16_t n = ids_on(NVS_DEFAULT_PART_NAME, ids, kMax);
+    std::unique_ptr<RuleSlot[]> rows(new (std::nothrow) RuleSlot[2]);
+    if (!rows) return false;
+    RuleSlot& row = rows[0];
+    RuleSlot& there = rows[1];
+    char key[8];
+    for (uint16_t i = 0; i < n; i++) {
+        esp_err_t e = read_row(src, ids[i], &row);
+        if (e == ESP_ERR_NVS_INVALID_LENGTH) {
+            ESP_LOGW(TAG, "rule 0x%04x on nvs is damaged -- left out", ids[i]);
+            continue;
+        }
+        if (e != ESP_OK) return false;
+        uint16_t id = ids[i];
+        while ((e = read_row(dst, id, &there)) != ESP_ERR_NVS_NOT_FOUND) {
+            if (e != ESP_OK && e != ESP_ERR_NVS_INVALID_LENGTH) return false;
+            if (id == ids[i] && e == ESP_OK && memcmp(&row, &there, sizeof(row)) == 0) break;   // the same rule
+            if (++id == 0) id = 1;
+        }
+        if (e == ESP_ERR_NVS_NOT_FOUND) {
+            row.rule_id = id;
+            row.crc32 = rule_slot_crc(&row);
+            snprintf(key, sizeof(key), "r_%04X", id);
+            if (nvs_set_blob(dst, key, &row, sizeof(row)) != ESP_OK || nvs_commit(dst) != ESP_OK) return false;
+        }
+        if (drop) {
+            snprintf(key, sizeof(key), "r_%04X", ids[i]);
+            if (nvs_erase_key(src, key) != ESP_OK || nvs_commit(src) != ESP_OK) return false;
+        }
+    }
+    return true;
+}
+
+// Moves the rules on `nvs` to `dst`; `moved`: `dst` holds the store already, and what is on `nvs` is either the rest
+// of an erase cut short (no "schema_ver" any more) or rules an older firmware made since. True when `dst` holds the
+// store. Any failure leaves `nvs` whole enough for the next try.
+static bool move_rules(nvs_handle_t dst, bool moved) {
+    nvs_handle_t src = 0;
+    const esp_err_t oe = nvs_open_from_partition(NVS_DEFAULT_PART_NAME, NVS_NS, NVS_READONLY, &src);
+    if (oe != ESP_OK && oe != ESP_ERR_NVS_NOT_FOUND) return moved;
+    const bool any = oe == ESP_OK;
+    uint16_t ver = 0;
+    bool marked = false;
+    if (any) {
+        nvs_close(src);
+        if (nvs_open_from_partition(NVS_DEFAULT_PART_NAME, NVS_NS, NVS_READWRITE, &src) != ESP_OK) return moved;
+        marked = nvs_get_u16(src, "schema_ver", &ver) == ESP_OK;
+    }
+    bool ok = !marked || ver == RULE_STORE_SCHEMA_VERSION;   // else rule_store_init says what happens to them
+    if (ok && !moved) {
+        ok = nvs_erase_all(dst) == ESP_OK && nvs_commit(dst) == ESP_OK &&   // what a try cut short left
+             (!any || add_rules(src, dst, false)) &&
+             nvs_set_u16(dst, "schema_ver", RULE_STORE_SCHEMA_VERSION) == ESP_OK && nvs_commit(dst) == ESP_OK;
+        if (ok) ESP_LOGI(TAG, "the rules moved to '%s'", s_data_part);
+        else    ESP_LOGE(TAG, "moving the rules to '%s' failed -- they stay on nvs until the next try", s_data_part);
+        moved = ok;
+    } else if (ok && marked) {
+        ok = add_rules(src, dst, true);
+        if (!ok) ESP_LOGE(TAG, "rules of an older firmware are still on nvs -- next try at the next start");
+    }
+    uint16_t left = 0;
+    if (ok && any && (marked || ids_on(NVS_DEFAULT_PART_NAME, &left, 1))) {
+        // The mark first: rows without it are leftovers and never come back as rules.
+        esp_err_t acc = ESP_OK;
+        if (marked) nvs_seq(&acc, nvs_erase_key(src, "schema_ver"), TAG, "erase old schema_ver");
+        if (acc == ESP_OK) nvs_seq(&acc, nvs_commit(src), TAG, "commit old schema_ver");
+        if (acc == ESP_OK) nvs_seq(&acc, nvs_erase_all(src), TAG, "erase old rules");
+        if (acc == ESP_OK) nvs_seq(&acc, nvs_commit(src), TAG, "commit old rules");
+    }
+    if (any) nvs_close(src);
+    return moved;
+}
+
+// Sets s_part. False: the rules may be on the large partition and it does not open, so the store stays shut.
+static bool pick_part(bool settled) {
+    s_part = NVS_DEFAULT_PART_NAME;
+    if (!s_data_part) return true;
+    nvs_handle_t h = 0;
+    uint16_t ver = 0;
+    const esp_err_t e = nvs_open_from_partition(s_data_part, NVS_NS, NVS_READWRITE, &h);
+    if (e != ESP_OK) {
+        nvs_handle_t old = 0;
+        const bool on_nvs = nvs_open_from_partition(NVS_DEFAULT_PART_NAME, NVS_NS, NVS_READONLY, &old) == ESP_OK;
+        const bool marked = on_nvs && nvs_get_u16(old, "schema_ver", &ver) == ESP_OK;
+        if (on_nvs) nvs_close(old);
+        ESP_LOGE(TAG, "'%s' does not open (%s)%s", s_data_part, esp_err_to_name(e), marked ? "" : " -- the rules may be on it");
+        return marked;
+    }
+    bool moved = nvs_get_u16(h, "schema_ver", &ver) == ESP_OK;
+    if (settled && (!moved || ver == RULE_STORE_SCHEMA_VERSION)) moved = move_rules(h, moved);
+    nvs_close(h);
+    if (moved) s_part = s_data_part;
+    return true;
+}
+
+// From the flush task (rule_store_move).
+extern "C" void rule_store_move_now(void) {
+    if (!s_nvs || !s_data_part) return;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (s_part != s_data_part) {
+        nvs_handle_t h = 0;
+        if (nvs_open_from_partition(s_data_part, NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+            if (move_rules(h, false)) {
+                nvs_close(s_nvs);
+                s_nvs = h;
+                s_part = s_data_part;
+            } else {
+                nvs_close(h);
+            }
+        }
+    }
+    xSemaphoreGive(s_mutex);
+}
+
 // ── Public API ───────────────────────────────────────────────────────────
 
-void rule_store_init() {
+void rule_store_init(const char* data_part, bool settled) {
     s_mutex = xSemaphoreCreateMutex();
     configASSERT(s_mutex);
+    s_nvs = 0;
+    s_data_part = data_part;
 
-    if (nvs_open(NVS_NS, NVS_READWRITE, &s_nvs) != ESP_OK) {
+    if (!pick_part(settled) || nvs_open_from_partition(s_part, NVS_NS, NVS_READWRITE, &s_nvs) != ESP_OK) {
         ESP_LOGE(TAG, "nvs_open failed — rule_store unavailable");
         s_nvs = 0;
         return;
@@ -121,7 +274,7 @@ void rule_store_init() {
                 TAG, "set_u16 schema_ver");
         nvs_seq(&acc, nvs_commit(s_nvs), TAG, "commit schema_ver");
     }
-    ESP_LOGI(TAG, "rule_store ready (namespace=%s, schema=%u)", NVS_NS, RULE_STORE_SCHEMA_VERSION);
+    ESP_LOGI(TAG, "rule_store ready (%s/%s, schema=%u)", s_part, NVS_NS, RULE_STORE_SCHEMA_VERSION);
 }
 
 bool rule_store_save(const RuleSlot* slot) {
@@ -235,7 +388,7 @@ uint16_t rule_store_load_all(RuleSlot* out, uint16_t max_count) {
 
     nvs_iterator_t it = nullptr;
     uint16_t count = 0;
-    esp_err_t err = nvs_entry_find("nvs", NVS_NS, NVS_TYPE_BLOB, &it);
+    esp_err_t err = nvs_entry_find(s_part, NVS_NS, NVS_TYPE_BLOB, &it);
     while (err == ESP_OK && count < max_count) {
         nvs_entry_info_t info;
         nvs_entry_info(it, &info);
@@ -317,7 +470,7 @@ uint16_t rule_store_max_id() {
     if (s_nvs) {
         xSemaphoreTake(s_mutex, portMAX_DELAY);
         nvs_iterator_t it = nullptr;
-        esp_err_t err = nvs_entry_find("nvs", NVS_NS, NVS_TYPE_BLOB, &it);
+        esp_err_t err = nvs_entry_find(s_part, NVS_NS, NVS_TYPE_BLOB, &it);
         while (err == ESP_OK) {
             nvs_entry_info_t info;
             nvs_entry_info(it, &info);
@@ -348,7 +501,7 @@ uint16_t rule_store_count() {
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     nvs_iterator_t it = nullptr;
     uint16_t n = 0;
-    esp_err_t err = nvs_entry_find("nvs", NVS_NS, NVS_TYPE_BLOB, &it);
+    esp_err_t err = nvs_entry_find(s_part, NVS_NS, NVS_TYPE_BLOB, &it);
     while (err == ESP_OK) {
         nvs_entry_info_t info;
         nvs_entry_info(it, &info);
