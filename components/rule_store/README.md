@@ -35,7 +35,8 @@ defined in `zap_common.h` so this header is small (~50 lines).
 
 | Symbol | Notes |
 |---|---|
-| `void rule_store_init()` | Open NVS namespace `zap_rules` read/write. Idempotent; failure logs and disables persistence (cache stays in RAM). |
+| `void rule_store_init(const char* data_part = nullptr, bool settled = false)` | Open NVS namespace `zap_rules` read/write, on `data_part` once the rules moved there, else on `nvs`. With `settled` the move is made here. Failure logs and disables persistence (cache stays in RAM). |
+| `void rule_store_move(void (*added)() = nullptr)` | The running image has just become settled: the flush task makes the move, or adds the rules an older firmware made on `nvs` after it and calls `added` (load them: `simple_rules_reload`). |
 | `bool rule_store_save(const RuleSlot*)` | Compute CRC32, `nvs_set_blob` under key `r_%04X`, `nvs_commit`. Synchronous. |
 | `bool rule_store_load(uint16_t rule_id, RuleSlot* out)` | Single-rule load. Validates blob length and CRC32; mismatch erases the key and returns false. |
 | `bool rule_store_delete(uint16_t rule_id)` | `nvs_erase_key` + commit. |
@@ -70,8 +71,16 @@ read-after-write is consistent while an edit is pending.
 | `SAVE_WAIT_MAX_MS` | 2000 | longest `rule_store_wait_saved` |
 | Schema version | implicit via blob length | length mismatch = wipe row |
 
-NVS partition sized to comfortably hold 256 × 536 B blobs + namespace
-overhead (~150 KB).
+## The move to the large partition
+
+`nvs` is 64 KB on zhac-wired-core and holds every setting too: 64 rules leave room for the options of about 60 devices.
+The rules therefore move to the firmware's large NVS partition (`zhac_data`, 1 MB), once and whole:
+
+- all rows are copied, then `schema_ver` is written there (the mark of a finished move), then `nvs` is cleared,
+  its own `schema_ver` first. A power cut at any point leaves one complete store;
+- only when `settled`: an older firmware reads `nvs` alone, so the rules wait until it cannot come back by itself. Installed
+  by hand after the move it starts with no rules; the ones made on it join the others once the update back is settled, a taken id
+  becoming the next free one.
 
 ## Wire format / on-disk layout
 

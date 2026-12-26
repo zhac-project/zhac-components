@@ -1,0 +1,36 @@
+accept ON d#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa DO log ok ENDON
+refuse ON d#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa DO log ok ENDON
+accept ON d#a="vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv" DO log ok ENDON
+accept ON System#Boot DO zigbee.set d kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk 1 ENDON
+refuse ON System#Boot DO zigbee.set d kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk 1 ENDON
+accept ON System#Boot DO zigbee.toggle d kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk ENDON
+refuse ON System#Boot DO zigbee.toggle d kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk ENDON
+accept ON System#Boot DO zigbee.set d k vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv ENDON
+refuse ON System#Boot DO zigbee.set d k vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv ENDON
+accept ON System#Boot DO publish t ppppppppppppppppppppppppppppppppppppppppppppppp ENDON
+refuse ON System#Boot DO publish t pppppppppppppppppppppppppppppppppppppppppppppppp ENDON
+accept ON nnnnnnnnnnnnnnnnnnnnnnnnnnnnn#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa="vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv" DO log ok ENDON
+refuse ON nnnnnnnnnnnnnnnnnnnnnnnnnnnnn#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa="vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv" DO log ok ENDON
+accept ON System#Boot DO zigbee.set d system_mode heat ENDON
+accept ON System#Boot DO zigbee.set d color #FFB400 ENDON
+accept ON System#Boot DO zigbee.set d color rgb(255,180,0) ENDON
+accept ON System#Boot DO zigbee.set d color_temp 2700K ENDON
+refuse ON System#Boot DO zigbee.set d color rgb(%value%,0,0) ENDON
+accept ON Offline#kitchen plug DO log ok ENDON
+accept ON Offline#0x00124b0001abcd01 DO log ok ENDON
+accept ON Offline#nnnnnnnnnnnnnnnnnnnnnnnnnnnnn DO log ok ENDON
+refuse ON Offline#nnnnnnnnnnnnnnnnnnnnnnnnnnnnnn DO log ok ENDON
+accept ON System#Boot DO strip.set hall #ff8800 ENDON
+accept ON System#Boot DO strip.set 48 #FF0000 100 ENDON
+refuse ON System#Boot DO strip.set hall #FF0000 101 ENDON
+refuse ON System#Boot DO strip.set hall #FF0000 40.5 ENDON
+refuse ON System#Boot DO strip.set hall red ENDON
+accept ON System#Boot DO strip.off hall ENDON
+accept ON System#Boot DO sound.play chime ENDON
+accept ON System#Boot DO sound.play beep loop ENDON
+accept ON System#Boot DO sound.play beep 60 loop ENDON
+accept ON System#Boot DO sound.play beep 0 ENDON
+refuse ON System#Boot DO sound.play beep 101 ENDON
+refuse ON System#Boot DO sound.play ssssssssssssssssssssssssssssssss ENDON
+accept ON System#Boot DO sound.stop ENDON
+accept ON System#Boot DO sound.stop beep ENDON

@@ -25,6 +25,7 @@
 #include "freertos/task.h"
 #include "zhac_task.h"
 #include "freertos/semphr.h"
+#include <atomic>
 #include <cstring>
 #include "task_stacks.h"
 
@@ -34,6 +35,7 @@ static const char* TAG = "rule_flush";
 // ESP_ERR_NVS_NOT_FOUND = nothing stored (settles a tombstone), anything
 // else = erase/commit failure (tombstone must stay pending and retry).
 extern "C" esp_err_t rule_store_delete_err(uint16_t rule_id);
+extern "C" bool rule_store_move_now(void);
 
 static constexpr uint32_t FLUSH_TICK_MS   = 1000;
 static constexpr uint32_t RETRY_MS        = 60 * 1000;   // a refused write; a new edit of the rule goes at once
@@ -84,6 +86,8 @@ struct DirtySlot {
 static DirtySlot*        s_dirty = nullptr;  // allocated in PSRAM
 static SemaphoreHandle_t s_mtx   = nullptr;
 static TaskHandle_t      s_task  = nullptr;  // null: marks write at once
+static std::atomic<bool> s_move{false};      // rule_store_move
+static std::atomic<void (*)()> s_move_added{nullptr};
 
 static uint32_t now_ms() {
     return (uint32_t)(esp_timer_get_time() / 1000ULL);
@@ -240,6 +244,11 @@ static bool wait_no_flushing() {
     }
 }
 
+void rule_store_move(void (*added)()) {
+    s_move_added = added;
+    s_move = true;
+}
+
 void rule_store_flush_now() {
     if (!s_dirty || !s_mtx) return;
     // Two bounded passes. Pass 1 flushes everything pending; the barrier
@@ -315,6 +324,9 @@ static void flush_task(void*) {
     ESP_LOGI(TAG, "rule_store flush task started (cap=%u)", (unsigned)DIRTY_CAP);
     for (;;) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(FLUSH_TICK_MS));   // rule_store_wait_saved wakes it
+        if (s_move.exchange(false) && rule_store_move_now()) {
+            if (void (*added)() = s_move_added) added();
+        }
         size_t due[DIRTY_CAP];
         size_t due_n = 0;
         xSemaphoreTake(s_mtx, portMAX_DELAY);

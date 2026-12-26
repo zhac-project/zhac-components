@@ -14,7 +14,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(COMPONENTS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../..)
 
 enable_testing()
-foreach(t rule_store save_result)
+foreach(t rule_store save_result move)
     add_executable(${t}_host_test
         test_${t}.cpp
         stubs/nvs_stub.cpp

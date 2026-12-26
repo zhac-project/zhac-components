@@ -20,8 +20,17 @@ static inline void rule_store_trim_name(char* name, size_t cap) {
     if (cont < need) name[i - 1] = '\0';
 }
 
-// Initialise NVS namespace zap_rules. Call once from app_main.
-void rule_store_init();
+// Opens the store (NVS namespace zap_rules). Call once from app_main.
+// `data_part`: the firmware's large NVS partition, already initialised (zap_store_init does it), or null for none:
+// the rules then stay on `nvs`. They move to it once, whole, when `settled` says that no older firmware can come
+// back by itself any more (it reads `nvs` only); until then they are read and written where they are. Rules that
+// such a firmware made on `nvs` after the move (installed by hand) are added to the others here.
+void rule_store_init(const char* data_part = nullptr, bool settled = false);
+
+// The running image has just become settled: the flush task moves the rules within a second, or, when they moved
+// before, adds the ones an older firmware made on `nvs` since. Then it calls `added`, holding no lock, for the caller
+// to load them (simple_rules_reload). No effect without the flush task or the large partition.
+void rule_store_move(void (*added)() = nullptr);
 
 // Save (create or update) a RuleSlot. Returns true on success.
 bool rule_store_save(const RuleSlot* slot);
